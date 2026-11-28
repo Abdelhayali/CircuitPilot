@@ -955,12 +955,14 @@ const App = (() => {
   async function send(text) {
     const typed = text === undefined;
     text = (text ?? $('#prompt').value).trim();
+    const markedMove=typed && mode==='agent' && DesignSketch.moveRequest(text);
     if (running) {   // the AI is working: the message waits and goes in before its next step
-      if (typed && pendingFiles.some(f=>f.sketchView)) { toast('Send the drawing after the current task finishes.'); return; }
+      if (markedMove || (typed && pendingFiles.some(f=>f.sketchView))) { toast('Send the drawing after the current task finishes.'); return; }
       if (typed && text) { AI.queueMessage(text); $('#prompt').value = ''; setRunning(true); renderChat(); }
       return;
     }
     if (typed && pendingFiles.some(f => f.busy)) { toast('Still reading the attached files…'); return; }
+    if (markedMove && DesignSketch.attachPendingPcb()===false) { toast('The view changed. Redraw the PCB markers before sending.'); return; }
     if (typed && pendingFiles.some(f=>f.sketchGuard && !f.sketchGuard())) {
       pendingFiles = pendingFiles.filter(f=>!f.sketchGuard || f.sketchGuard());
       renderAttach();
@@ -970,16 +972,14 @@ const App = (() => {
     if (typed && !text && pendingFiles.some(f=>f.sketchView)) { toast('Type what you want the copilot to change.'); return; }
     const files = typed ? pendingFiles.filter(f => !f.error).map(({ busy, size, warn, error, sketchGuard, ...f }) => f) : [];
     if (!text && !files.length) return;
-    if (mode === 'agent' && files.some(f=>f.sketchView === 'pcb')) {
+    if (markedMove) {
       try {
-        const move=DesignSketch.resolveMove(text,files);
-        if (move) {
-          const checkpoint=Model.snapshot(), placed=DesignSketch.applyMove(move);
-          AI.recordSketchMove(text,files,checkpoint,placed);
-          pendingFiles=[]; renderAttach(); $('#prompt').value=''; lastError=null;
-          showView('pcb'); renderChat();
-          return;
-        }
+        const move=DesignSketch.resolveMove(markedMove,files);
+        const checkpoint=Model.snapshot(), placed=DesignSketch.applyMove(move);
+        AI.recordSketchMove(text,files,checkpoint,placed);
+        pendingFiles=[]; renderAttach(); $('#prompt').value=''; lastError=null;
+        showView('pcb'); renderChat();
+        return;
       } catch (e) { toast(e.message,9000); return; }
     }
     if (!AI.modelReady()) { openSetup(); return; }   // keeps the typed text in the box

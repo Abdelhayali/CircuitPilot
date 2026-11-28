@@ -148,27 +148,34 @@ const DesignSketch = (() => {
   }
 
   const numberWords=['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve'];
-  function resolveMove(message,files) {
-    if (files.length!==1 || files[0].sketchView!=='pcb' || !files[0].sketchMarks) return null;
-    const pattern=/^(?:please\s+)?move(?:\s+(?:the\s+)?([A-Z]+\d+|IC|chip|component|part|footprint))?(?:\s+from\s+(?:(?:mark|place|point|position)\s+)?([a-z]+|\d+))?\s+to\s+(?:(?:mark|place|point|position)\s+)?([a-z]+|\d+)[.!]?$/i;
-    const m=pattern.exec(message.trim());
+  function moveRequest(message) {
+    const command=message.trim().replace(/^(?:(?:please\s+)?work on\s+(?:the\s+)?)?pcb only\s*[,.:;–—-]\s*/i,'');
+    const pattern=/^(?:please\s+)?move(?:\s+(?:the\s+)?([A-Z]+\d+|IC|chip|component|part|footprint))?(?:\s+from\s+(?:(?:mark(?:er)?|place|point|position)\s*)?#?\s*([a-z]+|\d+))?\s+to\s+(?:(?:mark(?:er)?|place|point|position)\s*)?#?\s*([a-z]+|\d+)[.!]?$/i;
+    const m=pattern.exec(command);
     if (!m || (!m[1] && !m[2])) return null;
     const number=s=>/^\d+$/.test(s) ? +s : numberWords.indexOf(s.toLowerCase());
-    if ([m[2],m[3]].some(s=>s && number(s)<1)) return null;
-    const marks=files[0].sketchMarks, dest=marks[number(m[3])-1];
-    if (!dest) throw new Error('There is no destination mark '+m[3]+' in this drawing.');
-    const source=m[2] ? marks[number(m[2])-1] : null;
-    if (m[2] && !source) throw new Error('There is no source mark '+m[2]+' in this drawing.');
-    const exact=/^[A-Z]+\d+$/i.test(m[1]||''), ic=/^(ic|chip)$/i.test(m[1]||'');
-    const matches=p=>exact ? p.ref.toLowerCase()===m[1].toLowerCase() : !ic || /^U\d+/i.test(p.ref) || ['ic','opamp','regulator'].includes(p.type);
+    const source=m[2] ? number(m[2]) : null, destination=number(m[3]);
+    if (destination<1 || (source!==null && source<1)) return null;
+    return {name:m[1]||'',source,destination};
+  }
+  function resolveMove({name,source:from,destination:to},files) {
+    const drawing=files.find(f=>f.sketchView==='pcb' && f.sketchMarks?.length);
+    if (!drawing) throw new Error('Open PCB → Draw for AI, mark the locations, then send this move with the PCB drawing.');
+    const marks=drawing.sketchMarks, dest=marks[to-1];
+    if (!dest) throw new Error('There is no destination mark '+to+' in this drawing.');
+    const source=from===null ? null : marks[from-1];
+    if (from!==null && !source) throw new Error('There is no source mark '+from+' in this drawing.');
+    const exact=/^[A-Z]+\d+$/i.test(name), ic=/^(ic|chip)$/i.test(name);
+    const matches=p=>exact ? p.ref.toLowerCase()===name.toLowerCase() : !ic || /^U\d+/i.test(p.ref) || ['ic','opamp','regulator'].includes(p.type);
     const candidates=(source?.parts||[]).filter(matches), center=(source?.center_parts||[]).filter(matches);
-    const part=source ? (center.length===1 ? center[0] : candidates.length===1 ? candidates[0] : null) : exact && Model.comp(m[1]);
+    const part=source ? (center.length===1 ? center[0] : candidates.length===1 ? candidates[0] : null) : exact && Model.comp(name);
     if (!part) {
       if (!source) throw new Error('Name the part to move, for example “Move U1 to mark 2”.');
       if (!candidates.length && !center.length) throw new Error('The source mark does not identify that part. Try “Move U1 to mark 2” with the correct reference.');
       throw new Error('The source mark touches multiple parts ('+[...new Set([...center,...candidates].map(p=>p.ref))].join(', ')+'). Name the reference, for example “Move U1 to mark 2”.');
     }
-    const [x,y]=dest.to || dest.center;
+    const [x,y]=dest.to || dest.center || [];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('The destination mark has no PCB position. Draw it again.');
     return {ref:part.ref,x,y};
   }
 
@@ -185,9 +192,9 @@ const DesignSketch = (() => {
     });
   }
 
-  function attach() {
-    if (!marks.length) return;
-    if (!current()) { text('The view changed. Close drawing mode and draw the marks again.'); return; }
+  function attach(quiet = false) {
+    if (!marks.length) return false;
+    if (!current()) { text('The view changed. Close drawing mode and draw the marks again.'); return false; }
     const {view,key,design}=active, r=$('designSketchInk').getBoundingClientRect(), list=[];
     for (const m of marks) {
       const details=view==='pcb' ? boardDetails(m,r,list) : enclosureDetails(m,r);
@@ -195,7 +202,7 @@ const DesignSketch = (() => {
     }
     if (view==='enc' && !list.some(m=>m.surface || m.from || m.to)) {
       text('The drawing did not hit a printed surface. Mark the visible surface and try again.');
-      return;
+      return false;
     }
     const header=view==='pcb' ? 'PCB, millimetres from top-left, Y down. Active copper layer: '+PcbView.ui.active :
       'Enclosure, '+Enclosure.mode()+' mode. Millimetres in the model frame, Z up. A surface point is on the pictured printed part. Its normal gives the direction a perpendicular hole would follow. “cutout” contains exact positional arguments for add_enclosure_cutout in Box mode. “shape_index” identifies an editable custom design shape (zero-based).';
@@ -203,14 +210,15 @@ const DesignSketch = (() => {
       'For “from mark A to mark B”, identify the part using A and use the center of B (or the tip if B is an arrow). Only follow another arrow if the user refers to it. Use place_footprint with the exact ref, x and y; omit side and rot to preserve them. Ask when the target is outside the board or the part is ambiguous. For a new part, add it to the schematic and update the PCB first.' :
       'Use the marked surface that corresponds to the user’s instruction. For a Box cutout, pass its cutout arguments plus the requested shape, width and height. For a round Custom 3D hole, use cut_enclosure_hole_at with the marked part as target, its point and normal, and the requested diameter and depth. To remove a design shape, use remove_enclosure_shape with shape_index and shape_name. Patch the saved script only for a scripted feature. A surface span is approximate. Use dimensions in the instruction or use the span if asked to use the drawn size. Ask if the mark or needed dimensions are unclear.';
     const ref=$('sketchMoveRef').value, dest=view==='pcb' && ref ? list.findLast(m=>m.kind==='point') : null;
-    if (view==='pcb' && ref && !dest) { text('Click Point and mark the destination for '+ref+'.'); return; }
+    if (view==='pcb' && ref && !dest && !quiet) { text('Click Point and mark the destination for '+ref+'.'); return false; }
     App.attachSketch({kind:'text',name:(view==='pcb'?'PCB':'Enclosure')+' drawing ('+list.length+')',
       sketchView:view,sketchMarks:view==='pcb' ? list : undefined,
       sketchGuard:()=>Model.S===design && designKey(view)===key,
       text:header+'\n'+instructions+'\nOnly make edits requested in the user’s message. Marks by themselves are context.\n'+JSON.stringify(list)},
-      dest ? 'Move '+ref+' to mark '+dest.mark+'.' : '');
+      dest && !quiet ? 'Move '+ref+' to mark '+dest.mark+'.' : '');
     close();
-    App.toast('Drawing attached. Tell the copilot what to change.');
+    if (!quiet) App.toast('Drawing attached. Tell the copilot what to change.');
+    return true;
   }
 
   function init() {
@@ -219,7 +227,7 @@ const DesignSketch = (() => {
     $('encSketch').onclick=()=>open('enc');
     $('sketchClose').onclick=close;
     $('sketchUndo').onclick=()=>{marks.pop();draw();text(hint(active.view));};
-    $('sketchAttach').onclick=attach;
+    $('sketchAttach').onclick=()=>attach();
     document.querySelectorAll('[data-sketch]').forEach(b=>b.onclick=()=>selectTool(b.dataset.sketch));
     $('sketchMoveRef').onchange=e=>{ if (e.target.value) { selectTool('point'); text('Click the destination for '+e.target.value+', then attach the mark.'); } };
     const coordinate=e=>{
@@ -260,5 +268,6 @@ const DesignSketch = (() => {
   }
 
   window.addEventListener('DOMContentLoaded',init);
-  return {close,resolveMove,applyMove,viewChanged: view=>{if (active?.view!==view) close();}};
+  return {close,moveRequest,resolveMove,applyMove,attachPendingPcb:()=>active?.view==='pcb' && marks.length ? attach(true) : undefined,
+    viewChanged: view=>{if (active?.view!==view) close();}};
 })();

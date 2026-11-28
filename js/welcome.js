@@ -9,6 +9,7 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.11.28', date: '2026-11-28', items: [
+      'PCB moves recognize marker numbers and include the drawing automatically when you send the move',
       'Draw for AI resolves numbered PCB moves, lets you pick a part by reference and adds clickable enclosure surface marks',
       'PCB Blanks supports more plated headers and can insert through-hole footprint drills in custom templates',
       'The copilot recovers ordinary passive components when a local model sends an unrelated multi-pad package label',

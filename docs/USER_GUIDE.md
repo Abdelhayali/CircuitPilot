@@ -54,7 +54,7 @@ Use the **Track** tool for interactive routing. Start from a pad, use right-clic
 
 Select **PCB → Draw for AI** or **Enclosure → Draw on enclosure**. Use **Point**, **Circle**, **Arrow**, **Box**, or **Pen**, then click **Attach marks**. Type what to change and send it in **Agent** mode.
 
-- In **PCB**, choose a reference under **Move part** and click its destination. You can also mark the source and destination, then say “Move the IC from mark 1 to mark 2.” CircuitPilot resolves an unambiguous numbered move directly. If marks touch several parts, use the reference, such as “Move U1 to mark 2.” The move preserves the component’s side and rotation. Run **Route** if the move leaves nets unrouted.
+- In **PCB**, choose a reference under **Move part** and click its destination. You can also mark the source and destination, then say “Work on PCB only, move the IC from marker 1 to marker 2.” Sending a numbered move automatically attaches the open PCB drawing. CircuitPilot resolves an unambiguous move directly. If marks touch several parts, use the reference, such as “Move U1 to marker 2.” The move preserves the component’s side and rotation. Run **Route** if the move leaves nets unrouted.
 - In **Enclosure**, orient the model until the surface is visible, then click it with **Point** or use **Box** to mark an area. Ask for an edit such as “Add a 3 mm hole at mark 1.” For a Custom 3D hole, give the cut depth. You can also point at an editable shape and ask to remove it.
 - The attachment includes the marked coordinates, part references, and surface details. Text-only models can use it. The drawing itself is a draft until you send an instruction. The normal Agent checkpoint can restore the project if you need to undo the edits.
 

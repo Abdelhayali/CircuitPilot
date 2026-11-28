@@ -107,6 +107,60 @@ const PcbBlanks = (() => {
     throw new Error('No space for '+c.ref+'’s holes. Choose a larger template or insert its footprint before filling the surrounding via grid.');
   }
 
+  // A new factory blank can put plated holes anywhere its parts and registration holes fit.
+  function fitProjectDrills(blank,parts) {
+    const list=parts.filter(c=>throughHole(c).length);
+    if (!list.length) return {stock:blank,plan:null};
+    const fixed=[...blank.holes,...blank.header], sortBySize=(a,b)=>{
+      const area=c=>{const p=Lib.footprint(c.footprint).box;return (p[2]-p[0])*(p[3]-p[1]);};
+      return area(b)-area(a);
+    };
+    const hits=(a,b)=>a[0]<b[2] && b[0]<a[2] && a[1]<b[3] && b[1]<a[3];
+    function reserve(c,pcb,placed) {
+      const at={...c,pcb}, box=Pcb.fpBox(at), pads=Pcb.padsOf(at,null);
+      if (box[0]<.7 || box[1]<.7 || box[2]>blank.w-.7 || box[3]>blank.h-.7 || placed.some(p=>hits(box,p.box))) return null;
+      if (fixed.some(p=>hits(box,[p.x-p.d/2-.45,p.y-p.d/2-.45,p.x+p.d/2+.45,p.y+p.d/2+.45]))) return null;
+      const drilled=pads.filter(p=>p.drill);
+      if (drilled.some(p=>!(p.drill>0) || p.slot)) throw new Error(c.ref+' requires a slotted hole. PCB Blanks supports round plated holes.');
+      const holes=drilled.map(p=>({x:+p.x.toFixed(3),y:+p.y.toFixed(3),d:Math.min(p.w,p.h),drill:p.drill,pin:String(p.num)}));
+      return {c,pcb,box,holes,pads};
+    }
+    let placed=[];
+    if (list.every(c=>c.pcb)) {
+      const boxes=list.map(c=>Pcb.fpBox(c)), dx=(blank.w-Math.min(...boxes.map(b=>b[0]))-Math.max(...boxes.map(b=>b[2])))/2;
+      const dy=(blank.h-Math.min(...boxes.map(b=>b[1]))-Math.max(...boxes.map(b=>b[3])))/2;
+      for (const c of list) {
+        const p=reserve(c,{...c.pcb,x:+(c.pcb.x+dx).toFixed(3),y:+(c.pcb.y+dy).toFixed(3),locked:true},placed);
+        if (!p) { placed=[]; break; }
+        placed.push(p);
+      }
+    }
+    if (!placed.length) {
+      const center=[blank.w/2,blank.h/2], points=[center];
+      for (let x=2;x<blank.w-1;x++) for (let y=2;y<blank.h-1;y++) points.push([x,y]);
+      const distance=([x,y])=>Math.hypot(x-center[0],y-center[1]);
+      points.sort((a,b)=>distance(a)-distance(b));
+      for (const c of [...list].sort(sortBySize)) {
+        let found;
+        for (const [x,y] of points) {
+          for (const rot of new Set([c.pcb?.rot||0,0,90,180,270])) {
+            found=reserve(c,{x,y,rot,side:c.pcb?.side||'F',locked:true},placed);
+            if (found) break;
+          }
+          if (found) break;
+        }
+        if (!found) throw new Error(c.ref+' does not fit with the other through-hole parts. Choose a larger blank.');
+        placed.push(found);
+      }
+    }
+    const pads=placed.flatMap(p=>p.pads), holes=placed.flatMap(p=>p.holes);
+    const sites=blank.sites.filter(v=>!pads.some(p=>gap(v,p)<v.d/2+Math.hypot(p.w,p.h)/2+.45));
+    let hash=2166136261;
+    for (const ch of JSON.stringify(holes)) hash=Math.imul(hash^ch.charCodeAt(0),16777619);
+    const stock={...blank,id:blank.id+'-FIT-'+(hash>>>0).toString(16).toUpperCase(),sites,header:[...blank.header,...holes],fitted:true};
+    return {stock,plan:new Map(placed.map(p=>[p.c,p.pcb]))};
+  }
+
   function fabFiles(b) {
     const xy=p=>'X'+Math.round(p.x*1e6)+'Y'+Math.round((b.h-p.y)*1e6);
     const rectangle=(e=0)=>[{x:e,y:e},{x:b.w-e,y:e},{x:b.w-e,y:b.h-e},{x:e,y:b.h-e},{x:e,y:e}];
@@ -140,12 +194,19 @@ const PcbBlanks = (() => {
       const raw=throughHole(c);
       if (!raw.length) continue;
       let found;
-      for (const rot of [0,90,180,270]) {
-        const local=raw.map(p=>({...p,xy:Lib.rot(p.x,p.y,rot)}));
-        for (const origin of available) {
+      const side=c.pcb?.side==='B'?'B':'F', origins=c.pcb ? available.slice().sort((a,b)=>gap(a,c.pcb)-gap(b,c.pcb)) : available;
+      if (c.pcb) {
+        const pads=Pcb.padsOf(c,null).filter(p=>p.drill);
+        const matches=pads.map(p=>available.find(q=>!claimed.has(q) && gap(p,q)<.005 && Math.abs(p.drill-q.drill)<.005 && Math.min(p.w,p.h)>=q.d-.005));
+        if (matches.every(Boolean) && new Set(matches).size===matches.length) found={candidate:c,hits:matches};
+      }
+      for (const rot of new Set([c.pcb?.rot||0,0,90,180,270])) {
+        if (found) break;
+        const local=raw.map(p=>({...p,xy:Lib.rot(side==='B'?-p.x:p.x,p.y,rot)}));
+        for (const origin of origins) {
           if (claimed.has(origin)) continue;
           const x=origin.x-local[0].xy[0], y=origin.y-local[0].xy[1];
-          const candidate={...c,pcb:{x,y,rot,side:'F',locked:true}}, box=Pcb.fpBox(candidate);
+          const candidate={...c,pcb:{x,y,rot,side,locked:true}}, box=Pcb.fpBox(candidate);
           if (box[0]<0 || box[1]<0 || box[2]>blank.w || box[3]>blank.h) continue;
           const pads=Pcb.padsOf(candidate,null).filter(p=>p.drill);
           const hits=pads.map(p=>available.find(q=>!claimed.has(q) && gap(p,q)<.005 && Math.abs(p.drill-q.drill)<.005 && Math.min(p.w,p.h)>=q.d-.005));
@@ -155,7 +216,7 @@ const PcbBlanks = (() => {
       }
       if (!found) throw new Error(`${c.ref} (${c.footprint}) needs ${raw.length} matching plated holes. Try a compatible plated header, or use Add custom template → Insert footprint drills for a new factory blank.`);
       found.hits.forEach(q=>claimed.add(q));
-      plan.set(c,found.candidate.pcb);
+      plan.set(c,{...found.candidate.pcb,locked:true});
     }
     const consumed=blank.sites.filter(p=>claimed.has(p));
     const stock=consumed.length ? {...blank,sites:blank.sites.filter(p=>!claimed.has(p)),
@@ -163,11 +224,11 @@ const PcbBlanks = (() => {
     return {stock,plan};
   }
 
-  function apply(blank) {
+  function apply(blank,prepared) {
     return Model.mutate(()=>{
       const S=Model.S, parts=activeParts();
       if (!parts.length) throw new Error('Add the circuit to its schematic before mapping it to a blank.');
-      const {stock,plan}=drillPlacement(blank,parts);
+      const {stock,plan}=prepared ? {stock:blank,plan:prepared} : drillPlacement(blank,parts);
       S.board = {w:blank.w,h:blank.h,stock};
       S.rules = {...S.rules,preset:'cnc3018',layers:2,cnc:true,traceWidth:.55,powerTraceWidth:.7,
         minTraceWidth:.36,clearance:.45,edgeClearance:.7,minEdgeClearance:.5,noViaInPad:true,viaInPad:false,
@@ -183,7 +244,7 @@ const PcbBlanks = (() => {
   }
 
   function init() {
-    const dialog=$('pcbBlanksDialog'), select=$('blankSize'), option=$('blankHeaderPattern'), partPicker=$('blankPartPattern');
+    const dialog=$('pcbBlanksDialog'), select=$('blankSize'), option=$('blankHeaderPattern'), partPicker=$('blankPartPattern'), fit=$('blankFitDrills');
     const editor=$('blankCustom'), details=$('blankDetails');
     const showEditor=on=>{editor.hidden=!on; details.hidden=on;};
     let saved=[];
@@ -191,12 +252,16 @@ const PcbBlanks = (() => {
     if (!Array.isArray(saved)) saved=[];
     saved=saved.filter(b=>b?.id?.startsWith('PB-CUSTOM-') && Array.isArray(b.sites));
     const custom=()=>select.value==='current' ? Model.S.board.stock : saved.find(b=>b.id===select.value);
-    const chosen=()=>custom()||template(select.value,option.value);
+    const baseBlank=()=>custom()||template(select.value,option.value);
+    const chosen=()=>{
+      const blank=baseBlank();
+      return fit.checked && !blank.fitted ? fitProjectDrills(blank,activeParts()) : {stock:blank,plan:null};
+    };
     const updateOptions=()=>{
       [...select.options].filter(opt=>opt.hasAttribute('data-saved')).forEach(opt=>opt.remove());
       const stock=Model.S.board.stock;
       const items=saved.map(b=>[b.id,b.name+' · '+b.w+' × '+b.h+' mm']);
-      if (stock && !presets[stock.preset] && !Object.values(presets).some(p=>!p[2] && p[0]===stock.w && p[1]===stock.h && /^PB-\d/.test(stock.id)) && !saved.some(b=>b.id===stock.id)) {
+      if (stock && (stock.fitted || (!presets[stock.preset] && !Object.values(presets).some(p=>!p[2] && p[0]===stock.w && p[1]===stock.h && /^PB-\d/.test(stock.id)))) && !saved.some(b=>b.id===stock.id)) {
         items.push(['current',(stock.name||stock.id)+' · From this project']);
       }
       for (const [id,label] of items) {
@@ -208,7 +273,11 @@ const PcbBlanks = (() => {
       return {...Object.fromEntries(Object.entries(fields).map(([key,id])=>[key,$('blank'+id).value])),headerPattern:$('blankCustomHeaderPattern').value};
     };
     const render=()=>{
-      const b=chosen(), svg=$('blankMap');
+      const base=baseBlank(), svg=$('blankMap');
+      fit.disabled=!!base.fitted;
+      if (fit.disabled) fit.checked=false;
+      let b=base, plan=null, failure='';
+      try { const mapped=chosen(); b=mapped.stock; plan=mapped.plan; } catch (e) { failure=e.message; }
       $('blankUsbRow').hidden=!!custom();
       svg.setAttribute('viewBox',[-1,-1,b.w+2,b.h+2].join(' '));
       svg.innerHTML='<rect x="0" y="0" rx=".4" width="'+b.w+'" height="'+b.h+'" fill="#16464a" stroke="#64bcaf" stroke-width=".2"/>'+
@@ -218,15 +287,20 @@ const PcbBlanks = (() => {
           return ring+'<circle cx="'+p.x+'" cy="'+p.y+'" r="'+(p.drill||p.d)/2+'" fill="#142434"/>';
         }).join('');
       $('blankSummary').textContent=b.id+' · '+b.sites.length+' plated via sites · two '+b.holes[0].d+' mm registration holes'+
-        (b.clear?' · '+b.clear.w+' × '+b.clear.h+' mm clear center':'')+(b.port?' · '+headerName[storedPattern(b)]+' plated header':'');
+        (b.clear?' · '+b.clear.w+' × '+b.clear.h+' mm IC workspace':'')+(b.port?' · '+headerName[storedPattern(b)]+' plated header':'');
       const parts=activeParts();
       let status=Model.S.board.stock ? 'Current board uses '+Model.S.board.stock.id+'.' : '';
-      if (parts.some(c=>throughHole(c).length)) {
-        try { const plan=drillPlacement(b,parts).plan; status='Matching plated holes for '+[...plan.keys()].map(c=>c.ref).join(', ')+'.'; }
-        catch (e) { status=e.message; }
+      if (failure) status=failure;
+      else if (parts.some(c=>throughHole(c).length)) {
+        try {
+          const mapping=plan || drillPlacement(b,parts).plan;
+          status=(plan?'New plated holes prepared for ':'Matching plated holes for ')+[...mapping.keys()].map(c=>c.ref).join(', ')+'.';
+        } catch (e) { status=e.message; }
       }
+      $('blankOrderNote').textContent=plan?'These holes go into a new factory blank. Download its factory files before ordering.':'Use this template with a blank that has the same factory holes.';
       $('blankStatus').textContent=status;
-      $('blankMapApply').disabled=!activeParts().length;
+      $('blankFab').disabled=!!failure;
+      $('blankMapApply').disabled=!parts.length || !!failure;
       return b;
     };
     $('btnPcbBlanks').onclick=()=>{
@@ -235,15 +309,13 @@ const PcbBlanks = (() => {
       updateOptions();
       if (stock) {
         const legacy=/^PB-\d/.test(stock.id) && Object.keys(presets).find(s=>presets[s][0]===stock.w && presets[s][1]===stock.h);
-        select.value=saved.some(b=>b.id===stock.id)?stock.id:stock.preset||legacy||'current';
+        select.value=saved.some(b=>b.id===stock.id)?stock.id:stock.fitted?'current':stock.preset||legacy||'current';
         option.value=storedPattern(stock);
+        fit.checked=false;
       } else {
         if ([...select.options].some(opt=>opt.value===previous)) select.value=previous;
         option.value='';
-        const parts=activeParts();
-        if (parts.some(c=>throughHole(c).length)) for (const pattern of Object.keys(headerName)) {
-          try { drillPlacement(template(presets[select.value]?select.value:'small',pattern),parts); option.value=pattern; break; } catch (_) { }
-        }
+        fit.checked=!custom();
       }
       if (!select.value) select.value='small';
       showEditor(false);
@@ -251,7 +323,8 @@ const PcbBlanks = (() => {
       dialog.showModal();
     };
     $('blankClose').onclick=()=>dialog.close();
-    select.onchange=option.onchange=render;
+    select.onchange=()=>{ fit.checked=!custom(); render(); };
+    option.onchange=fit.onchange=render;
     $('blankNew').onclick=()=>{
       const parts=activeParts().filter(c=>throughHole(c).length);
       partPicker.replaceChildren(new Option('Choose a footprint…',''),...parts.map(c=>new Option(c.ref+' · '+c.footprint,c.ref)));
@@ -283,12 +356,12 @@ const PcbBlanks = (() => {
         const next=[...saved.filter(p=>p.id!==b.id),b];
         localStorage.setItem(libraryKey,JSON.stringify(next));
         saved=next;
-        updateOptions(); select.value=b.id; showEditor(false); render();
+        updateOptions(); select.value=b.id; fit.checked=false; showEditor(false); render();
         $('blankStatus').textContent=b.name+' saved in this browser.';
       } catch (e) { $('blankCustomStatus').textContent=e.message; }
     };
     $('blankFab').onclick=()=>{
-      const b=chosen();
+      const b=chosen().stock;
       const files=fabFiles(b);
       files['README-fabricator.txt']=[
         'Reusable plated PCB Blank '+b.id,
@@ -302,9 +375,9 @@ const PcbBlanks = (() => {
       $('blankStatus').textContent='Factory files saved for '+b.id+'.';
     };
     $('blankMapApply').onclick=()=>{
-      const b=chosen();
       try {
-        apply(b);
+        const {stock:b,plan}=chosen();
+        apply(b,plan);
         App.showView('pcb'); Pcb.fit();
         dialog.close();
         App.toast('Mapped to '+b.id+'. Click Route, then CNC to export both sides.',8500);
@@ -313,5 +386,5 @@ const PcbBlanks = (() => {
   }
 
   window.addEventListener('DOMContentLoaded',init);
-  return {template,customTemplate,insertFootprint,fabFiles,apply};
+  return {template,customTemplate,insertFootprint,fitProjectDrills,fabFiles,apply};
 })();

@@ -654,7 +654,8 @@
   <header class="bench-head"><h2 id="blankTitle">PCB Blanks</h2><button id="blankClose" aria-label="Close PCB Blanks">✕</button></header>
   <div class="bench-row">
     <label>Template <select id="blankSize"><option value="small">30 × 24 mm</option><option value="compact">40 × 30 mm</option><option value="medium">50 × 35 mm</option><option value="large">70 × 45 mm</option><option value="ic">80 × 55 mm · IC workspace</option><option value="wide">95 × 45 mm · Wide workspace</option></select></label>
-    <label id="blankUsbRow">Plated header <select id="blankHeaderPattern"><option value="">None</option><option value="usb4">1 × 4 / USB-C breakout</option><option value="1x8">1 × 8</option><option value="2x6">2 × 6</option></select></label>
+    <label><input id="blankFitDrills" type="checkbox" checked> Add plated holes for this design</label>
+    <label id="blankUsbRow">Optional factory header <select id="blankHeaderPattern"><option value="">None</option><option value="usb4">1 × 4 / USB-C breakout</option><option value="1x8">1 × 8</option><option value="2x6">2 × 6</option></select></label>
     <button id="blankNew" type="button">Add custom template</button>
   </div>
   <section id="blankCustom" hidden aria-label="Custom PCB blank">
@@ -682,7 +683,7 @@
   <div id="blankDetails">
   <svg id="blankMap" role="img" aria-label="Fixed plated holes, header and registration holes"></svg>
   <p id="blankSummary"></p>
-  <p class="bench-note">Order the bare, plated blank in bulk. For each design, map a copy to the matching template, route it, and export a two-sided CNC job.</p>
+  <p id="blankOrderNote" class="bench-note">Order the bare, plated blank in bulk. For each design, map a copy to the matching template, route it, and export a two-sided CNC job.</p>
   <p id="blankStatus" role="status"></p>
   <div class="bench-row">
     <button id="blankFab">Download factory files</button>
@@ -834,9 +835,9 @@
 <script src="js/editor.js?v=202610301800"></script>
 <script src="js/jlcorder.js?v=202611231400"></script>
 <script src="js/github.js?v=202611280500"></script>
-<script src="js/welcome.js?v=202611281000"></script>
+<script src="js/welcome.js?v=202611281100"></script>
 <script src="js/app.js?v=202611281000"></script>
-<script src="js/pcb-blanks.js?v=202611280900"></script>
+<script src="js/pcb-blanks.js?v=202611281100"></script>
 <script src="js/design-sketch.js?v=202611281000"></script>
 <script src="js/bench-tools.js?v=202611271500"></script>
 <script src="js/bench-reverse.js?v=202611270001"></script>

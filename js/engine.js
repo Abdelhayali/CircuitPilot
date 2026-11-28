@@ -27,14 +27,15 @@ const Engine = (() => {
   const pinList = { type: 'array', items: { type: 'string' }, description: 'Pin references "REF.PIN" — PIN is a pin number or pin name, e.g. "R1.1", "Q1.B", "U1.VCC"' };
   const pinDefs = { type: 'array', items: { type: 'object', required: ['num', 'name'], properties: { num: { type: 'string' }, name: { type: 'string' }, side: { type: 'string', enum: ['L', 'R', 'T', 'B'], description: 'Symbol side (default alternates L/R)' } } } };
   const fpSpec = { description: 'Footprint: a generator name (' + Lib.FOOTPRINT_PATTERNS.join(', ') + ') or {"pads":[{"num","x","y","w","h","shape":"rect|round|oval","drill"?}]} in mm, centred on the part.', anyOf: [{ type: 'string' }, { type: 'object', properties: { name: { type: 'string' }, pads: { type: 'array', items: { type: 'object' } } } }] };
-  const addExample = '{"components":[{"ref":"U1","lcsc":"LIB_EXAMPLE"},{"ref":"R1","type":"resistor","value":"10k"}]}';
+  const passiveExample = '{"components":[{"ref":"R1","type":"resistor","value":"10k","footprint":"0603"}]}';
+  const libraryExample = '{"components":[{"ref":"U1","lcsc":"LIB_EXAMPLE"}]}';
   const TOOLS = [
     { name: 'search_parts', ro: true, description: 'Search real components by part number or keywords, e.g. "ESP32-C3", "AMS1117 3.3", "USB-C 16pin", "10k 0603". Searches the JLCPCB catalogue (stock, price, Basic/Extended), the EasyEDA official library (about 1.6 million LCSC parts incl. modules), the EasyEDA community library (user-made parts, keys EE-…), the open KiCad-format libraries — KiCad official, SparkFun, Digi-Key (keys OL:…; custom parts without LCSC number, check the footprint) — and My Library at once; only parts that have a footprint are returned. Returns LCSC codes (Cxxxx) / library keys. Prefer in-stock JLCPCB parts and Basic parts; source "easyeda" parts have no stock data (C99… codes are library placeholders, not orderable).', input_schema: { type: 'object', required: ['query'], properties: { query: { type: 'string' }, limit: { type: 'number', description: 'default 10, max 30' } } } },
     { name: 'get_part', ro: true, description: 'Load an exact part. Returns its pins, a footprint label, and add_components_input ready to send to add_components.', input_schema: { type: 'object', required: ['lcsc'], properties: { key: { type: 'string', description: 'a My Library part key instead of an LCSC code' },  lcsc: { type: 'string', description: 'LCSC code (e.g. C2838502) or library key (LIB_...)' } } } },
     { name: 'get_design', ro: true, description: 'Return the full current design: every component (type, value, position, footprint, pins as num:name=net) and all nets.', input_schema: { type: 'object', properties: {} } },
     { name: 'list_parts', ro: true, description: 'List the built-in component types with their pins (number:name), default value and footprints.', input_schema: { type: 'object', properties: {} } },
     {
-      name: 'add_components', description: 'Add parts. Example: ' + addExample + ' Replace LIB_EXAMPLE with the exact key from get_part or create_part. For an lcsc entry omit type and footprint.',
+      name: 'add_components', description: 'Add ordinary passives directly without a lookup. Example: ' + passiveExample + ' For an exact library part use ' + libraryExample + ' Replace LIB_EXAMPLE with the returned key. Omit type and footprint on library entries.',
       input_schema: {
         type: 'object', required: ['components'], properties: {
           components: {
@@ -49,7 +50,7 @@ const Engine = (() => {
                 rot: { type: 'number', enum: [0, 90, 180, 270] },
                 sheet: { type: 'number', description: 'schematic sheet number (1 = first sheet; see add_sheet)' },
                 pins: { type: 'array', items: { type: 'string' }, description: 'ONLY for type "ic" or "connector": pin names in pin-number order (index 0 = pin 1).' },
-                footprint: { type: 'string', description: 'Built-in footprint only (e.g. 0603). Omit when using lcsc. Names: ' + Lib.FOOTPRINT_PATTERNS.join(', ') }
+                footprint: { type: 'string', description: 'Use a compatible built-in key such as 0603. get_part footprint strings with a pad count are display labels. Omit footprint when using lcsc. Built-ins: ' + Lib.FOOTPRINT_PATTERNS.join(', ') }
               }
             }
           }
@@ -195,6 +196,18 @@ const Engine = (() => {
       && [p.name, p.mfr_part].some(name => partName(name) === value)
       && (!packageName || partName(p.footprint.name) === packageName)
       && (!label || p.footprint.pads.length === +label[2]));
+  }
+  // Only infer a discrete passive when the reference/type and value agree. Pin arrays and exact
+  // library keys bypass this recovery because their pad mapping may be specific to the part.
+  function discretePassive(spec) {
+    if (spec.pins != null || spec.part || spec.lcsc) return '';
+    const prefix = /^([RCL])\d+$/i.exec(spec.ref || '')?.[1]?.toUpperCase();
+    const type = spec.type || ({R:'resistor',C:'capacitor',L:'inductor'})[prefix];
+    const value = String(spec.value || '').trim();
+    if (type === 'resistor' && /^(?:\d+(?:\.\d+)?\s*(?:[kKmMrR]\s*)?(?:Ω|ohms?)?|\d*[rRkKM]\d+)$/i.test(value)) return type;
+    if (type === 'capacitor' && /^\d+(?:\.\d+)?\s*[pnuµμm]\s*f?$/i.test(value)) return type;
+    if (type === 'inductor' && /^\d+(?:\.\d+)?\s*[nuµμm]?\s*h$/i.test(value)) return type;
+    return '';
   }
   function partSummary(m) {
     return {
@@ -455,6 +468,21 @@ const Engine = (() => {
               }
             }
           }
+          const passive = discretePassive(spec);
+          const footprint = String(spec.footprint || '').trim();
+          const label = /^(.*?)\s+\((\d+) pads?\)$/i.exec(footprint);
+          if (passive && footprint && !problems.has(i)) {
+            const base = label?.[1] || footprint;
+            const size = /^[RCL](0402|0603|0805|1206)$/i.exec(base)?.[1];
+            const fp = Lib.footprint(base) || (size && Lib.footprint(size));
+            if (fp?.pads.length === 2 && (!label || +label[2] === 2)) {
+              Object.assign(spec, { type: passive, footprint: fp.name });
+            } else if (label && +label[2] !== 2) {
+              const fallback = Lib.fpsFor({ type: passive })[0];
+              Object.assign(spec, { type: passive, footprint: fallback });
+              notes.push(`${spec.ref || passive}: replaced the ${label[2]}-pad package label with a ${fallback} two-pad footprint`);
+            }
+          }
           const onePinHeader = /^PinHeader_1x1$/i.test(spec.footprint || '');
           const battery = spec.type === 'battery' || (!spec.type && /^B(?:T)?\d+$/i.test(spec.ref || '')
             && /\b(?:battery|rechargeable|coin[ -]?cell|(?:LI[RF]|CR|BR|ML|VL)\d{3,4})\b/i.test(spec.value || ''));
@@ -515,8 +543,9 @@ const Engine = (() => {
             const details = [...problems].sort(([a], [b]) => a - b).slice(0, 10)
               .map(([i, error]) => `${list[i].ref || 'Component ' + (i + 1)}: ${error}`);
             if (problems.size > details.length) details.push(`… and ${problems.size - details.length} more component errors.`);
-            throw new Error('No components were added. Exact add_components JSON shape (use a real key):\n' + addExample
-              + '\nFor lcsc entries, omit type and footprint. Fix these entries:\n' + details.join('\n'));
+            throw new Error('No components were added. Fix these entries:\n' + details.join('\n')
+              + '\nOrdinary resistor: ' + passiveExample + '\nExact library part: ' + libraryExample
+              + ' Replace LIB_EXAMPLE with get_part’s returned key and omit type and footprint.');
           }
           Model.spaceOut();   // keep room for net labels between parts, whatever coordinates were asked for
           const out = added.map(c => ({ ref: c.ref, type: c.type, value: c.value, x: c.x, y: c.y, sheet: Model.sheetOf(c) + 1, footprint: c.footprint, pins: Lib.type(c.type).pins(c).map(p => p.num + ':' + p.name).join(' ') }));
@@ -1155,7 +1184,7 @@ const Engine = (() => {
 - Ground is the net GND; supplies are +3V3, +5V, +12V, VIN, VBAT. Give important signals clear names (OUT, LED_A, SDA, SCL).
 - Real ICs, modules and connectors: search_parts, then get_part, then add_components with {"lcsc": "Cxxxx"}, and connect with the pin names get_part returned. Simple parts (resistor, capacitor, LED, diode, transistor) use the built-in types with a value and footprint (0603 by default).
 - In add_components, give every part a type or lcsc. For a generic header use {"type":"connector","pins":["SIG","GND"],"footprint":"PinHeader_1x2"}. List pins in number order.
-- Exact add_components JSON: ${addExample}. Replace LIB_EXAMPLE with the returned key. For a real part, use get_part.add_components_input and omit type and footprint. If a chip has no library entry, use create_part with verified pins and pads, then send its add_components_input to add_components.
+- Add generic resistors, capacitors and inductors directly with type, value and a compatible built-in footprint. Example: ${passiveExample}. For an exact part use get_part.add_components_input, e.g. ${libraryExample} with the actual returned key. Use only the returned key, never its footprint display label. If a chip has no library entry, use create_part with verified pins and pads, then send its add_components_input to add_components.
 - For a My Library part, use its exact key in "lcsc": if get_design shows "LIB:LIB_EXAMPLE", send {"lcsc":"LIB_EXAMPLE"}.
 - Build in this order: add every part in ONE add_components call, connect every net in ONE connect call, then run_erc and fix what it reports.
 - PCB: start a new layout with quick_place_pcb {"route":true} to place, route and check DRC. Omit route when you need to inspect or adjust placement before routing. Use run_drc for additional violations if the report has more. Fix routing and DRC issues before finishing.

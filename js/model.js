@@ -12,9 +12,11 @@ const Model = (() => {
     /^(VCC|VDD|VEE|VBAT|VBUS|VIN|VSYS|VMOT|VREF|AVCC|AVDD|DVDD|V\+|V-|3V3|5V)$/i.test(n);
 
   function emit(kind) {
+    if (kind === 'change') markEdited();
     try { localStorage.setItem('cp.design', JSON.stringify(S)); } catch (e) { }
     subs.forEach(f => f(kind));
   }
+  function markEdited(previous = S.edited) { S.edited = Math.max(Date.now()/1000, (+previous||0)+.001); }
   function snapshot() { return JSON.stringify(S); }
   function begin() {
     undoStack.push(snapshot()); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0;
@@ -25,26 +27,38 @@ const Model = (() => {
     if (S.locked) { if (onLocked) onLocked(null); throw new Error('This project is locked — unlock it in ▤ Projects (🔓) to edit it'); }
     if (lockedBy) { if (onLocked) onLocked(lockedBy); throw new Error('Claude is running ' + lockedBy + ' on this project — edit again when it is done'); }
     const before = snapshot();
-    try { const r = fn(); undoStack.push(before); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; S.edited = +(Date.now() / 1000).toFixed(3); emit(kind); return r; }
+    try { const r = fn(); if (snapshot() !== before) { undoStack.push(before); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; if (kind !== 'change') markEdited(); emit(kind); } return r; }
     catch (e) { S = JSON.parse(before); throw e; }
   }
-  function load(obj, keepHistory) {
-    if (keepHistory) begin(); else { undoStack.length = 0; redoStack.length = 0; }
+  function normalize(obj) {
     const data = typeof obj === 'string' ? JSON.parse(obj) : JSON.parse(JSON.stringify(obj));
-    S = Object.assign(blank(), data);
+    const normalized = Object.assign(blank(), data);
     // Older boards could rely on the old implicit preset. Preserve those rules on load.
     const legacy = (r, board) => !r?.preset && (board?.w > 0 || Object.keys(r || {}).length)
       ? { ...r, preset: 'jlcpcb_free_min' } : r;
-    S.rules = legacy(data.rules, S.board) || { preset: DEFAULT_PCB_PRESET };
-    for (const p of S.pcbs || []) if (p.board?.w > 0 || p.rules) p.rules = legacy(p.rules, p.board);
+    normalized.rules = legacy(data.rules, normalized.board) || { preset: DEFAULT_PCB_PRESET };
+    for (const p of normalized.pcbs || []) if (p.board?.w > 0 || p.rules) p.rules = legacy(p.rules, p.board);
     // custom parts placed by older versions lost their library key (drawn as an empty box): it is still in the footprint name
-    for (const c of S.components || []) if (c.type === 'part' && !(S.lib || {})[c.lcsc]) { const m = /^(?:LCSC|LIB):(.+)$/.exec(c.footprint || ''); if (m && S.lib[m[1]]) c.lcsc = m[1]; }
+    for (const c of normalized.components || []) if (c.type === 'part' && !(normalized.lib || {})[c.lcsc]) { const m = /^(?:LCSC|LIB):(.+)$/.exec(c.footprint || ''); if (m && normalized.lib?.[m[1]]) c.lcsc = m[1]; }
     // stitching vias are automatic (older versions saved them as hand-placed, so rip-up and reroute kept stale ones)
-    for (const v of (S.pcb && S.pcb.vias) || []) if (v.stitch && v.manual && !v.locked) delete v.manual;
+    for (const v of normalized.pcb?.vias || []) if (v.stitch && v.manual && !v.locked) delete v.manual;
+    return normalized;
+  }
+  function load(obj, keepHistory) {
+    if (keepHistory) begin(); else { undoStack.length = 0; redoStack.length = 0; }
+    const id = S.id;
+    S = normalize(obj);
+    if (keepHistory && id && !S.id) S.id = id;
     emit('load');
   }
-  function undo() { if (!undoStack.length || S.locked) return; redoStack.push(snapshot()); S = JSON.parse(undoStack.pop()); emit('load'); }
-  function redo() { if (!redoStack.length || S.locked) return; undoStack.push(snapshot()); S = JSON.parse(redoStack.pop()); emit('load'); }
+  function undo() { if (!undoStack.length || S.locked || lockedBy) return; restoreEdit(undoStack,redoStack); }
+  function redo() { if (!redoStack.length || S.locked || lockedBy) return; restoreEdit(redoStack,undoStack); }
+  function restoreEdit(from,to) {
+    const {id,edited}=S;
+    to.push(snapshot()); S=JSON.parse(from.pop());
+    if (id) S.id=id;
+    markEdited(edited); emit('load');
+  }
 
   // ---------- components & pins ----------
   const comp = ref => S.components.find(c => c.ref === ref) || S.components.find(c => c.ref.toLowerCase() === String(ref).toLowerCase());
@@ -614,7 +628,7 @@ const Model = (() => {
   }
 
   return {
-    get S() { return S; }, DEFAULT_PCB_PRESET, blank, subscribe: f => subs.push(f), emit, begin, mutate, load, undo, redo, snapshot,
+    get S() { return S; }, DEFAULT_PCB_PRESET, blank, normalize, subscribe: f => subs.push(f), emit, begin, mutate, load, undo, redo, snapshot,
     setLock: (tool, cb) => { lockedBy = tool || null; if (cb) onLocked = cb; }, get lockedBy() { return lockedBy; },
     canUndo: () => undoStack.length > 0, canRedo: () => redoStack.length > 0,
     comp, pinsWorld, bbox, pinIndex, netOf, resolvePins, addComponent, removeComponent, updateComponent, connect, disconnect,

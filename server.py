@@ -520,7 +520,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     else:
                         out = _job_lock(key) or {}
                     return self._send(200, json.dumps(out).encode(), "application/json")
-                if m in ("PUT", "POST") and key and _job_lock(key) and self.headers.get("X-CircuitPilot-Job") != "1" and not (len(parts) > 2 and parts[2] == "restore"):
+                if m in ("PUT", "POST") and key and _job_lock(key) and self.headers.get("X-CircuitPilot-Job") != "1":
                     lk = _job_lock(key)
                     return self._send(423, json.dumps({"error": "Claude is running " + lk["tool"] + " on this project - saving is paused until it finishes", "job": lk["tool"]}).encode(), "application/json")
                 if m == "GET" and key == "_deleted":

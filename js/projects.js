@@ -2,7 +2,8 @@
 // Projects stored on the server (projects.db) with autosave, plus the user's part library ("My Library").
 const Projects = (() => {
   const $ = s => document.querySelector(s);
-  let online = false, timer = null, lastSaved = '', saving = false, again = false;
+  let online = false, lastSaved = '', saving = null, loading = false;
+  const pending = [];
   let myLib = [];
   let serverUpdated = 0; // server timestamp of the version we have
 
@@ -27,47 +28,73 @@ const Projects = (() => {
 
   // ---------- autosave ----------
   let paused = false;   // a folder import converts files in the editor model: those states must not be autosaved
+  function loadSaved(data, undoable) {
+    loading = true;
+    try { Model.load(data, undoable); lastSaved = Model.snapshot(); }
+    finally { loading = false; }
+  }
+  function capture() {
+    const id = Model.S.id || '', snap = Model.snapshot(), tail = pending.at(-1);
+    if (snap !== (tail?.id === id ? tail.snap : lastSaved)) pending.push({ id, snap });
+  }
   function schedule(kind) {
-    if (kind === 'move' || paused) return;
+    if (kind === 'move' || kind === 'meta' || paused || loading) return;
     if (Model.S.locked) { lockState(); return; }
     if (!online) { setStatus('local'); return; }
-    if (Model.snapshot() === lastSaved) { setStatus('saved'); return; }
-    setStatus('dirty'); clearTimeout(timer); timer = setTimeout(saveNow, 1200);
+    void saveNow();
   }
-  async function saveNow() {
-    clearTimeout(timer);
+  function saveNow() {
     if (!online) { setStatus('local'); return false; }
-    if (saving) { again = true; return; }
-    const snap = Model.snapshot(); if (snap === lastSaved && Model.S.id) { setStatus('saved'); return true; }
-    saving = true; setStatus('saving');
+    if (!paused && !loading) capture();
+    if (saving) return saving;
+    if (!pending.length) { if (Model.S.locked) lockState(); else setStatus('saved'); return true; }
+    saving = savePending().finally(() => { saving = null; });
+    return saving;
+  }
+  async function savePending() {
+    setStatus('saving');
     try {
-      const r = await api('PUT', '/api/projects/' + (Model.S.id || ''), JSON.parse(snap));
-      serverUpdated = r.updated;
-      if (!Model.S.id) { Model.S.id = r.id; lastSaved = Model.snapshot(); Model.emit('meta'); }
-      else lastSaved = snap;
-      remember();
-      setStatus(Model.snapshot() === lastSaved ? 'saved' : 'dirty');
-      if (typeof Cloud !== 'undefined') Cloud.saved(Model.S.id);   // signed in with Google: the project goes to Drive too
-      if (window.GitHubAuto) GitHubAuto.saved();   // auto-save to GitHub, if turned on
+      while (pending.length) {
+        const { id, snap } = pending[0], data = JSON.parse(snap);
+        const r = await api('PUT', '/api/projects/' + id, data);
+        pending.shift();
+        if (!id) {
+          data.id = r.id;
+          for (const entry of pending) if (!entry.id) {
+            entry.id = r.id; entry.snap = JSON.stringify({ ...JSON.parse(entry.snap), id: r.id });
+          }
+          if (!Model.S.id) { Model.S.id = r.id; Model.emit('meta'); }
+        }
+        if (Model.S.id !== r.id) continue;
+        serverUpdated = r.updated;
+        lastSaved = id ? snap : JSON.stringify(data);
+        remember();
+      }
+      if (Model.S.locked) lockState(); else setStatus(Model.snapshot() === lastSaved ? 'saved' : 'dirty');
+      if (typeof Cloud !== 'undefined' && Model.S.id) Cloud.saved(Model.S.id);
+      if (window.GitHubAuto) GitHubAuto.saved();
       return true;
     } catch (e) { if (e.status === 423) { setLock(e.job || 'a job'); return false; } setStatus('error', e.message); return false; }
-    finally { saving = false; if (again) { again = false; schedule(); } }
+  }
+
+  async function requireSaved() {
+    if (online && !await saveNow()) throw new Error('The current edits are still unsaved. Try again after saving finishes.');
   }
 
   // ---------- project actions ----------
-  async function open(id) {
-    if (Model.S.id || Model.S.components.length) await saveNow();   // nothing to keep in an empty, never-saved page
+  async function open(id, restored = false) {
+    if (!restored && (Model.S.id || Model.S.components.length)) await requireSaved();
     const d = await api('GET', '/api/projects/' + id);
     serverUpdated = (await api('GET', '/api/projects/' + id + '/meta')).updated;
-    Model.load(d); lastSaved = Model.snapshot(); remember(); setStatus('saved');
+    loadSaved(d); remember(); setStatus('saved');
     App.showView('sch'); Sch.select(null); Sch.fit(); App.toast('Opened “' + (d.name || 'Untitled') + '”');
     close();
   }
   async function create(name) {
-    await saveNow();
+    await requireSaved();
     const d = Model.blank(); d.name = name || 'Untitled';
-    Model.load(d); lastSaved = '';
-    await saveNow(); App.showView('sch'); Sch.select(null); Sch.fit();
+    loadSaved(d); lastSaved = '';
+    await requireSaved(); App.showView('sch'); Sch.select(null); Sch.fit();
     App.toast('Created project “' + d.name + '”'); close();
   }
   // the design exactly as a board revision was made: the project itself when it has not changed since, else a copy
@@ -93,11 +120,11 @@ const Projects = (() => {
   }
   // Save as: store the current design (with its unsaved edits) as a new project and continue in it
   async function saveAs(name) {
-    await saveNow();
+    await requireSaved();
     const d = JSON.parse(Model.snapshot()); delete d.id; delete d.fab; d.name = name;
     const r = await api('PUT', '/api/projects/', d);
-    Model.mutate(() => { Model.S.id = r.id; Model.S.name = name; delete Model.S.fab; });
-    serverUpdated = r.updated; lastSaved = Model.snapshot(); Model.emit('meta'); setStatus('saved');
+    loadSaved({...d, id:r.id});
+    serverUpdated = r.updated; lastSaved = Model.snapshot(); remember(); Model.emit('meta'); setStatus('saved');
     App.toast('Saved as “' + name + '”'); return true;
   }
   async function rename(id, name) {
@@ -109,7 +136,7 @@ const Projects = (() => {
   async function setLocked(id, on) {
     if (!on && !confirm('Unlock this project? It can then be edited and deleted again.')) return;
     if (id === Model.S.id) {
-      if (on) await saveNow();
+      if (on) await requireSaved();
       if (on) Model.S.locked = true; else delete Model.S.locked;
       await api('PUT', '/api/projects/' + id, JSON.parse(Model.snapshot())); lastSaved = Model.snapshot(); Model.emit('meta'); lockState();
     } else { const d = await api('GET', '/api/projects/' + id); if (on) d.locked = true; else delete d.locked; await api('PUT', '/api/projects/' + id, d); }
@@ -120,9 +147,29 @@ const Projects = (() => {
   let lockNote = 0;
   function lockState() { if (Model.S.locked) setStatus('locked', 'This project is locked: ▤ Projects → 🔓 to edit it'); }
   async function remove(id) {
+    if (id === Model.S.id) await requireSaved();
     await api('DELETE', '/api/projects/' + id, undefined, true); forget(id);
-    if (id === Model.S.id) { const d = Model.blank(); d.name = 'Untitled'; Model.load(d); lastSaved = ''; await saveNow(); Sch.fit(); }
+    if (id === Model.S.id) { loadSaved(Model.blank()); lastSaved = ''; await saveNow(); Sch.fit(); }
     render();
+  }
+  async function clearLocal() {
+    const btn=$('#projClearLocal');
+    btn.disabled=true;
+    try {
+      await requireSaved();
+      const projects=await api('GET','/api/projects'), unlocked=projects.filter(p=>!p.locked);
+      if (!unlocked.length) { App.toast(projects.length?'Unlock any projects you want to clear first.':'There are no local projects to clear.'); return; }
+      const locationName=window.CPStatic?.mode==='static'?'this browser':'this PC';
+      if (!confirm(`Clear ${unlocked.length} project${unlocked.length===1?'':'s'} from ${locationName}?\n\nYou can recover them under Deleted projects. GitHub is unaffected.${unlocked.length<projects.length?' Locked projects will stay.':''}`)) return;
+      let removed=0;
+      for (const p of unlocked) {
+        await api('DELETE','/api/projects/'+encodeURIComponent(p.id),undefined,true);
+        forget(p.id); removed++;
+        if (p.id===Model.S.id) { loadSaved(Model.blank()); serverUpdated=0; remember(); }
+      }
+      Sch.fit();
+      App.toast(`Cleared ${removed} local project${removed===1?'':'s'}. GitHub was untouched.`);
+    } finally { btn.disabled=false; render(); }
   }
 
   // ---------- dialog ----------
@@ -152,7 +199,7 @@ const Projects = (() => {
   async function mergeDuplicates() {
     const ps = await api('GET', '/api/projects'), groups = dupGroups(ps); if (!groups.length) { App.toast('No repeated designs'); return render(); }
     const lines = groups.map(a => '• ' + (a[0].name || 'Untitled') + ': keep the one edited ' + stamp(editedOf(a[0])) + ', remove ' + (a.length - 1) + ' older (' + a.slice(1).map(p => stamp(editedOf(p))).join(', ') + ')');
-    if (!confirm('Merge repeated designs?\n\n' + lines.join('\n') + '\n\n' + (hasHistory ? 'Removed copies can be brought back from ⟲ Deleted projects.' : 'Removed copies cannot be brought back in the web version.'))) return;
+    if (!confirm('Merge repeated designs?\n\n' + lines.join('\n') + '\n\n' + 'Removed copies can be brought back from ⟲ Deleted projects.')) return;
     let open = Model.S.id, removed = 0;
     for (const a of groups) for (const p of a.slice(1)) { if (p.id === Model.S.id) { await saveNow(); open = a[0].id; } await api('DELETE', '/api/projects/' + p.id, undefined, true); forget(p.id); removed++; }
     if (open !== Model.S.id) await openQuiet(open);
@@ -160,7 +207,7 @@ const Projects = (() => {
     if (typeof Cloud !== 'undefined' && Cloud.email) Cloud.sync().catch(() => { });
     render();
   }
-  async function openQuiet(id) { const d = await api('GET', '/api/projects/' + id); Model.load(d); lastSaved = Model.snapshot(); serverUpdated = (await api('GET', '/api/projects/' + id + '/meta')).updated; remember(); Model.emit('meta'); }
+  async function openQuiet(id) { const d = await api('GET', '/api/projects/' + id); loadSaved(d); serverUpdated = (await api('GET', '/api/projects/' + id + '/meta')).updated; remember(); Model.emit('meta'); }
   async function render() {
     IT = indexTimes();
     const list = $('#projList');
@@ -194,8 +241,8 @@ const Projects = (() => {
       list.innerHTML = goneNote + note + dupNote + (rows.length ? rows.map(p => `<div class="proj${p.id === Model.S.id ? ' cur' : ''}" data-id="${esc(p.id)}">
         <div class="pinfo"><div class="pname">${esc(p.name || 'Untitled')}${p.locked ? ' <span class="badge" title="Locked: no edits, renaming or delete until unlocked">🔒 locked</span>' : ''}${p.id === Model.S.id ? ' <span class="badge basic">open</span>' : ''}${dupOf.get(p.id) === 'newest' ? ' <span class="badge basic" title="This name is here more than once: this copy was edited last">newest copy</span>' : dupOf.get(p.id) === 'older' ? ' <span class="badge" title="This name is here more than once: another copy was edited later">older copy</span>' : ''}</div>
         ${revNote(p)}<div class="muted small">${p.code ? `<span title="Board code printed on the PCB (search it to find this design)">${esc(p.code)}</span> · ` : ''}${p.parts} parts · ${p.nets} nets${p.pcb ? ' · PCB' : ''} · last edited <b title="${esc(new Date(editedOf(p) * 1000).toLocaleString())}">${stamp(editedOf(p))}</b> (${ago(editedOf(p))})${createdOf(p) ? ` · created ${stamp(createdOf(p))}` : ''}${IT[p.id] ? ` <span class="muted" title="Dates from the project list ${esc(IT[p.id].src.join(' and '))} (the same on every PC that syncs)">⇅</span>` : ''}</div></div>
-        <div class="pact"><button data-a="open" class="primary">Open</button><button data-a="dup" title="Duplicate">⧉</button>${hasHistory ? '<button data-a="hist" title="Earlier versions (restore)">⟲</button>' : ''}<button data-a="lock" title="${p.locked ? 'Unlock: allow edits and delete again' : 'Lock: no edits, renaming or delete (a finished / ordered design)'}">${p.locked ? '🔓' : '🔒'}</button><button data-a="ren" title="${p.locked ? 'Locked — unlock to rename' : 'Rename'}" ${p.locked ? 'disabled' : ''}>✎</button><button data-a="del" class="danger" title="${p.locked ? 'Locked — unlock to delete' : 'Delete'}" ${p.locked ? 'disabled' : ''}>🗑</button></div></div>`).join('')
-        : '<div class="muted">No projects yet.</div>') + (hasHistory ? '<div class="proj"><div class="pinfo muted small">Every project keeps earlier versions (⟲). </div><div class="pact"><button data-a="deleted">Deleted projects…</button></div></div>' : '');
+        <div class="pact"><button data-a="open" class="primary">Open</button><button data-a="dup" title="Duplicate">⧉</button><button data-a="hist" title="Earlier versions (restore)">⟲</button><button data-a="lock" title="${p.locked ? 'Unlock: allow edits and delete again' : 'Lock: no edits, renaming or delete (a finished / ordered design)'}">${p.locked ? '🔓' : '🔒'}</button><button data-a="ren" title="${p.locked ? 'Locked — unlock to rename' : 'Rename'}" ${p.locked ? 'disabled' : ''}>✎</button><button data-a="del" class="danger" title="${p.locked ? 'Locked — unlock to delete' : 'Delete'}" ${p.locked ? 'disabled' : ''}>🗑</button></div></div>`).join('')
+        : '<div class="muted">No projects yet.</div>') + '<div class="proj"><div class="pinfo muted small">Every project keeps earlier versions (⟲).</div><div class="pact"><button data-a="deleted">Deleted projects…</button></div></div>';
       if ($('#projGh')) $('#projGh').onclick = e => { e.preventDefault(); close(); const b = $('#ghBtn'); if (b) b.click(); };
     } catch (e) { list.innerHTML = `<div class="bad">${esc(e.message)}</div>`; }
   }
@@ -208,17 +255,17 @@ const Projects = (() => {
     const next = {}; for (const p of ps) next[p.id] = p.name || 'Untitled';
     try { localStorage.setItem(KNOWN, JSON.stringify(next)); } catch (e) { }
     if (!gone.length || !Object.keys(k).length) return '';
-    return `<div class="row-h" style="margin-bottom:8px;padding:6px 8px;border:1px solid var(--bad, #c44);border-radius:6px"><span class="small"><b class="bad">${gone.length} project${gone.length > 1 ? 's were' : ' was'} removed since you last looked</b> (not from this list — a sync or another tool): ${gone.slice(0, 8).map(([, n]) => esc(n)).join(', ')}${gone.length > 8 ? ' …' : ''}.</span>${hasHistory ? '<button data-a="deleted">Restore…</button>' : ''}</div>`;
+    return `<div class="row-h" style="margin-bottom:8px;padding:6px 8px;border:1px solid var(--bad, #c44);border-radius:6px"><span class="small"><b class="bad">${gone.length} project${gone.length > 1 ? 's were' : ' was'} removed since you last looked</b> (not from this list — a sync or another tool): ${gone.slice(0, 8).map(([, n]) => esc(n)).join(', ')}${gone.length > 8 ? ' …' : ''}.</span><button data-a="deleted">Restore…</button></div>`;
   }
-  // earlier versions of a project (desktop server keeps them: every ~10 min while editing, big part losses, deletes)
-  const hasHistory = !(window.CPStatic && CPStatic.mode === 'static');
+  // Both project stores keep the previous state of each completed change.
   async function showHistory(id, name) {
+    if (id === Model.S.id) await requireSaved();
     const list = $('#projList'), vs = await api('GET', '/api/projects/' + id + '/versions');
     const when = t => new Date(t * 1000).toLocaleString();
-    list.innerHTML = `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname">${esc(name)}</div><div class="muted small">Earlier versions — newest first</div></div><div class="pact"><button data-a="back">← Back</button></div></div>` +
-      (vs.length ? vs.map(v => `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname" style="display:none">${esc(name)}</div><div>${esc(when(v.saved))}</div>
+    list.innerHTML = `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname">${esc(name)}</div><div class="muted small">Design history · newest first</div></div><div class="pact"><button data-a="back">← Back</button></div></div>` +
+      (vs.length ? vs.map(v => `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname" style="display:none">${esc(name)}</div><div>Version ${v.version} · ${esc(when(v.saved))}</div>
         <div class="muted small">${v.parts} parts · ${esc(v.reason === 'parts removed' ? 'saved before parts were removed' : v.reason === 'deleted' ? 'state when deleted' : v.reason === 'before restore' ? 'state before a restore' : 'autosave')}</div></div>
-        <div class="pact"><button data-a="restore" data-v="${v.version}" data-when="${esc(when(v.saved))}" class="primary">Restore</button></div></div>`).join('') : '<div class="muted">No earlier versions yet (they are kept while you edit, about every 10 minutes).</div>');
+        <div class="pact"><button data-a="restore" data-v="${v.version}" data-when="${esc(when(v.saved))}" class="primary">Restore</button></div></div>`).join('') : '<div class="muted">No earlier versions yet. Each completed edit saves the previous state.</div>');
   }
   async function showDeleted() {
     const list = $('#projList'), ds = await api('GET', '/api/projects/_deleted');
@@ -254,10 +301,20 @@ const Projects = (() => {
   async function endLock() {
     jobLock = null; Model.setLock(null);
     try {
-      const d = await api('GET', '/api/projects/' + Model.S.id), m = await api('GET', '/api/projects/' + Model.S.id + '/meta');
-      const lost = Model.snapshot() !== lastSaved;
-      serverUpdated = m.updated; Model.load(d, true); lastSaved = Model.snapshot(); remember(); setStatus('saved');
-      App.toast('✓ Claude finished — its result is loaded' + (lost ? ' (it replaced this tab’s unsaved changes from before it started)' : ''), 7000);
+      const id = Model.S.id, d = await api('GET', '/api/projects/' + id), m = await api('GET', '/api/projects/' + id + '/meta');
+      const local = pending.filter(entry=>entry.id===id);
+      if (local.length) {
+        const first = JSON.parse(local[0].snap), name = (first.name || 'Untitled') + ' (browser copy)';
+        delete first.id;
+        const copy = await api('PUT', '/api/projects/', {...first,name});
+        pending.splice(pending.indexOf(local[0]),1);
+        for (const entry of local.slice(1)) {
+          entry.id=copy.id; entry.snap=JSON.stringify({...JSON.parse(entry.snap),id:copy.id,name});
+        }
+      }
+      serverUpdated = m.updated; loadSaved(d, true); remember();
+      await saveNow();
+      App.toast('Claude finished. Its result is open.' + (local.length ? ' Your pending edits are in a browser copy.' : ''), 7000);
     } catch (e) { setStatus('error', e.message); }
   }
   function lockedToast() { if (Date.now() - lockNote > 4000) { lockNote = Date.now(); App.toast('🔒 This project is locked — unlock it in ▤ Projects (🔓) to edit it', 4000); } }
@@ -270,7 +327,7 @@ const Projects = (() => {
       if (serverUpdated && m.updated > serverUpdated + 0.001) {
         const d = await api('GET', '/api/projects/' + Model.S.id);
         if (Model.snapshot() !== lastSaved) return;
-        serverUpdated = m.updated; Model.load(d, true); lastSaved = Model.snapshot(); remember(); setStatus('saved');
+        serverUpdated = m.updated; loadSaved(d, true); remember(); setStatus('saved');
         if (window.Sch && Sch.offscreen && Sch.offscreen()) Sch.fit();   // parts moved out of view (e.g. auto-layout from Claude Code)
         App.toast('Project updated by an external tool');
       } else if (!serverUpdated) serverUpdated = m.updated;
@@ -282,7 +339,7 @@ const Projects = (() => {
     if (!online || !Model.S.id || Model.snapshot() !== lastSaved) return;   // local edits are newer
     try {
       const m = await api('GET', '/api/projects/' + Model.S.id + '/meta');
-      if (m.updated > serverUpdated + 0.001) { const d = await api('GET', '/api/projects/' + Model.S.id); serverUpdated = m.updated; Model.load(d, true); lastSaved = Model.snapshot(); setStatus('saved'); }
+      if (m.updated > serverUpdated + 0.001) { const d = await api('GET', '/api/projects/' + Model.S.id); if (Model.snapshot() !== lastSaved) return; serverUpdated = m.updated; loadSaved(d, true); remember(); setStatus('saved'); }
     } catch (e) { }
   }
   async function renderLoop() {
@@ -318,6 +375,7 @@ const Projects = (() => {
   async function init() {
     try { await api('GET', '/api/projects'); online = true; } catch (e) { online = false; }
     Model.subscribe(schedule);
+    window.addEventListener('beforeunload', e => { if (pending.length) { e.preventDefault(); e.returnValue = ''; } });
     if (online) {
       await loadLibrary();
       if (Model.S.id) { // the browser's copy: still on the server? changed there since (by a copilot)?
@@ -328,7 +386,7 @@ const Projects = (() => {
           const local = Model.snapshot(), clean = !!base && base.hash === hash(local);
           const newer = !base || m.updated > (base.updated || 0) + 0.001;
           if (newer) {
-            Model.load(d); const srv = Model.snapshot();
+            loadSaved(d); const srv = Model.snapshot();
             if (srv !== local && !clean) {   // edited in both places: the server's version stays, the browser's edits become a copy
               const c = JSON.parse(local); delete c.id; c.name = (c.name || 'Untitled') + ' (browser copy)';
               try { await api('PUT', '/api/projects/', c); setTimeout(() => App.toast('This project was changed by Claude while CircuitPilot was closed — showing that version. Your unsaved browser edits are in “' + c.name + '” (Projects).', 12000), 500); } catch (e) { }
@@ -347,6 +405,16 @@ const Projects = (() => {
       if (want && want !== Model.S.id) { try { await open(want); } catch (e) { } history.replaceState(null, '', location.pathname); }
     } else setStatus('local');
     $('#projClose').onclick = close;
+    $('#projClearLocal').onclick = () => clearLocal().catch(e=>App.toast(e.message));
+    $('#designHistory').onclick = async () => {
+      try {
+        await requireSaved();
+        if (!Model.S.id) return;
+        $('#projModal').classList.remove('hidden');
+        $('#projSearch').value = '';
+        await showHistory(Model.S.id, Model.S.name || 'Untitled');
+      } catch (e) { App.toast(e.message); }
+    };
     $('#projSearch').oninput = render;
     if ($('#projSort')) { try { $('#projSort').value = localStorage.getItem('cp.projSort') || 'edited-desc'; } catch (e) { } $('#projSort').onchange = () => { try { localStorage.setItem('cp.projSort', $('#projSort').value); } catch (e) { } render(); }; }
     $('#projNew').onclick = () => { const n = prompt('Project name', 'New project'); if (n !== null) create(n.trim() || 'Untitled'); };
@@ -364,19 +432,19 @@ const Projects = (() => {
         if (b.dataset.a === 'rev') await openRevision(id, +b.dataset.pcb, +b.dataset.rev);
         if (b.dataset.a === 'lock') await setLocked(id, !b.textContent.includes('🔓') );
         if (b.dataset.a === 'ren') { const n = prompt('Rename project', name); if (n && n.trim()) await rename(id, n.trim()); }
-        if (b.dataset.a === 'del' && confirm(`Delete project “${name}”?${hasHistory ? ' (It can be brought back later from ⟲ Deleted projects.)' : ' This cannot be undone.'}`)) await remove(id);
+        if (b.dataset.a === 'del' && confirm(`Delete project “${name}”? It can be brought back later from ⟲ Deleted projects.`)) await remove(id);
         if (b.dataset.a === 'hist') await showHistory(id, name);
         if (b.dataset.a === 'restore') {
           const v = +b.dataset.v, d = b.dataset.when;
-          if (confirm(`Restore “${name}” to the version of ${d}? The current state is kept as a version too.`)) {
-            if (id === Model.S.id) await saveNow();
+          if (confirm(`Restore “${name}” to version ${v} from ${d}? The current state is kept as a version too.`)) {
+            if (id === Model.S.id) await requireSaved();
             await api('POST', '/api/projects/' + id + '/restore', { version: v });
-            if (id === Model.S.id || b.dataset.deleted) await open(id); else render();
+            if (id === Model.S.id) await open(id, true); else render();
             App.toast(`Restored “${name}” (${d})`);
           }
         }
       } catch (err) { App.toast(err.message); }
     };
   }
-  return { init, show, close, saveNow, saveAs, create, nameKey, setIndexTimes, openId: open, pause: v => { paused = !!v; if (paused) clearTimeout(timer); }, get online() { return online; }, get myLib() { return myLib; }, loadLibrary, savePart, deletePart, markLoaded: () => { lastSaved = ''; } };
+  return { init, show, close, saveNow, saveAs, create, nameKey, setIndexTimes, openId: id=>open(id), pause: v => { paused = !!v; }, get online() { return online; }, get myLib() { return myLib; }, loadLibrary, savePart, deletePart, markLoaded: () => { lastSaved = ''; } };
 })();

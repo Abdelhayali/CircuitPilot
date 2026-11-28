@@ -51,14 +51,20 @@
   // Opened at whatever version exists (never forcing an upgrade an older CircuitPilot tab could block), upgraded only
   // when a store is missing; a blocked or broken open gives up after a few seconds instead of hanging every request.
   // The parts archive lives in its own database, so adding it never needs an upgrade here.
-  const DBS = { circuitpilot: [['projects', 'id'], ['library', 'key'], ['parts', 'lcsc'], ['models', 'lcsc'], ['footprints', 'lcsc']], 'circuitpilot-archive': [['archive', 'kind']] };
+  const DBS = { circuitpilot: [['projects', 'id'], ['versions', 'version'], ['library', 'key'], ['parts', 'lcsc'], ['models', 'lcsc'], ['footprints', 'lcsc']], 'circuitpilot-archive': [['archive', 'kind']] };
   const dbps = {};
   function openDb(name) {
     if (!dbps[name]) dbps[name] = new Promise((res, rej) => {
       const go = ver => {
         const r = ver ? indexedDB.open(name, ver) : indexedDB.open(name);
         const timer = setTimeout(() => rej(new Error('Browser storage is busy — close other CircuitPilot tabs (or reload them), then reload this page')), 4000);
-        r.onupgradeneeded = () => { const d = r.result; for (const [s, k] of DBS[name]) if (!d.objectStoreNames.contains(s)) d.createObjectStore(s, { keyPath: k }); };
+        r.onupgradeneeded = () => {
+          const d = r.result;
+          for (const [s, k] of DBS[name]) if (!d.objectStoreNames.contains(s)) {
+            const store=d.createObjectStore(s,{keyPath:k,autoIncrement:s==='versions'});
+            if (s==='versions') store.createIndex('project','pid');
+          }
+        };
         r.onsuccess = () => {
           clearTimeout(timer); const d = r.result;
           if (DBS[name].some(([s]) => !d.objectStoreNames.contains(s))) { const v = d.version + 1; d.close(); go(v); return; }
@@ -87,28 +93,73 @@
 
   // ---------- projects + My Library (same answers as store.py) ----------
   const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
+  const KEEP_VERSIONS = 200;
+  const resultOf = req => new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result); req.onerror=()=>reject(req.error);});
+  async function editProject(method, id, sub, body) {
+    const db = await openDb('circuitpilot');
+    const t = db.transaction(['projects','versions'],'readwrite');
+    const ps=t.objectStore('projects'), vs=t.objectStore('versions'), pid=id||newId();
+    const done=new Promise((resolve,reject)=>{t.oncomplete=resolve; t.onabort=()=>reject(t.error||new Error('Project save aborted'));});
+    try {
+      const old=await resultOf(ps.get(pid)), prev=old&&!old.deleted ? old : null;
+      const now=Math.max(Date.now()/1000,(old?.updated||0)+.002);
+      const restoring=method==='POST' && sub==='restore', deleting=method==='DELETE';
+      let stored=body, reason='save';
+      if (restoring) {
+        const v=await resultOf(vs.get(+body?.version || 0));
+        if (!v || v.pid!==pid) throw httpError(404,'version not found');
+        stored=v.data; reason='before restore';
+      } else if (deleting) {
+        if (!prev) { await done; return {ok:true}; }
+        reason='deleted';
+      } else if (!stored || typeof stored!=='object' || Array.isArray(stored)) throw httpError(400,'project must be a JSON object');
+      if (prev?.data?.locked) {
+        const strip = d => { const c={...d}; for (const k of ['fab','edited','updated','id']) delete c[k]; if (c.pcb) { c.pcb={...c.pcb}; delete c.pcb.fabRev; } return JSON.stringify(c); };
+        if (restoring || deleting || (stored.locked && strip(prev.data)!==strip(stored))) throw httpError(400,LOCKED);
+      }
+      const data=deleting ? null : {...stored,id:pid,...(restoring ? {edited:now} : {})};
+      const name=deleting ? prev.name : String(data.name||'Untitled').slice(0,200);
+      if (prev && !restoring && !deleting && JSON.stringify(prev.data)===JSON.stringify(data)) {
+        await done; return {id:pid,name,updated:prev.updated};
+      }
+      if (prev) {
+        const before=(prev.data.components||[]).length, after=(data?.components||[]).length;
+        if (reason==='save' && after<before && (before-after>=3 || after<before*.8)) reason='parts removed';
+        await resultOf(vs.add({pid,name:prev.name,parts:before,data:prev.data,saved:now,reason}));
+        const keys=await resultOf(vs.index('project').getAllKeys(pid));
+        for (const key of keys.slice(0,Math.max(0,keys.length-KEEP_VERSIONS))) vs.delete(key);
+      }
+      ps.put(deleting ? {id:pid,name,deleted:now,parts:(prev.data.components||[]).length,created:prev.created,updated:now} :
+        {id:pid,name,data,created:old?.created||now,updated:now});
+      await done;
+      return deleting ? {ok:true} : restoring ? {id:pid,restored:+body.version,parts:(data.components||[]).length,updated:now} : {id:pid,name,updated:now};
+    } catch (e) {
+      try { t.abort(); } catch (_) { }
+      await done.catch(()=>{});
+      throw e;
+    }
+  }
   async function projects(method, parts, body) {
-    const [id, sub] = parts;
-    if (method === 'GET' && !id) {
+    const [id, sub, version] = parts;
+    if (method==='GET' && sub==='versions') {
+      if (version) {
+        const v=await dbGet('versions',+version);
+        if (v?.pid!==id) throw httpError(404,'version not found');
+        return v.data;
+      }
+      const entries=await tx('versions',st=>st.index('project').getAll(id));
+      return entries.reverse().map(({version,name,parts,saved,reason})=>({version,name,parts,saved,reason}));
+    }
+    if (method === 'GET' && (!id || id==='_deleted')) {
       const all = await dbAll('projects');
-      return all.sort((a, b) => b.updated - a.updated).map(p => { const d = p.data || {}; return { id: p.id, name: p.name, created: p.created, updated: p.updated, edited: typeof d.edited === 'number' ? d.edited : p.updated, parts: (d.components || []).length, nets: Object.keys(d.nets || {}).length, pcb: !!(d.board && d.board.w), code: (d.fab && d.fab.id) || null, revs: d.fab && d.fab.id ? (d.fab.revs || []).map(r => [r.pcb || 1, r.rev, r.at]) : [], asmade: d.fab && d.fab.asMade ? [d.fab.asMade.pcb || 1, d.fab.asMade.rev] : null, locked: !!d.locked }; });
+      if (id==='_deleted') return all.filter(p=>p.deleted).sort((a,b)=>b.deleted-a.deleted).map(({id,name,parts,deleted})=>({id,name,parts,deleted}));
+      return all.filter(p=>!p.deleted).sort((a, b) => b.updated - a.updated).map(p => { const d = p.data || {}; return { id: p.id, name: p.name, created: p.created, updated: p.updated, edited: typeof d.edited === 'number' ? d.edited : p.updated, parts: (d.components || []).length, nets: Object.keys(d.nets || {}).length, pcb: !!(d.board && d.board.w), code: (d.fab && d.fab.id) || null, revs: d.fab && d.fab.id ? (d.fab.revs || []).map(r => [r.pcb || 1, r.rev, r.at]) : [], asmade: d.fab && d.fab.asMade ? [d.fab.asMade.pcb || 1, d.fab.asMade.rev] : null, locked: !!d.locked }; });
     }
     if (method === 'GET') {
-      const p = await dbGet('projects', id); if (!p) throw httpError(404, 'project not found');
+      const p = await dbGet('projects', id); if (!p || p.deleted) throw httpError(404, 'project not found');
       return sub === 'meta' ? { id: p.id, name: p.name, updated: p.updated } : p.data;
     }
-    if (method === 'PUT' || method === 'POST') {
-      if (!body || typeof body !== 'object') throw httpError(400, 'project must be a JSON object');
-      const pid = id || newId(), now = Date.now() / 1000, old = id ? await dbGet('projects', pid) : null;
-      if (old && old.data && old.data.locked && body.locked) {
-        const strip = d => { const c = JSON.parse(JSON.stringify(d)); for (const k of ['fab', 'edited', 'updated', 'id']) delete c[k]; if (c.pcb) delete c.pcb.fabRev; return JSON.stringify(c, Object.keys(c).sort()); };
-        if (strip(old.data) !== strip(body)) throw httpError(400, LOCKED);
-      }
-      body.id = pid; const name = String(body.name || 'Untitled').slice(0, 200);
-      await dbPut('projects', { id: pid, name, data: body, created: old ? old.created : now, updated: now });
-      return { id: pid, name, updated: now };
-    }
-    if (method === 'DELETE' && id) { const old = await dbGet('projects', id); if (old && old.data && old.data.locked) throw httpError(400, LOCKED); await dbDel('projects', id); return { ok: true }; }
+    if (method==='PUT' || method==='POST' || (method==='DELETE' && id)) return editProject(method,id,sub,body);
     throw httpError(404, 'unknown endpoint');
   }
   async function library(method, key, body) {

@@ -102,7 +102,9 @@ Use **Add custom template** for your own rectangular blank. Enter the dimensions
 
 ## Projects, backups, and file formats
 
-- **Storage.** The hosted editor uses the current browser by default. The Windows app and local Python server use a local SQLite database. Use **Projects** to open, duplicate, rename, import, or recover designs. The local server keeps project versions.
+- **Storage.** The hosted editor saves in this browser. The Windows app and local Python server use a local SQLite database. Use **Projects** to open, duplicate, rename, import, or recover designs.
+- **Design history.** Use **History** next to the save indicator to see up to 200 earlier versions. Each completed edit saves the previous state, including edits made close together. Restoring also saves the version you leave behind.
+- **Start fresh from GitHub.** Choose **Projects → Clear local projects** and confirm. This clears unlocked local projects and keeps them recoverable under **Deleted projects**. Then choose **GitHub → Load all designs** to download a fresh copy. **Sync** compares the designs themselves so a fresh download keeps its existing GitHub folder. If both copies have changed since the last sync, CircuitPilot keeps both for review.
 - **Backups and sync.** **Export → CircuitPilot project file** creates a portable `.circuit.json` with the design and its library definitions. **All projects** exports a collection. The **Folder** menu can keep a project linked to a local file on supported browsers. Optional Google sign-in syncs projects and My Library through your Google Drive app-data folder.
 - **EasyEDA.** **Projects → Import** accepts supported EasyEDA Pro `.epro` / `.epro2` projects and EasyEDA Standard PCB JSON. To continue in EasyEDA, export the schematic and PCB bundle. In EasyEDA Pro, open it via **File → Import → EasyEDA (Standard)**. Import CircuitPilot’s exported design rules separately when needed.
 - **KiCad.** **Projects → Import** accepts a supported KiCad project archive or a PCB file selected with its schematic sheets. Review the import report and validate layers, footprints, nets, and unsupported items before re-routing or manufacturing.

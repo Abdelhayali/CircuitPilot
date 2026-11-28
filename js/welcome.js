@@ -9,6 +9,8 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.11.28', date: '2026-11-28', items: [
+      'Design History saves each completed edit and lets you restore an earlier state from the toolbar',
+      'GitHub Sync compares design contents so downloaded projects stay in their original folders; Projects can clear local copies',
       'GitHub sign-in opens the account picker so you can switch accounts after signing out',
       'PCB Blanks adds IC workspace templates, saved custom patterns and automatic mapping for a compatible pin header',
       'Schematic sheet colors carry over to the PCB, where Quick place groups parts from the same sheet',

@@ -1374,13 +1374,7 @@ const App = (() => {
   }
   const ghSave = opts => ghQueued(() => ghSaveRaw(opts));
   // Compare design data with stable keys so download timestamps and local IDs do not look like edits.
-  async function ghDesignHash(project) {
-    const data=Model.normalize(project);
-    for (const k of ['id','updated','created','edited']) delete data[k];
-    if (data.fab && !data.fab.revs?.length && !data.fab.asMade) delete data.fab;
-    return GitHub.gitSha(JSON.stringify(data,(_,v)=>v && typeof v==='object' && !Array.isArray(v)
-      ? Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])) : v));
-  }
+  const ghDesignHash = project => GitHub.gitSha(Projects.designContent(project, true));
   function ghFreeFolder(name,folders) {
     const base=GitHub.slug(name,'design');
     let folder=base, i=2;

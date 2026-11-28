@@ -9,6 +9,7 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.11.28', date: '2026-11-28', items: [
+      'Projects checks contents before offering to remove identical local copies with shared names',
       'Design History saves each completed edit and lets you restore an earlier state from the toolbar',
       'GitHub Sync compares design contents so downloaded projects stay in their original folders; Projects can clear local copies',
       'GitHub sign-in opens the account picker so you can switch accounts after signing out',

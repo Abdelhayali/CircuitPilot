@@ -174,8 +174,15 @@ const Projects = (() => {
 
   // ---------- dialog ----------
   const ago = t => { const s = Date.now() / 1000 - t; return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : s < 86400 ? Math.floor(s / 3600) + ' h ago' : new Date(t * 1000).toLocaleDateString(); };
-  // the same design under two ids (copies from another PC, GitHub or Google Drive): matched by name; generic names never
+  // A useful name for matching candidates. Shared names alone do not prove two designs are copies.
   const nameKey = n => { const k = String(n || '').trim().toLowerCase().replace(/\s+/g, ' '); return !k || /^(untitled|new project|design|project)( \d+)?$/.test(k) ? '' : k; };
+  function designContent(project, ignoreGeneratedFab = false) {
+    const data = Model.normalize(project);
+    for (const k of ['id', 'updated', 'created', 'edited']) delete data[k];
+    if (ignoreGeneratedFab && data.fab && !data.fab.revs?.length && !data.fab.asMade) delete data.fab;
+    return JSON.stringify(data, (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]])) : v);
+  }
   // Created / last modified as the shared project lists give them (CircuitPilot-projects.csv on GitHub and in Google
   // Drive, kept after each sync), so every PC shows the same dates: created = the earliest the lists know (the first PC
   // that saved the design), last modified = the latest (an edit here after the last sync is newer than the list).
@@ -191,20 +198,37 @@ const Projects = (() => {
   const createdOf = p => (IT[p.id] && IT[p.id].created) || +p.created || 0;
   const stamp = t => { const d = new Date(t * 1000); return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }); };
   // as-made copies of a board revision are never duplicates
-  function dupGroups(ps) {
+  function sameNameGroups(ps) {
     const g = new Map(); for (const p of ps) { if (p.asmade || p.locked) continue; const k = nameKey(p.name); if (!k) continue; if (!g.has(k)) g.set(k, []); g.get(k).push(p); }
     return [...g.values()].filter(a => a.length > 1).map(a => a.sort((x, y) => editedOf(y) - editedOf(x)));
   }
-  // keep the most recently edited copy of every repeated design, delete the others (desktop: they stay under ⟲ Deleted)
+  // Check full project data before offering to move identical copies to Deleted projects.
   async function mergeDuplicates() {
-    const ps = await api('GET', '/api/projects'), groups = dupGroups(ps); if (!groups.length) { App.toast('No repeated designs'); return render(); }
-    const lines = groups.map(a => '• ' + (a[0].name || 'Untitled') + ': keep the one edited ' + stamp(editedOf(a[0])) + ', remove ' + (a.length - 1) + ' older (' + a.slice(1).map(p => stamp(editedOf(p))).join(', ') + ')');
-    if (!confirm('Merge repeated designs?\n\n' + lines.join('\n') + '\n\n' + 'Removed copies can be brought back from ⟲ Deleted projects.')) return;
-    let open = Model.S.id, removed = 0;
-    for (const a of groups) for (const p of a.slice(1)) { if (p.id === Model.S.id) { await saveNow(); open = a[0].id; } await api('DELETE', '/api/projects/' + p.id, undefined, true); forget(p.id); removed++; }
-    if (open !== Model.S.id) await openQuiet(open);
-    App.toast(removed + ' older cop' + (removed === 1 ? 'y' : 'ies') + ' removed; the newest of each design is kept', 6000);
-    if (typeof Cloud !== 'undefined' && Cloud.email) Cloud.sync().catch(() => { });
+    await requireSaved();
+    const ps = await api('GET', '/api/projects'), groups = [];
+    for (const candidates of sameNameGroups(ps)) {
+      const identical = new Map();
+      for (const p of candidates) {
+        const content = designContent(await api('GET', '/api/projects/' + encodeURIComponent(p.id)));
+        if (!identical.has(content)) identical.set(content, []);
+        identical.get(content).push(p);
+      }
+      groups.push(...[...identical.values()].filter(group => group.length > 1));
+    }
+    if (!groups.length) { App.toast('No identical copies found among the projects with shared names.', 6000); return; }
+    const copies = groups.flatMap(group => group.slice(1)), count = copies.length;
+    const lines = groups.map(group => '• ' + group[0].name + ' — keep the copy edited ' + stamp(editedOf(group[0])) + ', move ' + (group.length - 1) + ' to Deleted projects');
+    if (!confirm('Move ' + count + ' identical local cop' + (count === 1 ? 'y' : 'ies') + ' to Deleted projects?\n\n' + lines.join('\n'))) return;
+    await requireSaved();
+    const latest = new Map((await api('GET', '/api/projects')).map(p => [p.id, p.updated]));
+    if (groups.flat().some(p => latest.get(p.id) !== p.updated)) throw new Error('A project changed during the check. Check for identical copies again.');
+    const activeGroup = groups.find(group => group.slice(1).some(p => p.id === Model.S.id));
+    if (activeGroup) await openQuiet(activeGroup[0].id);
+    for (const p of copies) {
+      await api('DELETE', '/api/projects/' + encodeURIComponent(p.id), undefined, true);
+      forget(p.id);
+    }
+    App.toast(count + ' identical local cop' + (count === 1 ? 'y moved' : 'ies moved') + ' to Deleted projects.', 6000);
     render();
   }
   async function openQuiet(id) { const d = await api('GET', '/api/projects/' + id); loadSaved(d); serverUpdated = (await api('GET', '/api/projects/' + id + '/meta')).updated; remember(); Model.emit('meta'); }
@@ -230,8 +254,8 @@ const Projects = (() => {
         if (!mine.length) return `<div class="small">Board code <b>${esc(codeOf(p, no))}</b> — no Gerbers were made for this PCB yet.</div>`;
         return `<div class="small">Board code <b>${esc(codeOf(p, no))}</b>: ${want.length ? want.map(r => `<button data-a="rev" data-pcb="${r[0]}" data-rev="${r[1]}" title="Open the design as it was when R${r[1]} was made">Open R${r[1]}</button> <span class="muted">made ${esc(stamp(r[2]))}</span>`).join(' · ') : `no R${fc.rev} (made: ${mine.map(r => 'R' + r[1]).join(', ')})`}</div>`;
       };
-      const dups = dupGroups(ps), dupOf = new Map(); for (const a of dups) a.forEach((p, i) => dupOf.set(p.id, i ? 'older' : 'newest'));
-      const dupNote = dups.length ? `<div class="row-h" style="margin-bottom:8px"><span class="small bad">${dups.length} design${dups.length > 1 ? 's are' : ' is'} here more than once (same name).</span><button data-a="merge" title="Keep the most recently edited copy of each, remove the older ones">Merge duplicates</button></div>` : '';
+      const sharedNames = sameNameGroups(ps).length;
+      const dupNote = sharedNames ? `<div class="row-h" style="margin-bottom:8px"><span class="small muted">${sharedNames} project name${sharedNames === 1 ? ' is' : 's are'} shared by multiple designs.</span><button data-a="merge">Check for identical copies</button></div>` : '';
       const signed = typeof Cloud !== 'undefined' && Cloud.email;
       // GitHub keeps the projects for every PC (Google sign-in is switched off while it does not work)
       const repo = typeof GitHub !== 'undefined' && GitHub.getRepo && GitHub.getRepo(), ghTok = typeof GitHub !== 'undefined' && GitHub.getToken && GitHub.getToken();
@@ -239,7 +263,7 @@ const Projects = (() => {
         : `<div class="muted small" style="margin-bottom:8px">${window.CPStatic && CPStatic.mode === 'static' ? 'Web version: projects are saved in this browser. ' : 'Projects are saved on this PC. '}<a href="#" id="projGh">⌥ Connect GitHub</a> to keep every project in your own repository and open them on any PC.</div>`;
       const note = signed ? `<div class="muted small" style="margin-bottom:8px">☁ Synced with the Google Drive of ${esc(Cloud.email)} — open CircuitPilot on any PC and sign in to get them.</div>` : ghNote;
       list.innerHTML = goneNote + note + dupNote + (rows.length ? rows.map(p => `<div class="proj${p.id === Model.S.id ? ' cur' : ''}" data-id="${esc(p.id)}">
-        <div class="pinfo"><div class="pname">${esc(p.name || 'Untitled')}${p.locked ? ' <span class="badge" title="Locked: no edits, renaming or delete until unlocked">🔒 locked</span>' : ''}${p.id === Model.S.id ? ' <span class="badge basic">open</span>' : ''}${dupOf.get(p.id) === 'newest' ? ' <span class="badge basic" title="This name is here more than once: this copy was edited last">newest copy</span>' : dupOf.get(p.id) === 'older' ? ' <span class="badge" title="This name is here more than once: another copy was edited later">older copy</span>' : ''}</div>
+        <div class="pinfo"><div class="pname">${esc(p.name || 'Untitled')}${p.locked ? ' <span class="badge" title="Locked: no edits, renaming or delete until unlocked">🔒 locked</span>' : ''}${p.id === Model.S.id ? ' <span class="badge basic">open</span>' : ''}</div>
         ${revNote(p)}<div class="muted small">${p.code ? `<span title="Board code printed on the PCB (search it to find this design)">${esc(p.code)}</span> · ` : ''}${p.parts} parts · ${p.nets} nets${p.pcb ? ' · PCB' : ''} · last edited <b title="${esc(new Date(editedOf(p) * 1000).toLocaleString())}">${stamp(editedOf(p))}</b> (${ago(editedOf(p))})${createdOf(p) ? ` · created ${stamp(createdOf(p))}` : ''}${IT[p.id] ? ` <span class="muted" title="Dates from the project list ${esc(IT[p.id].src.join(' and '))} (the same on every PC that syncs)">⇅</span>` : ''}</div></div>
         <div class="pact"><button data-a="open" class="primary">Open</button><button data-a="dup" title="Duplicate">⧉</button><button data-a="hist" title="Earlier versions (restore)">⟲</button><button data-a="lock" title="${p.locked ? 'Unlock: allow edits and delete again' : 'Lock: no edits, renaming or delete (a finished / ordered design)'}">${p.locked ? '🔓' : '🔒'}</button><button data-a="ren" title="${p.locked ? 'Locked — unlock to rename' : 'Rename'}" ${p.locked ? 'disabled' : ''}>✎</button><button data-a="del" class="danger" title="${p.locked ? 'Locked — unlock to delete' : 'Delete'}" ${p.locked ? 'disabled' : ''}>🗑</button></div></div>`).join('')
         : '<div class="muted">No projects yet.</div>') + '<div class="proj"><div class="pinfo muted small">Every project keeps earlier versions (⟲).</div><div class="pact"><button data-a="deleted">Deleted projects…</button></div></div>';
@@ -423,7 +447,12 @@ const Projects = (() => {
       const b = e.target.closest('button[data-a]'), row = e.target.closest('.proj');
       if (b && b.dataset.a === 'back') return render();
       if (b && b.dataset.a === 'deleted') return showDeleted().catch(err => App.toast(err.message));
-      if (b && b.dataset.a === 'merge') return mergeDuplicates().catch(err => App.toast(err.message));
+      if (b && b.dataset.a === 'merge') {
+        b.disabled = true;
+        try { await mergeDuplicates(); } catch (err) { App.toast(err.message); }
+        finally { b.disabled = false; }
+        return;
+      }
       if (!b || !row) return;
       const id = row.dataset.id, name = row.querySelector('.pname').firstChild.textContent;
       try {
@@ -446,5 +475,5 @@ const Projects = (() => {
       } catch (err) { App.toast(err.message); }
     };
   }
-  return { init, show, close, saveNow, saveAs, create, nameKey, setIndexTimes, openId: id=>open(id), pause: v => { paused = !!v; }, get online() { return online; }, get myLib() { return myLib; }, loadLibrary, savePart, deletePart, markLoaded: () => { lastSaved = ''; } };
+  return { init, show, close, saveNow, saveAs, create, nameKey, designContent, setIndexTimes, openId: id=>open(id), pause: v => { paused = !!v; }, get online() { return online; }, get myLib() { return myLib; }, loadLibrary, savePart, deletePart, markLoaded: () => { lastSaved = ''; } };
 })();

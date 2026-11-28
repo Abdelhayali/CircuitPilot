@@ -12,7 +12,7 @@ const Pcb = (() => {
     const S = Model.S, blank = S.board.stock;
     if (!blank) return null;
     if (blank.version !== 1 || S.board.w !== blank.w || S.board.h !== blank.h || !isRectBoard() ||
-        !Array.isArray(blank.sites) || !blank.sites.length || !Array.isArray(blank.header) ||
+        !Array.isArray(blank.sites) || !Array.isArray(blank.header) || (!blank.sites.length && !blank.header.length) ||
         !Array.isArray(blank.holes) || S.board.panel || +rules().layers !== 2 || S.pcb.flex?.on) {
       throw new Error('The PCB no longer matches its two-layer blank. Reapply the template.');
     }

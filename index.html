@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CircuitPilot</title>
 <script>/* apply the saved theme before first paint */(function(){var m='light';try{m=localStorage.getItem('cp.theme')||'light'}catch(e){}var d=m==='system'?(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):m;document.documentElement.setAttribute('data-theme',d);document.documentElement.setAttribute('data-theme-mode',m);})();</script>
-<link rel="stylesheet" href="styles.css?v=202611280400">
+<link rel="stylesheet" href="styles.css?v=202611280900">
 </head>
 <body>
 <header id="top">
@@ -105,7 +105,7 @@
         <button id="encOverhang" title="Overhangs as each part sits on the printer: red = steeper than 45° (needs supports on FDM / SLA), orange = 30–45°">Overhangs</button>
         <button id="encSection" title="Cut the model in half to see the inside: wall thickness, lid lip, how the board and battery fit">Section</button>
         <button id="encDesign" title="Design by hand, Tinkercad style: add boxes, cylinders, text, connector holes, screw bosses …, move / turn / resize them, make shapes holes, group them to merge (solids join, holes cut)">✎ Design</button>
-        <button id="encSketch" aria-pressed="false" title="Mark places and surfaces for the copilot">Draw for AI</button>
+        <button id="encSketch" aria-pressed="false" title="Point at a surface, mark a cutout, or select a feature for the copilot">Draw on enclosure</button>
         <button id="encCheck" class="primary" title="Check the design for printing: walls, knife edges, slits, lid fit, openings and part size against the process (Properties → Print process); click a finding to go there">✓ Check</button>
         <button id="encRender" title="Picture of the finished design: 4 views, angled, exploded, cut in half — save it as PNG">📷 Render</button>
         <span class="tsep"></span>
@@ -165,6 +165,7 @@
       <svg id="designSketchInk" class="design-sketch-ink hidden" aria-hidden="true"></svg>
       <section id="designSketchBar" class="design-sketch-bar hidden" aria-label="Draw for AI">
         <div class="bench-row" role="group" aria-label="Drawing tool">
+          <button data-sketch="point" aria-pressed="false">Point</button>
           <button data-sketch="circle" aria-pressed="true">Circle</button>
           <button data-sketch="arrow" aria-pressed="false">Arrow</button>
           <button data-sketch="box" aria-pressed="false">Box</button>
@@ -173,6 +174,7 @@
           <button id="sketchAttach" class="primary" disabled>Attach marks</button>
           <button id="sketchClose" aria-label="Close drawing mode">✕</button>
         </div>
+        <label id="sketchMoveRow" class="bench-row" hidden>Move part <select id="sketchMoveRef" aria-label="Part to move"></select></label>
         <p id="designSketchStatus" role="status"></p>
       </section>
       <div id="routeBusy" class="hidden"><span class="spin"></span> <span id="routeMsg">Routing…</span> <button id="routeCancel" title="Stop now and keep the best result found so far">Stop</button></div>
@@ -652,7 +654,7 @@
   <header class="bench-head"><h2 id="blankTitle">PCB Blanks</h2><button id="blankClose" aria-label="Close PCB Blanks">✕</button></header>
   <div class="bench-row">
     <label>Template <select id="blankSize"><option value="small">30 × 24 mm</option><option value="compact">40 × 30 mm</option><option value="medium">50 × 35 mm</option><option value="large">70 × 45 mm</option><option value="ic">80 × 55 mm · IC workspace</option><option value="wide">95 × 45 mm · Wide workspace</option></select></label>
-    <label id="blankUsbRow"><input id="blankUsb" type="checkbox"> USB-C breakout header</label>
+    <label id="blankUsbRow">Plated header <select id="blankHeaderPattern"><option value="">None</option><option value="usb4">1 × 4 / USB-C breakout</option><option value="1x8">1 × 8</option><option value="2x6">2 × 6</option></select></label>
     <button id="blankNew" type="button">Add custom template</button>
   </div>
   <section id="blankCustom" hidden aria-label="Custom PCB blank">
@@ -664,12 +666,14 @@
       <label>Registration Ø (mm) <input id="blankHole" type="number" step="0.001" value="3"></label>
       <label>Inset from left/right (mm) <input id="blankInsetX" type="number" step="0.001" value="3"></label>
       <label>Inset from bottom (mm) <input id="blankInsetY" type="number" step="0.001" value="3"></label>
-      <label><input id="blankCustomUsb" type="checkbox"> USB-C breakout header</label>
+      <label>Plated header <select id="blankCustomHeaderPattern"><option value="">None</option><option value="usb4">1 × 4 / USB-C breakout</option><option value="1x8">1 × 8</option><option value="2x6">2 × 6</option></select></label>
     </div>
     <label>Plated via sites (mm)<textarea id="blankSites" rows="4" spellcheck="false" placeholder="4, 4, 0.90, 0.40&#10;9, 4, 1.30, 0.65"></textarea></label>
     <p class="bench-note">One hole per line: X, Y, pad diameter, drill diameter. The origin is the top-left corner, with Y increasing down. Match these values to your blank’s drill drawing.</p>
+    <label>Through-hole part <select id="blankPartPattern" aria-label="Footprint drill pattern"></select></label>
     <div class="bench-row">
       <button id="blankGrid" type="button">Fill 5 mm via grid</button>
+      <button id="blankInsertPart" type="button" disabled>Insert footprint drills</button>
       <button id="blankSave" type="button" class="primary">Save template</button>
       <button id="blankCancel" type="button">Cancel</button>
     </div>
@@ -679,7 +683,6 @@
   <svg id="blankMap" role="img" aria-label="Fixed plated holes, header and registration holes"></svg>
   <p id="blankSummary"></p>
   <p class="bench-note">Order the bare, plated blank in bulk. For each design, map a copy to the matching template, route it, and export a two-sided CNC job.</p>
-  <label id="blankHeaderRow" hidden>Map header <select id="blankHeader"></select></label>
   <p id="blankStatus" role="status"></p>
   <div class="bench-row">
     <button id="blankFab">Download factory files</button>
@@ -804,7 +807,7 @@
 <script src="js/model.js?v=202611280600"></script>
 <script src="js/schematic.js?v=202611280300"></script>
 <script src="js/strokefont.js?v=202610301800"></script>
-<script src="js/pcb.js?v=202611280400"></script>
+<script src="js/pcb.js?v=202611280900"></script>
 <script src="js/cnc.js?v=202611280200"></script>
 <script src="js/pcbview.js?v=202611280300"></script>
 <script src="js/enclosure.js?v=202610301800"></script>
@@ -822,7 +825,7 @@
 <script src="js/blocks.js?v=202610301800"></script>
 <script src="js/firmware.js?v=202611161300"></script>
 <script src="js/engine.js?v=202611280800"></script>
-<script src="js/ai.js?v=202611280800"></script>
+<script src="js/ai.js?v=202611280900"></script>
 <script src="js/exports.js?v=202611111200"></script>
 <script src="js/pcbpdf.js?v=202611111200"></script>
 <script src="js/folder.js?v=202611231900"></script>
@@ -831,10 +834,10 @@
 <script src="js/editor.js?v=202610301800"></script>
 <script src="js/jlcorder.js?v=202611231400"></script>
 <script src="js/github.js?v=202611280500"></script>
-<script src="js/welcome.js?v=202611280800"></script>
-<script src="js/app.js?v=202611280700"></script>
-<script src="js/pcb-blanks.js?v=202611280400"></script>
-<script src="js/design-sketch.js?v=202611280100"></script>
+<script src="js/welcome.js?v=202611280900"></script>
+<script src="js/app.js?v=202611280900"></script>
+<script src="js/pcb-blanks.js?v=202611280900"></script>
+<script src="js/design-sketch.js?v=202611280900"></script>
 <script src="js/bench-tools.js?v=202611271500"></script>
 <script src="js/bench-reverse.js?v=202611270001"></script>
 <script src="js/bench-bringup.js?v=202611271500"></script>

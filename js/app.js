@@ -457,7 +457,7 @@ const App = (() => {
     if (worker) worker.terminate();
     return new Promise((resolve, reject) => {
       routeReject = reject; routeResolve = resolve; routeBest = null;
-      worker = new Worker('js/route-worker.js?v=202611280400');
+      worker = new Worker('js/route-worker.js?v=202611280900');
       if (apply) { $('#routeBusy').classList.remove('hidden'); $('#routeMsg').textContent = place ? 'Placing…' : 'Routing…'; }
       worker.onmessage = e => {
         const m = e.data;
@@ -970,6 +970,18 @@ const App = (() => {
     if (typed && !text && pendingFiles.some(f=>f.sketchView)) { toast('Type what you want the copilot to change.'); return; }
     const files = typed ? pendingFiles.filter(f => !f.error).map(({ busy, size, warn, error, sketchGuard, ...f }) => f) : [];
     if (!text && !files.length) return;
+    if (mode === 'agent' && files.some(f=>f.sketchView === 'pcb')) {
+      try {
+        const move=DesignSketch.resolveMove(text,files);
+        if (move) {
+          const checkpoint=Model.snapshot(), placed=DesignSketch.applyMove(move);
+          AI.recordSketchMove(text,files,checkpoint,placed);
+          pendingFiles=[]; renderAttach(); $('#prompt').value=''; lastError=null;
+          showView('pcb'); renderChat();
+          return;
+        }
+      } catch (e) { toast(e.message,9000); return; }
+    }
     if (!AI.modelReady()) { openSetup(); return; }   // keeps the typed text in the box
     if (!text) text = 'Please look at the attached file' + (files.length > 1 ? 's.' : '.');
     if (typed) { pendingFiles = []; renderAttach(); }
@@ -2489,10 +2501,11 @@ const App = (() => {
       e.preventDefault();
     });
   }
-  function attachSketch(file) {
+  function attachSketch(file, prompt = '') {
     pendingFiles = [...pendingFiles.filter(f=>f.sketchView !== file.sketchView),file];
     renderAttach();
     if (mobile()) setPanel('ai');
+    if (prompt && !$('#prompt').value.trim()) $('#prompt').value=prompt;
     $('#prompt').focus();
   }
 

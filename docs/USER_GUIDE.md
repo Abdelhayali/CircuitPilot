@@ -52,10 +52,10 @@ Use the **Track** tool for interactive routing. Start from a pad, use right-clic
 
 ## Draw for AI
 
-In the **PCB** or **Enclosure** tab, select **Draw for AI**. Draw with the mouse, a pen, or your finger. Use **Circle**, **Arrow**, **Box**, or **Pen**, then click **Attach marks** to add the drawing to your chat. Type what to change and send it in **Agent** mode.
+Select **PCB → Draw for AI** or **Enclosure → Draw on enclosure**. Use **Point**, **Circle**, **Arrow**, **Box**, or **Pen**, then click **Attach marks**. Type what to change and send it in **Agent** mode.
 
-- In **PCB**, circle the part and draw an arrow from it to the destination. For overlapping parts, select the relevant copper side before drawing. You can also mark where a new part should go.
-- In **Enclosure**, orient the model until the surface or feature is visible, then circle it. Give the hole size and, for a Custom 3D hole, the cut depth. You can also circle an editable shape and ask to remove it.
+- In **PCB**, choose a reference under **Move part** and click its destination. You can also mark the source and destination, then say “Move the IC from mark 1 to mark 2.” CircuitPilot resolves an unambiguous numbered move directly. If marks touch several parts, use the reference, such as “Move U1 to mark 2.” The move preserves the component’s side and rotation. Run **Route** if the move leaves nets unrouted.
+- In **Enclosure**, orient the model until the surface is visible, then click it with **Point** or use **Box** to mark an area. Ask for an edit such as “Add a 3 mm hole at mark 1.” For a Custom 3D hole, give the cut depth. You can also point at an editable shape and ask to remove it.
 - The attachment includes the marked coordinates, part references, and surface details. Text-only models can use it. The drawing itself is a draft until you send an instruction. The normal Agent checkpoint can restore the project if you need to undo the edits.
 
 ## Advanced Route on Windows
@@ -92,11 +92,11 @@ For mechanical fabrication, the enclosure tools also support sheet-metal plates 
 Use copies of the same factory-made two-layer blank to mill different circuits. Open **PCB → PCB Blanks**. The regular templates range from 30 × 24 to 70 × 45 mm. **IC workspace** is an 80 × 55 mm blank with a 40 × 26 mm via-free center. **Wide workspace** is a 95 × 45 mm blank with a 32 × 20 mm via-free center. The presets have fixed 0.40 mm and 0.65 mm plated via holes and two 3 mm non-plated registration holes.
 
 1. Choose **Download factory files**. The ZIP includes the copper and outline Gerbers, separate plated and non-plated drills, and instructions to order both copper faces exposed.
-2. Open a circuit and choose **Map PCB to blank**. Mapping replaces the PCB outline, rules and routing. Use SMD footprints or enable the optional **USB-C breakout header** and assign one 1- to 4-pin, single-row 2.54 mm header. The option is preselected for a new board with a compatible header. Confirm the schematic pinout before wiring a separate breakout. Quick placement keeps the factory dimensions and places pads clear of the plated holes.
+2. Open a circuit and choose **Map PCB to blank**. Mapping replaces the PCB outline, rules and routing. The **Plated header** option offers 1 × 4, 1 × 8, and 2 × 6 patterns at 2.54 mm pitch. The mapper matches actual plated holes to the footprint and locks it in place. Quick placement fits the remaining parts in the factory outline.
 3. Choose **Route**. The router uses factory via sites to change layers. Resolve any unrouted nets and run DRC before milling.
 4. Choose **CNC** and inspect both toolpath previews. The ZIP contains top isolation, mirrored bottom isolation, and flip instructions. Use the registration holes to align the two faces. Dry-run the job and check continuity before assembly.
 
-Use **Add custom template** for your own rectangular blank. Enter the dimensions, the symmetric registration holes, and the via list. Each row is `X, Y, pad diameter, drill diameter` in millimeters, measured from the top-left corner with Y increasing down. Start with **Fill 5 mm via grid** if you are designing a new blank. Saved templates are available in that browser. A mapped project carries the blank geometry with it.
+Use **Add custom template** for your own rectangular blank. Enter dimensions, the symmetric registration holes, and the plated holes. Each row is `X, Y, pad diameter, drill diameter` in millimeters, measured from the top-left corner with Y increasing down. For a new blank with a DIP, module, or unusual header, use **Insert footprint drills** before adding the surrounding via grid. Download factory files for that template. A blank you already own needs matching holes to accept the part. Saved templates are available in that browser, and a mapped project carries its blank geometry.
 
 ![PCB Blanks tutorial showing template selection, placement, routing, and CNC preview](media/pcb-blanks-tutorial.gif)
 

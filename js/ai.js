@@ -757,8 +757,12 @@ Use refs and pin names exactly as they will be used with the tools. End by telli
   const reset = () => { history = []; lastIn = null; persist(); };
   // a message from an app feature (e.g. AI place) shown in the chat
   const note = (text, model) => { history.push({ role: 'assistant', text, model: model || currentModel().label, mode: 'agent' }); persist(); };
+  function recordSketchMove(text,files,checkpoint,{ref,x,y,side}) {
+    history.push({role:'user',text,files,checkpoint,mode:'agent'});
+    note(`Moved **${ref}** to (${x}, ${y}) mm on the ${side} side. Existing copper stayed in place. Run Route to reconnect any affected nets.`, 'CircuitPilot');
+  }
   const modelReady = () => { const m = currentModel(); if (m.provider === 'none') return false; return m.provider === 'anthropic' ? !!settings.anthropicKey : !!m.base; };
 
   const partsApi = Engine.partsApi, loadPart = Engine.loadPart;
-  return { routeOf, onWeb, MODELS, PRESETS, friendlyError, saveProvider, removeProvider, hostName, allModels, fetchModels, partsApi, loadPart, get settings() { return settings; }, saveSettings, run, complete, note, modelReady, currentModel, isLocal, stop, busy, reset, get history() { return history; }, get live() { return live; }, get queued() { return queue.slice(); }, queueMessage: t => { if (String(t || "").trim()) queue.push(String(t).trim()); }, takeQueue: () => { const q = queue; queue = []; return q; }, execTool, TOOLS, contextInfo, probeContext, compress, websiteLocalOrigin, websiteLocalBase, setLocalContext };
+  return { routeOf, onWeb, MODELS, PRESETS, friendlyError, saveProvider, removeProvider, hostName, allModels, fetchModels, partsApi, loadPart, get settings() { return settings; }, saveSettings, run, complete, note, recordSketchMove, modelReady, currentModel, isLocal, stop, busy, reset, get history() { return history; }, get live() { return live; }, get queued() { return queue.slice(); }, queueMessage: t => { if (String(t || "").trim()) queue.push(String(t).trim()); }, takeQueue: () => { const q = queue; queue = []; return q; }, execTool, TOOLS, contextInfo, probeContext, compress, websiteLocalOrigin, websiteLocalBase, setLocalContext };
 })();

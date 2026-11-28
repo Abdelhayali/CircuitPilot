@@ -96,6 +96,8 @@ Use copies of the same factory-made two-layer blank to mill different circuits. 
 3. Choose **Route**. The router uses factory via sites to change layers. Resolve any unrouted nets and run DRC before milling.
 4. Choose **CNC** and inspect both toolpath previews. The ZIP contains top isolation, mirrored bottom isolation, and flip instructions. Use the registration holes to align the two faces. Dry-run the job and check continuity before assembly.
 
+PCB Blanks uses its own two-sided CNC rules. Routing clearance applies between separate parts and to tracks. Pads in the same SMD footprint can sit closer together. CNC preview simulates the selected cutter on both faces and refuses export if milling would leave a bridge, open a connection, or damage a plated hole.
+
 Use **Add custom template** for your own rectangular blank. Enter dimensions, the symmetric registration holes, and the plated holes. Each row is `X, Y, pad diameter, drill diameter` in millimeters, measured from the top-left corner with Y increasing down. For a new blank with a DIP, module, or unusual header, use **Insert footprint drills** before adding the surrounding via grid. Download factory files for that template. A blank you already own needs matching holes to accept the part. Saved templates are available in that browser, and a mapped project carries its blank geometry.
 
 ![PCB Blanks tutorial showing template selection, placement, routing, and CNC preview](media/pcb-blanks-tutorial.gif)

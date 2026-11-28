@@ -457,7 +457,7 @@ const App = (() => {
     if (worker) worker.terminate();
     return new Promise((resolve, reject) => {
       routeReject = reject; routeResolve = resolve; routeBest = null;
-      worker = new Worker('js/route-worker.js?v=202611280900');
+      worker = new Worker('js/route-worker.js?v=202611281200');
       if (apply) { $('#routeBusy').classList.remove('hidden'); $('#routeMsg').textContent = place ? 'Placing…' : 'Routing…'; }
       worker.onmessage = e => {
         const m = e.data;
@@ -678,7 +678,8 @@ const App = (() => {
   function openRules() {
     rDraft = JSON.parse(JSON.stringify(Pcb.rules()));
     { const pm = Pcb.planeMap(Object.assign({}, rDraft, { layers: 4 })); rDraft.planeIn1 = pm.In1 || ''; rDraft.planeIn2 = pm.In2 || ''; }
-    $('#rPreset').innerHTML = Object.entries(Pcb.RULE_PRESETS).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('');
+    $('#rPreset').innerHTML = Object.entries(Pcb.RULE_PRESETS).filter(([k])=>k!=='pcb_blank_cnc' || Model.S.board.stock)
+      .map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join('');
     const L = Pcb.pcbList(); $('#rPcbName').textContent = L.length > 1 ? '— ' + L[Pcb.activePcb()].name + ' (each PCB has its own)' : '';
     $('#rAllWrap').classList.toggle('hidden', L.length < 2); $('#rAllPcbs').checked = false;
     fillRules(); $('#rulesModal').classList.remove('hidden');

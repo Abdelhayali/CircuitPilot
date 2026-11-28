@@ -9,6 +9,7 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.11.28', date: '2026-11-28', items: [
+      'PCB Blanks uses two-sided CNC rules and lets the cutter preview check tight gaps within a footprint',
       'PCB Blanks automatically adds drill patterns for the whole circuit when preparing a new factory blank',
       'PCB moves recognize marker numbers and include the drawing automatically when you send the move',
       'Draw for AI resolves numbered PCB moves, lets you pick a part by reference and adds clickable enclosure surface marks',

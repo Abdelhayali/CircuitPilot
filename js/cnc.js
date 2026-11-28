@@ -297,7 +297,7 @@ const V = ${data};
       : `Not mirrored: ${[...smdPins].filter(([, n]) => n > 2).map(([r]) => r).slice(0, 4).join(', ')} would have reversed pins on the copper side, so the through-hole parts sit on the copper side too (leads not through the board)`);
     const thick = o.board_thick > 0 ? o.board_thick : Pcb.boardThickness();
     if (!R.cnc) warnings.push('Design rules are not "CNC milling - 3018" (set_design_rules {preset: "cnc3018"}, or Rules in the PCB tab): tracks, gaps and rings may be too fine to mill safely');
-    if (R.clearance < o.iso_dia + 0.05) warnings.push(`Design clearance ${R.clearance} mm is under the V-bit cut (${o.iso_dia} mm) + 0.05: copper that close is not separated — a shallower cut, a finer V-bit or wider clearance (set_design_rules {preset: "cnc3018"}: 0.4 mm)`);
+    if (!reserved && R.clearance < o.iso_dia + 0.05) warnings.push(`Design clearance ${R.clearance} mm is under the V-bit cut (${o.iso_dia} mm) + 0.05: copper that close is not separated — a shallower cut, a finer V-bit or wider clearance (set_design_rules {preset: "cnc3018"}: 0.4 mm)`);
 
     // ---- raster of the copper (same order as the Gerber: pours, their clearances, then all copper) ----
     const outline = Pcb.boardPoly(), bx0 = Math.min(...outline.map(q => q[0])), bx1 = Math.max(...outline.map(q => q[0])), by0 = Math.min(...outline.map(q => q[1])), by1 = Math.max(...outline.map(q => q[1]));
@@ -624,7 +624,9 @@ const V = ${data};
       throw new Error('Use named nets for copper on a PCB Blank. Free copper lines cannot be checked on both sides.');
     }
     const drc = Pcb.drc();
-    const failure = drc.violations.find(v=>v.severity==='error');
+    // Use the generated toolpaths to judge positive copper gaps. Genuine shorts, missing
+    // connections and invalid stock geometry still block before we generate the job.
+    const failure = drc.violations.find(v=>v.severity==='error' && v.type!=='clearance');
     if (failure) throw new Error('Fix the PCB before milling. '+failure.msg);
     const idx=Model.pinIndex(), pads=Pcb.placed().flatMap(c=>Pcb.padsOf(c,idx)).filter(p=>p.drill);
     const same=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)<.005;

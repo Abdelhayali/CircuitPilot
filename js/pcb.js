@@ -1874,6 +1874,13 @@ const Pcb = (() => {
     // milling on a desktop CNC (3018 Pro …): the V-bit groove is ~0.15 mm and varies with the board's flatness, the
     // machine has ~0.1 mm play and the drill wanders — wide tracks and gaps, big rings, one layer, no vias
     cnc3018: { label: 'CNC milling — 3018 / GRBL desktop CNC (1 layer, 0.9 mm tracks, 0.4 mm gaps, 0.8 / 1.0 mm drills, no vias)', values: { traceWidth: 0.9, powerTraceWidth: 1.0, powerWider: false, clearance: 0.4, padClearance: 0.4, viaClearance: 0.4, pourClearance: 0.6, viaDiameter: 2.0, viaDrill: 0.8, edgeClearance: 1.5, layers: 1, neckDown: true, minTraceWidth: 0.5, minClearance: 0.4, minViaDrill: 0.8, minViaDiameter: 1.8, minAnnularRing: 0.5, minPthRing: 0.35, minHoleToHole: 1.0, minEdgeClearance: 1.5, minHoleSize: 0.8, pourMinArea: 2, trackStyle: '45', pourUnderSmd: false, smdPadRelief: true, cnc: true } },
+    pcb_blank_cnc: { label: 'PCB Blanks — two-sided CNC with factory-plated holes', values: {
+      cnc: true, layers: 2, traceWidth: .55, powerTraceWidth: .7, clearance: .45, minClearance: .1,
+      padClearance: .45, viaClearance: .45, pourClearance: .45, minPadToPad: .15, minTraceWidth: .36,
+      edgeClearance: .7, minEdgeClearance: .5, minHoleSize: .4, minViaDrill: .4, viaDrill: .65,
+      minViaDiameter: .9, viaDiameter: 1.3, minAnnularRing: .17, minPthRing: .25, minHoleToHole: .4,
+      noViaInPad: true, viaInPad: false, neckDown: true, maskExpansion: 0, pourUnderSmd: false, smdPadRelief: true, pourMinArea: 2
+    } },
     home: { label: 'Home etching (1 layer)', values: { traceWidth: 0.4, powerTraceWidth: 0.8, clearance: 0.4, viaDiameter: 1.2, viaDrill: 0.6, edgeClearance: 1.0, layers: 1, neckDown: true, minTraceWidth: 0.3, minClearance: 0.3, minViaDrill: 0.5, minViaDiameter: 1.0, minAnnularRing: 0.25, minHoleToHole: 0.8, minEdgeClearance: 0.8, minHoleSize: 0.6, pourUnderSmd: false, smdPadRelief: true } },
   };
   const DEFAULT_PRESET = Model.DEFAULT_PCB_PRESET;
@@ -1902,7 +1909,10 @@ const Pcb = (() => {
   const viaGap = (R, d = R.viaDiameter, drill = R.viaDrill) => Math.max(viaCl(R), (+R.minHoleToTrack || 0) - (d - drill) / 2);
   const pthGap = (R, p) => Math.max(padCl(R), p.drill ? (+R.minPthToTrack || 0) - (Math.min(p.w, p.h) - p.drill) / 2 : 0);   // smallest JLCPCB rules at no extra cost
   function rules() {
-    const r = Model.S.rules || {}, p = RULE_PRESETS[r.preset] || RULE_PRESETS[DEFAULT_PRESET];
+    let r = Model.S.rules || {};
+    // Older saved blanks already use two-sided geometry with overrides on the one-sided profile.
+    if (Model.S.board.stock && r.preset === 'cnc3018' && +r.layers === 2) r = { ...r, preset: 'pcb_blank_cnc' };
+    const p = RULE_PRESETS[r.preset] || RULE_PRESETS[DEFAULT_PRESET];
     return Object.assign({ preset: DEFAULT_PRESET, netWidths: {}, routeTime: 90, trackStyle: '45', noViaInPad: true, pourMinArea: 0.5, warnUnderMetal: false, epKeepout: true, maskExpansion: 0.05, maskColor: 'green', copperOz: 1 }, p.values, r, { netWidths: Object.assign({}, r.netWidths || {}) });
   }
   // every net uses the rule's trace width; power / GND nets get the power width only when powerWider is on
@@ -1910,7 +1920,7 @@ const Pcb = (() => {
   // Rules that violate the fab minimums (returned as warnings by setRules / DRC).
   function ruleWarnings(R) {
     const w = [], pv = RULE_PRESETS[R.preset] && RULE_PRESETS[R.preset].values;
-    if (pv) { const diff = NUM_KEYS.filter(k => pv[k] != null && R[k] != null && Math.abs(+R[k] - +pv[k]) > 1e-9).map(k => `${k} ${R[k]} (preset ${pv[k]})`); if (diff.length) w.push(`Preset "${R.preset}", but these values differ from it: ${diff.join(', ')} — set_design_rules {preset: "${R.preset}"} resets them`); }
+    if (pv && R.preset !== 'pcb_blank_cnc') { const diff = NUM_KEYS.filter(k => pv[k] != null && R[k] != null && Math.abs(+R[k] - +pv[k]) > 1e-9).map(k => `${k} ${R[k]} (preset ${pv[k]})`); if (diff.length) w.push(`Preset "${R.preset}", but these values differ from it: ${diff.join(', ')} — set_design_rules {preset: "${R.preset}"} resets them`); }
     if (R.traceWidth < R.minTraceWidth) w.push(`Trace width ${R.traceWidth} < fab minimum ${R.minTraceWidth} mm`);
     if (R.powerTraceWidth < R.minTraceWidth) w.push(`Power trace width ${R.powerTraceWidth} < fab minimum ${R.minTraceWidth} mm`);
     if (R.clearance < R.minClearance) w.push(`Clearance ${R.clearance} < fab minimum ${R.minClearance} mm`);
@@ -1931,6 +1941,7 @@ const Pcb = (() => {
     let base = Model.S.rules || {};
     if (u.preset) {   // a preset sets the sizes and fab minimums; settings that are not sizes stay
       if (!RULE_PRESETS[u.preset]) throw new Error(`Unknown preset "${u.preset}". Presets: ${Object.keys(RULE_PRESETS).join(', ')}`);
+      if (u.preset === 'pcb_blank_cnc' && !Model.S.board.stock) throw new Error('Map this PCB to a factory blank before using its two-sided CNC rules.');
       const keep = {}; for (const k of ['trackStyle', 'noViaInPad', 'viaInPad', 'warnUnderMetal', 'pourMinArea', 'routeTime', 'powerWider', 'epKeepout', 'pourUnderSmd', 'smdPadRelief']) if (base[k] != null) keep[k] = base[k];
       base = Object.assign({ preset: u.preset, netWidths: base.netWidths || {} }, keep);
     }
@@ -2781,7 +2792,7 @@ const Pcb = (() => {
       summary: missing.length ? `${missing.length} unplaced part${missing.length === 1 ? '' : 's'}` : 'No PCB' };
     const L = R.layers === 1 ? 1 : 2, objs = [];
     let orphan = 0;
-    for (const c of cs) for (const p of padsOf(c, idx)) objs.push({ s: padShape(p), net: p.net || '~' + (orphan++), layers: L === 1 ? ['F'] : padCu(p, ['F', 'B']), what: `pad ${p.key}`, drill: p.drill, ring: p.drill ? (Math.min(p.w, p.h) - p.drill) / 2 : undefined, x: p.x, y: p.y });
+    for (const c of cs) for (const p of padsOf(c, idx)) objs.push({ s: padShape(p), net: p.net || '~' + (orphan++), layers: L === 1 ? ['F'] : padCu(p, ['F', 'B']), what: `pad ${p.key}`, ref: c.ref, drill: p.drill, ring: p.drill ? (Math.min(p.w, p.h) - p.drill) / 2 : undefined, x: p.x, y: p.y });
     for (const v of boardRegionIssues(idx)) add('board-region', v.msg, v.x, v.y, 'warning');
     { const bp = boardPoly(); for (const c of cs) {
       const m = partMargin(c, bp);
@@ -2890,7 +2901,12 @@ const Pcb = (() => {
         let pc = cl, holeRule = false;
         if (A.what.startsWith('via') || B.what.startsWith('via')) pc = viaCl(R);
         else if ((A.what.startsWith('pad') && !B.what.startsWith('pad')) || (B.what.startsWith('pad') && !A.what.startsWith('pad'))) pc = padCl(R);
-        else if (A.what.startsWith('pad') && B.what.startsWith('pad') && !A.drill && !B.drill) pc = Math.max(cl, +R.minPadToPad || 0);   // SMD pad to SMD pad (JLCPCB 0.15 mm)
+        else if (A.ref && B.ref && !A.drill && !B.drill) {
+          // The router's clearance is for routing around a footprint. Its own pad gap is set by
+          // the package; CNC preview checks whether the selected cutter can actually isolate it.
+          const ownBlankPads = S.board.stock && !compareEasyEDA && A.ref === B.ref;
+          pc = Math.max(ownBlankPads ? .002 : cl, +R.minPadToPad || 0);
+        }
         for (const [X, Y] of [[A, B], [B, A]]) if (X.drill && Y.what.startsWith('trace')) {
           const ring = X.ring != null ? X.ring : 0, need = (X.what.startsWith('pad') ? (+R.minPthToTrack || 0) : (+R.minHoleToTrack || 0)) - ring;
           if (need > pc + 1e-9) { pc = +need.toFixed(3); holeRule = true; }
@@ -2921,7 +2937,7 @@ const Pcb = (() => {
             add('pad-to-pad', `${A.what} and ${B.what} are ${d.toFixed(3)} mm apart (JLCPCB minimum ${R.minPadToPad} mm between SMD pads of different nets)${own ? ' — inside one footprint: check its pad size / pitch' : ' — move the parts apart'}`, (A.x + B.x) / 2, (A.y + B.y) / 2, own && !strictSpacing ? 'warning' : 'error');
           }
           else add(d <= 0 ? 'short' : 'clearance', `${d <= 0 ? 'Short' : 'Clearance ' + d.toFixed(3) + ' mm'} between ${A.what} and ${B.what} (rule ${pc})`, (A.x + B.x) / 2, (A.y + B.y) / 2,
-            strictSpacing || (!both && (d < R.minClearance || d <= 0)) ? 'error' : 'warning');
+            strictSpacing || (S.board.stock && d <= 0) || (!both && (d < R.minClearance || d <= 0)) ? 'error' : 'warning');
         }
       }
     }

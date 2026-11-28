@@ -230,10 +230,7 @@ const PcbBlanks = (() => {
       if (!parts.length) throw new Error('Add the circuit to its schematic before mapping it to a blank.');
       const {stock,plan}=prepared ? {stock:blank,plan:prepared} : drillPlacement(blank,parts);
       S.board = {w:blank.w,h:blank.h,stock};
-      S.rules = {...S.rules,preset:'cnc3018',layers:2,cnc:true,traceWidth:.55,powerTraceWidth:.7,
-        minTraceWidth:.36,clearance:.45,edgeClearance:.7,minEdgeClearance:.5,noViaInPad:true,viaInPad:false,
-        minHoleSize:.4,minViaDrill:.4,viaDrill:.65,minViaDiameter:.9,viaDiameter:1.3,minAnnularRing:.17,
-        minPthRing:.25,minHoleToHole:.4,neckDown:true,maskExpansion:0};
+      S.rules = {...S.rules,...Pcb.RULE_PRESETS.pcb_blank_cnc.values,preset:'pcb_blank_cnc'};
       S.pcb = {traces:[],vias:[],routed:{},holes:blank.holes.map(h=>({...h,locked:true}))};
       for (const [c,pcb] of plan) { delete c.pcbEdge; c.pcb=pcb; }
       const result = Pcb.autoPlace({w:blank.w,h:blank.h});

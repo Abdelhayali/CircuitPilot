@@ -150,6 +150,7 @@ The REST server listens on loopback by default. Retrieve **`GET /tools`** for th
 - **AI requests.** Chat content and tool context are sent to the model you choose. User-supplied provider keys are kept in the browser or browser session according to its settings. The local app can proxy requests from that browser to the selected provider. The hosted managed Local AI route sends inference requests to the Windows app on your PC.
 - **Optional network features.** Part lookup, web search, model downloads, cloud sync, and fabrication quotes contact their respective services when used. Turn off web access in Settings if you want the copilot to work from the project and its supplied references.
 - **Account features.** Save to GitHub uses the account and repository you choose. The shared AI uses GitHub sign-in and a relay that tracks usage limits. Google Drive sync uses the project data stored by CircuitPilot in the signed-in account. See the [hosted relay notes](../relay/README.md).
+- **Switch GitHub accounts.** Open **GitHub → Sign out**, then choose **Sign in with GitHub**. Select the other account in GitHub’s account picker or add it there. After signing in, select the repository you want to use for saves.
 
 ## Troubleshooting
 

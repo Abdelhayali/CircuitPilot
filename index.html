@@ -533,8 +533,9 @@
     <div class="row-h"><h2>GitHub</h2><button id="ghClose">✕</button></div>
     <p class="muted" style="margin:2px 0 8px;font-size:12px">Save your designs in your own GitHub account. Saving asks GitHub for access to your repositories, used only to save designs; the free AI never asks for it. Each design is a folder in one repository you choose: the project file, Gerbers, BOM and CPL, EasyEDA files, netlist, images, PDFs and a README.</p>
 
+    <div id="ghAccount" class="row-h" style="display:none"><span id="ghWho" class="small"></span><button id="ghSignOut">Sign out</button></div>
     <div id="ghOut">
-      <button id="ghOauth" class="primary" style="display:none">Sign in with GitHub</button>
+      <button id="ghOauth" class="primary" style="display:none" title="Choose a GitHub account">Sign in with GitHub</button>
       <p class="small" style="margin:6px 0 2px">🔒 <b>Your GitHub access stays with you.</b> GitHub gives the sign-in token to <b>this browser only</b> (kept in its local storage). Designs go from your browser straight to <b>your own</b> repository. The CircuitPilot relay only swaps GitHub's one-time sign-in code for the token and never stores it; the CircuitPilot owner has no access to your repositories or files. Revoke it any time: GitHub → Settings → Applications.</p>
       <p class="muted small" style="margin:8px 0 4px">Or paste a classic personal access token with the <code>repo</code> scope (GitHub: Settings → Developer settings → Personal access tokens → Tokens (classic)). Fine-grained tokens cannot create repositories. The token stays in this browser.</p>
       <input id="ghToken" type="password" autocomplete="off" spellcheck="false" placeholder="ghp_…" style="width:100%">
@@ -542,7 +543,6 @@
     </div>
 
     <div id="ghIn" style="display:none">
-      <div class="row-h"><span id="ghWho" class="small"></span><button id="ghSignOut">Sign out</button></div>
       <label class="muted small" for="ghRepo" style="display:block;margin-top:8px">Repository</label>
       <select id="ghRepo" style="width:100%"></select>
       <div id="ghNewBox" style="display:none;margin-top:6px">
@@ -829,9 +829,9 @@
 <script src="js/cloud.js?v=202611232100"></script>
 <script src="js/editor.js?v=202610301800"></script>
 <script src="js/jlcorder.js?v=202611231400"></script>
-<script src="js/github.js?v=202611232100"></script>
-<script src="js/welcome.js?v=202611280400"></script>
-<script src="js/app.js?v=202611280400"></script>
+<script src="js/github.js?v=202611280500"></script>
+<script src="js/welcome.js?v=202611280500"></script>
+<script src="js/app.js?v=202611280500"></script>
 <script src="js/pcb-blanks.js?v=202611280400"></script>
 <script src="js/design-sketch.js?v=202611280100"></script>
 <script src="js/bench-tools.js?v=202611271500"></script>

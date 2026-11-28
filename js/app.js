@@ -1556,10 +1556,12 @@ const App = (() => {
   }
   function ghRefresh() {
     const signedIn = !!GitHub.getToken();
+    const hasAccount = signedIn || !!GitHub.getIdToken();
     $('#ghOut').style.display = signedIn ? 'none' : '';
     $('#ghIn').style.display = signedIn ? '' : 'none';
+    $('#ghAccount').style.display = hasAccount ? '' : 'none';
     $('#ghOauth').style.display = GitHub.oauthAvailable() ? '' : 'none';
-    $('#ghWho').textContent = signedIn ? 'Signed in as ' + (GitHub.account() || 'GitHub account') : '';
+    $('#ghWho').textContent = hasAccount ? 'Signed in as ' + (GitHub.account() || 'GitHub account') : '';
     if (signedIn) ghLoadRepos(); else $('#ghSaveBox').style.display = 'none';
     ghPaintIdle();
   }
@@ -1950,7 +1952,12 @@ const App = (() => {
     $('#ghLoadAll').onclick = ghLoadAllNow;
     $('#ghUse').onclick = ghUseRepo;
     $('#ghRepo').onchange = ghRepoChanged;
-    $('#ghSignOut').onclick = () => { GitHub.signOut(); $('#ghStatus').textContent = 'Signed out of GitHub in this browser.'; ghRefresh(); };
+    $('#ghSignOut').onclick = () => {
+      GitHub.signOut();
+      $('#ghStatus').textContent = 'Signed out of CircuitPilot. Sign in with GitHub to choose another account.';
+      $('#ghLink').textContent = ''; $('#ghToken').value = '';
+      ghRefresh();
+    };
     $('#ghSaveToken').onclick = ghPasteToken;
     $('#ghOauth').onclick = () => { try { GitHub.signIn(); } catch (e) { $('#ghStatus').textContent = e.message; } };
     $('#ghAuto').onchange = e => {

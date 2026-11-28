@@ -126,12 +126,15 @@ const GitHub = (() => {
   const onSite = () => /(^|\.)pcbgo\.site$/.test(location.hostname);
   const oauthAvailable = () => !!clientId() && (onSite() || localOrigin(location.origin)) && !!relayUrl();
   const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  let sessionVersion = 0;
   function signIn(level = 'repo') {
     if (!oauthAvailable()) throw new Error('GitHub sign-in is not set up for this site');
     const state = rnd() + (onSite() ? '' : '_' + encodeURIComponent(location.origin));
     try { sessionStorage.setItem('cp-github-state', state); } catch (e) { }
     try { sessionStorage.setItem('cp-github-want', level); } catch (e) { }
-    const q = new URLSearchParams(Object.assign({ client_id: clientId(), redirect_uri: CALLBACK, state, allow_signup: 'true' }, level === 'id' ? {} : { scope: 'repo' }));
+    // GitHub can keep a browser session after CircuitPilot signs out. Always let the user choose the account.
+    const q = new URLSearchParams({ client_id: clientId(), redirect_uri: CALLBACK, state, allow_signup: 'true', prompt: 'select_account' });
+    if (level !== 'id') q.set('scope', 'repo');
     location.href = 'https://github.com/login/oauth/authorize?' + q;
   }
   // called when the page loads: if GitHub sent the user back with a code, finish the sign-in
@@ -149,22 +152,30 @@ const GitHub = (() => {
     const level = (() => { try { const v = sessionStorage.getItem('cp-github-want') || 'repo'; sessionStorage.removeItem('cp-github-want'); return v; } catch (e) { return 'repo'; } })();
     try { sessionStorage.removeItem('cp-github-state'); } catch (e) { }
     if (!want || want !== state) throw new Error('GitHub sign-in was cancelled or did not match (try again)');
+    const version = sessionVersion;
     const r = await fetch(relayUrl().replace(/\/$/, '') + '/github/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, redirect_uri: CALLBACK }) });
     const j = await r.json().catch(() => ({}));
+    if (version !== sessionVersion) return null;
     if (!r.ok || !j.access_token) throw new Error('GitHub sign-in failed: ' + (j.error || r.statusText));
-    if (level === 'id') { setIdToken(j.access_token); return identity(j.access_token); }
+    if (level === 'id') { setIdToken(j.access_token); return identity(j.access_token,version); }
     setToken(j.access_token);
     return check();
   }
   // the account name of a token (identity only: nothing else is read)
-  async function identity(token) {
+  async function identity(token, version) {
     const r = await fetch(API + '/user', { headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token } });
     const j = await r.json().catch(() => ({}));
+    if (version !== sessionVersion) return null;
     if (!r.ok || !j.login) throw new Error('GitHub did not confirm the account');
     try { localStorage.setItem('cp.github.login', j.login); } catch (e) { }
     return j.login;
   }
-  const signOut = () => { setToken(''); setIdToken(''); setRepo(''); try { localStorage.removeItem('cp.github.login'); } catch (e) { } };
+  function signOut() {
+    sessionVersion++;
+    setToken(''); setIdToken(''); setRepo('');
+    try { localStorage.removeItem('cp.github.login'); } catch (e) { }
+    try { sessionStorage.removeItem('cp-github-state'); sessionStorage.removeItem('cp-github-want'); } catch (e) { }
+  }
 
   // ---------- repositories ----------
   // the signed-in account's repositories (most recently updated first)
@@ -264,7 +275,12 @@ const GitHub = (() => {
   }
 
   // Check the token; returns the account name (or throws)
-  async function check() { const login = (await api('GET', '/user')).login; try { localStorage.setItem('cp.github.login', login); } catch (e) { } return login; }
+  async function check() {
+    const version = sessionVersion, token = getToken(), login = (await api('GET', '/user')).login;
+    if (version !== sessionVersion || token !== getToken()) return null;
+    try { localStorage.setItem('cp.github.login', login); } catch (e) { }
+    return login;
+  }
   const account = () => { try { return localStorage.getItem('cp.github.login') || ''; } catch (e) { return ''; } };
 
   return { INDEX, indexParse, indexCsv, snapshot, commitFiles, getToken, setToken, getIdToken, setIdToken, getRepo, setRepo, check, account, listRepos, createRepo, saveDesign, listDesigns, readBlob, gitSha, slug, oauthAvailable, signIn, finishSignIn, signOut };

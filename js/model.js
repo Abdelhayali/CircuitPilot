@@ -127,6 +127,30 @@ const Model = (() => {
     return hit.map(p => c.ref + '.' + p.num);
   }
   const sheetOf = c => c.sheet || 0;
+  const sheets = () => S.sheets?.length ? S.sheets : [{ name: 'Main' }];
+  function listSheets() {
+    const counts = new Map();
+    for (const c of S.components) {
+      const index = sheetOf(c);
+      counts.set(index, (counts.get(index) || 0) + 1);
+    }
+    return sheets().map((sh, i) => ({ sheet: i + 1, name: sh.name || 'Sheet ' + (i + 1), components: counts.get(i) || 0 }));
+  }
+  function deleteSheet(number) {
+    const sh = sheets(), index = number - 1;
+    if (!Number.isInteger(number) || index < 0 || index >= sh.length) throw new Error('Choose an existing sheet number from list_sheets.');
+    if (sh.length === 1) throw new Error('The design must keep at least one schematic sheet.');
+    if (S.components.some(c => sheetOf(c) === index)) throw new Error(`Sheet ${number} contains components. Move them to another sheet before deleting it.`);
+    const removed = sh[index];
+    S.sheets = sh.filter((_, i) => i !== index);
+    for (const c of S.components) {
+      const previous = sheetOf(c);
+      if (previous <= index) continue;
+      if (previous === 1) delete c.sheet;
+      else c.sheet = previous - 1;
+    }
+    return { deleted_sheet: number, name: removed.name || 'Sheet ' + number, sheets: listSheets() };
+  }
   const sheetColor = index => `hsl(${((194 + index * 137.508) % 360).toFixed(3)} 78% 69%)`;
   function overlaps(c, others) {
     const b = bbox(c, 10);
@@ -632,6 +656,6 @@ const Model = (() => {
     setLock: (tool, cb) => { lockedBy = tool || null; if (cb) onLocked = cb; }, get lockedBy() { return lockedBy; },
     canUndo: () => undoStack.length > 0, canRedo: () => redoStack.length > 0,
     comp, pinsWorld, bbox, pinIndex, netOf, resolvePins, addComponent, removeComponent, updateComponent, connect, disconnect,
-    renameNet, removeNet, clear, setLibPart, fpNameFor, lcscOf, assignPart, copyParts, pasteParts, attachDb, erc, autoLayout, organize, spaceOut, labelBox, sheetOf, sheetColor, summary, isPower, isGround, invalidate, netsOfComp, nextRef, autoNetName
+    renameNet, removeNet, clear, setLibPart, fpNameFor, lcscOf, assignPart, copyParts, pasteParts, attachDb, erc, autoLayout, organize, spaceOut, labelBox, sheets, sheetOf, listSheets, deleteSheet, sheetColor, summary, isPower, isGround, invalidate, netsOfComp, nextRef, autoNetName
   };
 })();

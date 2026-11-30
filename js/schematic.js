@@ -4,7 +4,7 @@ const Sch = (() => {
   let svg, world, grid, vp, boxEl;
   const ui = { sel: null, multi: new Set(), selNet: null, selPin: null, pending: null, mouse: { x: 0, y: 0 }, drag: null, pan: null, box: null, rdown: null, onSelect: () => { }, onContext: () => { }, sheet: 0 };
   // ---------- sheets (multi-page schematic) and the drawing frame ----------
-  const sheets = () => (Model.S.sheets && Model.S.sheets.length ? Model.S.sheets : [{ name: 'Main' }]);
+  const sheets = Model.sheets;
   const onSheet = c => Model.sheetOf(c) === ui.sheet;
   function contentBox(sh = ui.sheet) {
     const cs = Model.S.components.filter(c => Model.sheetOf(c) === sh); if (!cs.length) return [-200, -120, 200, 120];
@@ -58,7 +58,12 @@ const Sch = (() => {
     }
     if (k === 'frame') { Model.mutate(() => { Model.S.schFrame = b.checked; }); return; }
     if (k === 'add') { Model.mutate(() => { const sh = sheets().slice(); sh.push({ name: 'Sheet ' + (sh.length + 1) }); Model.S.sheets = sh; }); ui.sheet = sheets().length - 1; select(null); render(); fit(); return; }
-    if (k === 'del') { const i = ui.sheet; Model.mutate(() => { const sh = sheets().slice(); sh.splice(i, 1); Model.S.sheets = sh; for (const c of Model.S.components) if (Model.sheetOf(c) > i) c.sheet = Model.sheetOf(c) - 1; }); ui.sheet = Math.max(0, i - 1); render(); fit(); return; }
+    if (k === 'del') {
+      const i = ui.sheet;
+      try { Model.mutate(() => Model.deleteSheet(i + 1)); setSheet(i - 1); }
+      catch (err) { App.toast(err.message); }
+      return;
+    }
     ui.sheet = +k; select(null); render(); fit();
   }
   // the PCB this sheet's parts are on (a project can have several PCBs, like it has several sheets)

@@ -63,6 +63,8 @@ const Engine = (() => {
     { name: 'disconnect', description: 'Remove pins from whatever net they are on.', input_schema: { type: 'object', required: ['pins'], properties: { pins: pinList } } },
     { name: 'rename_net', description: 'Rename a net (merges if the new name exists).', input_schema: { type: 'object', required: ['from', 'to'], properties: { from: { type: 'string' }, to: { type: 'string' } } } },
     { name: 'add_sheet', description: 'Add a schematic sheet (multi-page schematic), e.g. Power, MCU, Sensors, Connectors. Returns its number. Nets connect across sheets by name (shown as net labels).', input_schema: { type: 'object', properties: { name: { type: 'string' } } } },
+    { name: 'list_sheets', ro: true, description: 'List the schematic sheets, including empty ones. Returns 1-based sheet numbers, names and component counts.', input_schema: { type: 'object', properties: {} } },
+    { name: 'delete_sheet', description: 'Delete one empty schematic sheet. Example: {"sheet":2}. Use list_sheets to confirm its number and that it has zero components. The design must keep at least one sheet. Returns the updated sheet numbers.', input_schema: { type: 'object', required: ['sheet'], properties: { sheet: { type: 'number', description: 'Existing sheet number (1-based) from list_sheets.' } } } },
     { name: 'move_to_sheet', description: 'Move components to a schematic sheet (1 = first). The sheet is re-arranged and spaced automatically.', input_schema: { type: 'object', required: ['refs', 'sheet'], properties: { refs: { type: 'array', items: { type: 'string' } }, sheet: { type: 'number' } } } },
     { name: 'auto_layout', description: 'Automatically arrange all schematic components based on connectivity.', input_schema: { type: 'object', properties: {} } },
     { name: 'organize_schematic', description: 'Make the schematic readable (the ✨ Organize button): ICs / modules in a row, every small part (R, C, L, LED, transistor) next to the IC pin it is wired to, chains continuing outward; parts on GND vertical with GND at the bottom, parts on a supply (3V3, VDD …) vertical with the supply on top, series parts horizontal; wires are routed around the symbols without running over each other. Prefer it over auto_layout. Use view_design {view: "schematic"} to check.', input_schema: { type: 'object', properties: {} } },
@@ -564,6 +566,8 @@ const Engine = (() => {
         return Model.mutate(() => { const r = list.map(cn => ({ net: Model.connect(cn.net, cn.pins || []), pins: (cn.pins || []).length })); Model.spaceOut(); return r; });
       }
       case 'add_sheet': return Model.mutate(() => { const sh = (Model.S.sheets && Model.S.sheets.length ? Model.S.sheets : [{ name: 'Main' }]).slice(); sh.push({ name: String(input.name || 'Sheet ' + (sh.length + 1)) }); Model.S.sheets = sh; return { sheet: sh.length, sheets: sh.map((s, i) => `${i + 1}: ${s.name}`) }; });
+      case 'list_sheets': return { sheets: Model.listSheets() };
+      case 'delete_sheet': return Model.mutate(() => Model.deleteSheet(input.sheet));
       case 'move_to_sheet': return Model.mutate(() => {
         const n = Math.max(1, Math.round(+input.sheet) || 1), sh = (Model.S.sheets && Model.S.sheets.length ? Model.S.sheets : [{ name: 'Main' }]).slice();
         while (sh.length < n) sh.push({ name: 'Sheet ' + (sh.length + 1) }); Model.S.sheets = sh;
@@ -1176,7 +1180,7 @@ const Engine = (() => {
   // design tools with short descriptions and a short system prompt. The fine-tune data (finetune/) is made with exactly
   // this, so keep them in step: change LITE here, then make the dataset again.
   const LITE_NAMES = ['search_parts', 'get_part', 'get_design', 'add_components', 'create_part', 'update_component', 'remove_components', 'connect', 'disconnect', 'rename_net',
-    'add_sheet', 'organize_schematic', 'run_erc', 'quick_place_pcb', 'generate_pcb', 'update_pcb_from_schematic', 'route_pcb', 'pcb_status', 'run_drc', 'get_pcb_layout', 'place_footprint',
+    'add_sheet', 'list_sheets', 'delete_sheet', 'move_to_sheet', 'organize_schematic', 'run_erc', 'quick_place_pcb', 'generate_pcb', 'update_pcb_from_schematic', 'route_pcb', 'pcb_status', 'run_drc', 'get_pcb_layout', 'place_footprint',
     'place_in_free_area', 'check_placement', 'set_board_shape', 'add_mounting_holes', 'add_copper_pour', 'add_track', 'add_via', 'remove_tracks',
     'get_design_rules', 'set_design_rules', 'match_jlcpcb_parts', 'web_search'];
   const LITE_SYSTEM = `You are CircuitPilot, an electronics engineer inside a schematic + PCB design app. You change the design only by calling tools.
@@ -1187,6 +1191,7 @@ const Engine = (() => {
 - Add generic resistors, capacitors and inductors directly with type, value and a compatible built-in footprint. Example: ${passiveExample}. For an exact part use get_part.add_components_input, e.g. ${libraryExample} with the actual returned key. Use only the returned key, never its footprint display label. If a chip has no library entry, use create_part with verified pins and pads, then send its add_components_input to add_components.
 - For a My Library part, use its exact key in "lcsc": if get_design shows "LIB:LIB_EXAMPLE", send {"lcsc":"LIB_EXAMPLE"}.
 - Build in this order: add every part in ONE add_components call, connect every net in ONE connect call, then run_erc and fix what it reports.
+- To remove an empty schematic tab, call list_sheets, then delete_sheet {"sheet":2} with its current number.
 - PCB: start a new layout with quick_place_pcb {"route":true} to place, route and check DRC. Omit route when you need to inspect or adjust placement before routing. Use run_drc for additional violations if the report has more. Fix routing and DRC issues before finishing.
 - Schematic changed after the PCB exists (parts added / removed, nets or footprints changed): update_pcb_from_schematic — it auto-places new parts inside the outline on either usable side and routes incomplete nets. If a part cannot fit, make room or enlarge the outline.
 - When a tool returns an error, read it and call again with the fix; do not repeat the same call.

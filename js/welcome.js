@@ -8,6 +8,9 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.11.30', date: '2026-11-30', items: [
+      'The copilot can list and delete empty schematic sheets while preserving the rest of the design',
+    ] },
     { v: '2026.11.28', date: '2026-11-28', items: [
       'PCB Blanks uses two-sided CNC rules and lets the cutter preview check tight gaps within a footprint',
       'PCB Blanks automatically adds drill patterns for the whole circuit when preparing a new factory blank',

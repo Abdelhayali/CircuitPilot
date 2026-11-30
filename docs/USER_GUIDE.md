@@ -35,7 +35,7 @@ In a local server session, **Knowledge** lets you attach a folder of requirement
 - **Library** searches JLCPCB/LCSC, EasyEDA’s official and community libraries, supported KiCad-format libraries, built-in parts, and My Library. Preview the symbol, pinout, and PCB footprint before placing a part. Review community footprints, fallback packages, and generated pin assignments against the datasheet.
 - **My Library** stores custom symbols and footprints with editable pins and pads. Use the footprint generators for standard packages or draw a custom footprint. The copilot can create a reusable definition with `create_part`, then place an instance with `add_components` using the returned library key.
 - **Parts archives** in Settings downloads offline JLCPCB catalogue snapshots. Some symbols, footprints, and 3D models are fetched on first use. The design file includes its saved part definitions.
-- **Schematic sheets** support named nets across pages, drawing frames, power symbols, and cross-probing with the PCB. Use **Organize** to arrange a crowded sheet. Run **ERC** and review warnings, supply pins, and intentional unconnected pins before going to layout.
+- **Schematic sheets** support named nets across pages, drawing frames, power symbols, and cross-probing with the PCB. Use **Organize** to arrange a crowded sheet. To remove an empty tab, select it and click **✕**, or ask the copilot in **Agent** mode to delete the empty sheet by number. Run **ERC** and review warnings, supply pins, and intentional unconnected pins before going to layout.
 
 ## PCB placement, routing, and checks
 

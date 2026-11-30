@@ -238,25 +238,29 @@ const Sch = (() => {
       boxes.push(Model.bbox(c));
       for (const p of Model.pinsWorld(c)) pinPos[p.key] = p;
     }
-    // nets drawn as wires go through the router together (labels and power symbols need none)
-    const wireNet = (net, keys, pts) => !Model.isPower(net) && pts.length >= 2 && !keys.some(k => elsewhere.has(k.split('.')[0])) &&
-      !(S.connStyle === 'labels' || (S.connStyle === 'auto' && mst(pts).some(([a, b]) => mdist(pts[a], pts[b]) > 320)));
-    const jobs = [];
-    for (const [net, keys] of Object.entries(S.nets)) { const pts = keys.map(k => pinPos[k]).filter(Boolean); if (wireNet(net, keys, pts)) jobs.push({ net, pts }); }
+    const style = S.connStyle || 'auto', connections = [];
+    for (const [net, keys] of Object.entries(S.nets)) {
+      const pts = keys.map(k => pinPos[k]).filter(Boolean);
+      if (!pts.length) continue;
+      const power = Model.isPower(net);
+      const offSheet = keys.some(k => elsewhere.has(k.split('.')[0]));
+      const edges = !power && pts.length >= 2 && style !== 'labels' ? mst(pts) : [];
+      const wire = edges.length > 0 && (style === 'wires' || (!offSheet && !edges.some(([a, b]) => mdist(pts[a], pts[b]) > 320)));
+      connections.push({ net, pts, power, offSheet, edges, wire });
+    }
+    // Route visible wires together. A net can have both local wires and a cross-sheet label.
+    const jobs = connections.filter(c => c.wire);
     // short nets first: they get the straight wires
     jobs.sort((a, b) => { const span = j => { const xs = j.pts.map(p => p.x), ys = j.pts.map(p => p.y); return Math.max(...xs) - Math.min(...xs) + Math.max(...ys) - Math.min(...ys); }; return span(a) - span(b); });
     const solid = [];
-    for (const [net, keys] of Object.entries(S.nets)) if (Model.isPower(net)) for (const k of keys) {
-      const p = pinPos[k]; if (!p) continue;
+    for (const { power, pts } of connections) if (power) for (const p of pts) {
       const ex = p.x + p.dx * 22, ey = p.y + p.dy * 22, w = p.dx ? 10 : 12, h = p.dy ? 10 : 12;
       solid.push([Math.min(p.x, ex) - (p.dy ? w : 0), Math.min(p.y, ey) - (p.dx ? h : 0), Math.max(p.x, ex) + (p.dy ? w : 0), Math.max(p.y, ey) + (p.dx ? h : 0)]);
     }
     // while a part is dragged the quick L wires are drawn; the router runs again when it is dropped (and is cached)
     // net labels (their stub and text) on this sheet: no wire of another net may run through them
-    for (const [net, keys] of Object.entries(S.nets)) {
-      if (Model.isPower(net)) continue;
-      const pts = keys.map(k => pinPos[k]).filter(Boolean), off = keys.some(k => elsewhere.has(k.split('.')[0]));
-      if (!pts.length || wireNet(net, keys, pts) || (pts.length < 2 && !off)) continue;
+    for (const { net, pts, power, offSheet, wire } of connections) {
+      if (power || wire || (pts.length < 2 && !offSheet)) continue;
       const w = net.length * 5.2 + 4;
       for (const p of pts) {
         const ex = p.x + p.dx * 10, ey = p.y + p.dy * 10;
@@ -271,12 +275,9 @@ const Sch = (() => {
     }
     const junction = {};
     const bump = (p) => { const k = p.x + ',' + p.y; junction[k] = (junction[k] || 0) + 1; };
-    for (const [net, keys] of Object.entries(S.nets)) {
-      const pts = keys.map(k => pinPos[k]).filter(Boolean);
-      if (!pts.length) continue;
-      const offSheet = keys.some(k => elsewhere.has(k.split('.')[0]));   // continues on another sheet → net labels
+    for (const { net, pts, power, offSheet, edges, wire } of connections) {
       const selC = ui.selNet === net ? ' sel' : '';
-      if (Model.isPower(net)) {
+      if (power) {
         const gnd = Model.isGround(net);
         for (const p of pts) {
           const ex = p.x + p.dx * 10, ey = p.y + p.dy * 10;
@@ -292,9 +293,7 @@ const Sch = (() => {
         continue;
       }
       if (pts.length < 2 && !offSheet) { for (const p of pts) out.push(`<circle class="dangle" cx="${p.x}" cy="${p.y}" r="2.5"/>`); continue; }
-      const E = pts.length >= 2 ? mst(pts) : [];
-      const useLabels = offSheet || S.connStyle === 'labels' || (S.connStyle === 'auto' && E.some(([a, b]) => mdist(pts[a], pts[b]) > 320));
-      if (useLabels) {
+      if (!wire) {
         for (const p of pts) {
           const ex = p.x + p.dx * 10, ey = p.y + p.dy * 10;
           const anchor = p.dx > 0 ? 'start' : p.dx < 0 ? 'end' : 'middle';
@@ -311,7 +310,7 @@ const Sch = (() => {
         // pins the router could not reach: a plain wire to the nearest pin of the net
         for (const p of R.failed) { const q = pts.filter(o => o !== p).reduce((a, b) => mdist(a, p) <= mdist(b, p) ? a : b); d += 'M' + route(p, q, boxes).map(o => o.x + ' ' + o.y).join('L'); }
       } else {
-        for (const [a, b] of E) {
+        for (const [a, b] of edges) {
           const r = route(pts[a], pts[b], boxes);
           d += 'M' + r.map(q => q.x + ' ' + q.y).join('L');
           bump(pts[a]); bump(pts[b]);
@@ -319,10 +318,12 @@ const Sch = (() => {
         for (const p of pts) bump(p);
       }
       out.push(`<g class="netw${selC}" data-net="${esc(net)}"><path class="wire" d="${d}"/><path class="hitw" d="${d}"/>`);
-      if (!/^N\$/.test(net) && R && R.name) out.push(`<text class="netname" x="${R.name[0]}" y="${R.name[1] - 3}" text-anchor="middle">${esc(net)}</text>`);
-      else if (!/^N\$/.test(net) && !R) {
-        const p = pts[E[0][0]];
-        out.push(`<text class="netname" x="${p.x + p.dx * 4}" y="${p.y - 3}" text-anchor="${p.dx < 0 ? 'end' : 'start'}">${esc(net)}</text>`);
+      if (offSheet || !/^N\$/.test(net)) {
+        if (R && R.name) out.push(`<text class="netname" x="${R.name[0]}" y="${R.name[1] - 3}" text-anchor="middle">${esc(net)}</text>`);
+        else if (offSheet || !R) {
+          const p = pts[edges[0][0]];
+          out.push(`<text class="netname" x="${p.x + p.dx * 4}" y="${p.y - 3}" text-anchor="${p.dx < 0 ? 'end' : 'start'}">${esc(net)}</text>`);
+        }
       }
       out.push('</g>');
     }

@@ -42,6 +42,7 @@ const App = (() => {
     revealSelection(v);
   }
   function renderAll() {
+    $('#connStyle').value = Model.S.connStyle || 'auto';
     if (view === 'sch') Sch.render(); else if (view === 'pcb') Pcb.render();
     renderStatus(); renderProps();
     $('#btnUndo').disabled = !Model.canUndo(); $('#btnRedo').disabled = !Model.canRedo();
@@ -1879,7 +1880,6 @@ const App = (() => {
     $('#btnOrganize').onclick = () => { Model.mutate(() => Model.organize()); Sch.fit(); toast('Schematic organized — Undo (Ctrl+Z) brings the old layout back'); };
     $('#btnDbParts').onclick = async () => { toast('Loading JLCPCB parts…', 15000); const r = await Engine.useDatabaseParts(); toast(r.converted.length ? `${r.converted.length} parts now use real JLCPCB footprints${r.failed.length ? ' · ' + r.failed.length + ' failed' : ''}` : 'Every part already uses a database footprint', 6000); };
     $('#btnFitS').onclick = () => Sch.fit(); $('#btnFitP').onclick = () => Pcb.fit();
-    $('#connStyle').value = Model.S.connStyle || 'auto';
     $('#connStyle').onchange = e => Model.mutate(() => { Model.S.connStyle = e.target.value; });
     $('#btnErc').onclick = () => { renderStatus(); $('#ercLink').click(); };
     $('#btnComps').onclick = compOpen;

@@ -7,11 +7,19 @@ importScripts('lib.js' + V, 'model.js' + V, 'strokefont.js' + V, 'pcb.js' + V);
 // sheet's parts on its own board. Without it (load error) placement ignores the boards, routing is unaffected.
 try { importScripts('enclosure.js' + V, 'shape3d.js' + V); } catch (e) { }
 self.onmessage = e => {
-  const { state, opt = {}, place } = e.data;
+  const { state, opt = {}, place, search } = e.data;
   try {
     Model.load(state);
     let lastP = 0;
     const onProgress = p => { const t = Date.now(); if (t - lastP < 120 && p.phase !== 'ripup') return; lastP = t; self.postMessage(Object.assign({ type: 'progress' }, p)); };
+    if (search) {
+      importScripts('place-route.js' + V);
+      const publish = (type, result) => self.postMessage({ type, search: result, pcb: Model.S.pcb,
+        positions: Pcb.placed().map(c => [c.ref, c.pcb]) });
+      const result = PlaceRoute.run(p => self.postMessage({ type: 'progress', ...p }), r => publish('best', r));
+      publish('done', result);
+      return;
+    }
     // best result so far (routing only): the page applies it if the user stops early
     const onBest = b => self.postMessage({ type: 'best', pcb: Object.assign({}, Model.S.pcb, { traces: b.traces, vias: b.vias, routed: b.routed }), unrouted: b.unrouted });
     const placement = place ? Pcb.autoPlace(place) : null;

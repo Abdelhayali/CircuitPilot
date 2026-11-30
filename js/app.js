@@ -452,41 +452,91 @@ const App = (() => {
   }
 
   // ---------- autorouter in a Web Worker ----------
-  let worker = null, routeReject = null, routeBest = null, routeResolve = null;
-  function runRouter({ place = null, opt = {}, state, apply = true, progress } = {}) {
-    if (!apply && worker) return Promise.reject(new Error('Another routing job is running.'));
-    if (worker) worker.terminate();
+  let worker = null, stopRouter = null;
+  function runRouter({ place = null, opt = {}, state, apply = true, progress, search = false } = {}) {
+    if (worker) return Promise.reject(new Error('Another routing job is running.'));
+    const snapshot = Model.snapshot();
     return new Promise((resolve, reject) => {
-      routeReject = reject; routeResolve = resolve; routeBest = null;
-      worker = new Worker('js/route-worker.js?v=202611281200');
-      if (apply) { $('#routeBusy').classList.remove('hidden'); $('#routeMsg').textContent = place ? 'Placing…' : 'Routing…'; }
+      let best = null;
+      worker = new Worker('js/route-worker.js?v=202611301500');
+      if (apply && !search) { $('#routeBusy').classList.remove('hidden'); $('#routeMsg').textContent = place ? 'Placing…' : 'Routing…'; }
+      const end = () => {
+        worker.terminate(); worker = null; stopRouter = null;
+        if (apply && !search) $('#routeBusy').classList.add('hidden');
+      };
+      const commit = m => Model.mutate(() => {
+        const S = Model.S;
+        for (const [ref, pcb] of m.positions || []) {
+          const c = Model.comp(ref);
+          if (c) { if (pcb) c.pcb = pcb; else delete c.pcb; }
+        }
+        if (m.board) S.board = m.board;
+        S.pcb = m.pcb;
+      });
+      const finish = (m, stopped = false) => {
+        end();
+        try {
+          if (search) {
+            if (!m) { resolve({ stopped }); return; }
+            if (Model.snapshot() !== snapshot) throw new Error('The design changed during Place & Route. Run it again on the updated PCB.');
+            if (m.search.improved) commit(m);
+            resolve({ ...m.search, stopped });
+          } else if (stopped) {
+            if (!m) throw new Error('Routing cancelled');
+            if (apply) commit(m);
+            resolve({ routing: { stopped: true, unrouted: m.unrouted } });
+          } else {
+            if (apply && !m.placement?.restored) commit(m);
+            resolve(apply ? { placement: m.placement, routing: m.routing } : m.pcb);
+          }
+        } catch (e) { reject(e); }
+      };
+      stopRouter = () => finish(best, true);
       worker.onmessage = e => {
         const m = e.data;
-        if (m.type === 'best') { routeBest = m; return; }
+        if (m.type === 'best') { best = m; return; }
         if (m.type === 'progress') {
-          if (!apply) { progress?.(m); return; }
+          if (search || !apply) { progress?.(m); return; }
           const time = m.budget ? ` · ${Math.round(m.elapsed)}/${Math.round(m.budget)} s` : '';
           $('#routeMsg').textContent = m.phase === 'ripup'
             ? `Rip-up & reroute · ${m.unrouted} unrouted · try ${m.iteration}${m.attempt > 1 ? ' · pass ' + m.attempt : ''}${time}`
             : `Routing ${m.net} (${(m.done ?? 0) + 1}/${m.total ?? '?'})${m.attempt > 1 ? ' · pass ' + m.attempt : ''}${time}`;
           return;
         }
-        worker.terminate(); worker = null; $('#routeBusy').classList.add('hidden');
-        if (m.type === 'error') { reject(new Error(m.message)); return; }
-        if (apply && !m.placement?.restored) Model.mutate(() => {
-          const S = Model.S;
-          for (const [ref, pcb] of m.positions) {
-            const c = Model.comp(ref);
-            if (c) { if (pcb) c.pcb = pcb; else delete c.pcb; }
-          }
-          S.board = m.board; S.pcb = m.pcb;
-        });
-        if (apply) Pcb.ui.drc = null;
-        resolve(apply ? { placement: m.placement, routing: m.routing } : m.pcb);
+        if (m.type === 'error') { end(); reject(new Error(m.message)); return; }
+        finish(m);
       };
-      worker.onerror = e => { worker.terminate(); worker = null; $('#routeBusy').classList.add('hidden'); reject(new Error(e.message || 'Router crashed')); };
-      worker.postMessage({ state: state || JSON.parse(Model.snapshot()), place, opt });
+      worker.onerror = e => { end(); reject(new Error(e.message || 'Router crashed')); };
+      worker.postMessage({ state: state || JSON.parse(snapshot), place, opt, search });
     });
+  }
+
+  async function placeAndRoute() {
+    if (worker || aiPlacing) { toast('Wait for the current placement or routing job to finish.'); return; }
+    if (!Model.S.board.w || !Pcb.placed().length || Pcb.pendingFootprints().length) {
+      toast('Update from schematic and place the parts before using Place & Route.'); return;
+    }
+    const dialog = $('#placeRouteProgress'), stage = $('#placeRouteStage'), meter = $('#placeRouteMeter');
+    const summary = $('#placeRouteBest'), started = Date.now();
+    const elapsed = () => { $('#placeRouteElapsed').textContent = Math.floor((Date.now() - started) / 1000) + ' s'; };
+    stage.textContent = 'Checking the current PCB…'; summary.textContent = ''; meter.removeAttribute('value');
+    dialog.showModal();
+    elapsed();
+    const timer = setInterval(elapsed, 1000);
+    try {
+      const r = await runRouter({ search: true, progress: p => {
+        meter.max = p.maxTrials; meter.value = p.trial;
+        stage.textContent = p.stage === 'placing' ? 'Finding another legal placement…'
+          : `Trial ${p.trial} of up to ${p.maxTrials} · ${p.ref ? 'routing with ' + p.ref + ' moved or rotated' : 'routing the current placement'}`;
+        summary.textContent = `Best so far · ${p.best.routed}/${p.best.total} nets routed · ${p.best.errors} other DRC errors`;
+      } });
+      if (!r.stopped && !r.before.total) { toast('No routable nets on this PCB.'); return; }
+      if (!r.improved) { toast(r.stopped ? 'Stopped. The original PCB was kept.' : `No better routing found in ${r.trials} trials. The original PCB was kept.`, 8000); return; }
+      const { before, after } = r;
+      toast(`${r.stopped ? 'Stopped · best result kept' : 'Place & Route complete'} · ${before.routed}/${before.total} → ${after.routed}/${after.total} nets routed · ${r.moved.length} parts moved or rotated · ${after.errors} other DRC errors · ${before.length} → ${after.length} mm of tracks · ${before.vias} → ${after.vias} vias`, 10000);
+      if (view === 'pcb') showDrc();
+    } catch (e) { toast(e.message, 8000); }
+    finally { clearInterval(timer); dialog.close(); }
   }
 
   async function jlcBom() {
@@ -1901,6 +1951,9 @@ const App = (() => {
       }
       runPcb(null, false);
     };
+    $('#btnPlaceRoute').onclick = placeAndRoute;
+    $('#placeRouteStop').onclick = () => stopRouter?.();
+    $('#placeRouteProgress').addEventListener('cancel', e => { e.preventDefault(); stopRouter?.(); });
     $('#btnSync').onclick = updateFromSchematic;
     $('#btnRules').onclick = openRules; $('#btnDrc').onclick = () => showDrc(true);
     // a DRC marker clicked on the board: that problem in the DRC list
@@ -1934,17 +1987,7 @@ const App = (() => {
     initGerberCheck();
     $('#routeCancel').onclick = () => {
       if (aiPlaceCtl && !worker) { aiPlaceCtl.abort(); return; }   // stop an AI place request
-      if (!worker) return;
-      worker.terminate(); worker = null; $('#routeBusy').classList.add('hidden');
-      if (routeBest) {   // stop = keep the best routing found so far
-        const b = routeBest; routeBest = null;
-        Model.mutate(() => {
-          Model.S.pcb = b.pcb;
-        });
-        Pcb.ui.drc = null;
-        toast(`Stopped — kept the best result so far (${b.unrouted ? b.unrouted + ' nets unrouted' : 'all nets routed'})`, 5000);
-        if (routeResolve) routeResolve({ routing: { stopped: true, unrouted: b.unrouted } });
-      } else if (routeReject) routeReject(new Error('Routing cancelled'));
+      stopRouter?.();
     };
     initRules();
     $('#btnUnroute').onclick = () => Model.mutate(() => { Model.S.pcb = Object.assign({}, Model.S.pcb, { traces: [], vias: [], routed: {} }); });

@@ -9,6 +9,7 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.11.30', date: '2026-11-30', items: [
+      'Place & Route tries moving and rotating parts, then keeps the best route found inside the current PCB outline',
       'Schematic Wires mode draws local connections even when a signal continues on another sheet',
       'The copilot can list and delete empty schematic sheets while preserving the rest of the design',
     ] },

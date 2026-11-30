@@ -46,6 +46,8 @@ In a local server session, **Knowledge** lets you attach a folder of requirement
 
 The PCB editor also supports copper pours and stitching vias, keep-outs, mounting holes, rotating silkscreen text, net highlighting, panel outlines with break-off tabs, and separate PCB layouts and rules within one project.
 
+Use **PCB → Place & Route** to try different positions and rotations for unlocked footprints. It routes each candidate with the current rules and compares DRC errors, open connections, warnings, trace length, and vias. The board outline, copper sides, connectors, locked parts, and footprints attached to hand-routed or locked copper stay in place. Set the search time in **Rules → Autorouter effort**. **Stop** keeps the best improvement found so far, and **Undo** restores both the previous placement and routing.
+
 Each schematic tab has a sheet color. On a multi-sheet PCB, the same colors mark footprints and the **Sheet groups** legend shows the name and part count on the current board. Turn off **Show colors** to hide the overlay. Quick place prefers keeping parts from the same sheet close together while leaving space to route.
 
 Use the **Track** tool for interactive routing. Start from a pad, use right-click or **V** to change layers with a via, and use **Space** to change the routing angle. In Select mode, **R** rotates the selected footprint or silkscreen label. The selected side and the available actions appear in the PCB tool panel.

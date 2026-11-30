@@ -1471,12 +1471,13 @@ const Pcb = (() => {
       }
       return false;
     };
-    const pieces0 = pourPieces();
+    const trial = o.trial, pieces0 = trial ? null : pourPieces();
+    const barrels = trial && S.board.stock ? [...S.board.stock.sites, ...S.board.stock.header] : null;
     const rectangular = isRectBoard();
     // SMD parts on opposite sides may overlap; through-hole parts block both sides
     const free = c => {
       if (!boxInside(c, poly, margin)) return false;
-      const region = regionFor(c);
+      const region = trial?.region || regionFor(c);
       if (region && !bodyPoints(c, margin).every(([x, y]) => inPoly(x, y, region.poly))) return false;
       if (reg) { const b = fpBox(c); if (b[0] < reg[0] || b[1] < reg[1] || b[2] > reg[2] || b[3] > reg[3]) return false; }
       const b = fpBox(c, gap / 2), side = isBottom(c) ? 'B' : 'F', th = thBoxes(c, gap);
@@ -1484,6 +1485,7 @@ const Pcb = (() => {
       if (holes.some(h => hitBox(b, h))) return false;
       for (const k of kos) if (koOn(k, side) && ([...Array(25)].some((_, q) => inPoly(b[0] + (b[2] - b[0]) * (q % 5) / 4, b[1] + (b[3] - b[1]) * Math.floor(q / 5) / 4, k.pts)) || k.pts.some(([x, y]) => x > b[0] && x < b[2] && y > b[1] && y < b[3]))) return false;
       if (copperHit(c)) return false;
+      if (barrels && padsOf(c, idxF).some(p => stockPadConflict(p, barrels, R.clearance))) return false;
       // A concave outline can cross the body between the points sampled by boxInside.
       if (!rectangular || region) {
         const [x0, y0, x1, y1] = fpBox(c, margin);
@@ -1499,7 +1501,7 @@ const Pcb = (() => {
     let T = null;
     if (Array.isArray(o.near)) T = [+o.near[0], +o.near[1]];
     else if (o.near) { const n = Model.comp(o.near); if (!n || !n.pcb) throw new Error(`${o.near} is not on the PCB`); T = [n.pcb.x, n.pcb.y]; }
-    else {
+    else if (!trial) {
       // the parts they connect to: signal nets, else supply nets other than ground (a decoupling cap goes next to its IC's supply pin)
       const idx = Model.pinIndex(), nets = new Set(), sup = new Set();
       for (const c of cs) for (const p of padsOf(c, idx)) if (p.net) { if (!Model.isPower(p.net)) nets.add(p.net); else if (!Model.isGround(p.net)) sup.add(p.net); }
@@ -1508,9 +1510,9 @@ const Pcb = (() => {
       T = pts.length ? [pts.reduce((a, q) => a + q[0], 0) / pts.length, pts.reduce((a, q) => a + q[1], 0) / pts.length] : reg ? [(reg[0] + reg[2]) / 2, (reg[1] + reg[3]) / 2] : [S.board.w / 2, S.board.h / 2];
     }
     const step = +o.step || 0.25, grid = [];
-    for (let y = 0; y <= S.board.h; y += step) for (let x = 0; x <= S.board.w; x += step) grid.push([x, y]);
+    if (!trial) for (let y = 0; y <= S.board.h; y += step) for (let x = 0; x <= S.board.w; x += step) grid.push([x, y]);
     const near = t => grid.map(q => [q[0], q[1], Math.hypot(q[0] - t[0], q[1] - t[1])]).sort((a, b) => a[2] - b[2]);
-    const cand = near(T);
+    const cand = trial ? trial.spots : near(T);
     const moves = [];
     if (o.group) {
       const b0 = cs.map(c => fpBox(c)).reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
@@ -1546,10 +1548,10 @@ const Pcb = (() => {
       let ok = false;
       const side = c.pcb.side;
       const canFlip = o.try_other_side && +R.layers !== 1 && !c.pcb.locked && !c.pcbEdge && !edgeInfo(c) && !padsOf(c).some(p => p.drill);
-      const spots = o.near ? cand : near(targetFor(c));
+      const spots = trial || o.near ? cand : near(targetFor(c));
       search: for (const nextSide of canFlip ? [side, isBottom(c) ? 'F' : 'B'] : [side]) {
         if (nextSide) c.pcb.side = nextSide; else delete c.pcb.side;
-        for (const [x, y] of spots) for (const r of rots) {
+        for (const [x, y, rotation] of spots) for (const r of trial ? [rotation] : rots) {
           c.pcb.x = +x.toFixed(3); c.pcb.y = +y.toFixed(3); c.pcb.rot = r;
           if (free(c)) { ok = true; break search; }
         }
@@ -1565,7 +1567,7 @@ const Pcb = (() => {
       placedNow.add(c.ref);
       moves.push({ ref: c.ref, x: c.pcb.x, y: c.pcb.y, rot: c.pcb.rot, moved_mm: +Math.hypot(c.pcb.x - x0, c.pcb.y - y0).toFixed(2) });
     }
-    const sp = moves.length ? pourSplitWarnings(pieces0) : [];
+    const sp = moves.length && !trial ? pourSplitWarnings(pieces0) : [];
     return { placed: moves, kept_in_place: kept.length ? kept : undefined, failed: failed.length ? failed : undefined, pour_split: sp.length ? sp : undefined, avoided: o.avoid_tracks === false ? 'parts, holes, keep-outs' : 'parts, holes, keep-outs, tracks and vias of other nets' + (o.avoid_pours ? ', pours of other nets' : ''),
       note: failed.length ? 'No free spot for these' + (o.avoid_pours ? ' (try without avoid_pours)' : '') + ' — grow the board or make room' : 'Tracks to the moved parts need routing: route_pcb' };
   }
@@ -2025,6 +2027,8 @@ const Pcb = (() => {
   }
   function route(opt = {}) {
     const t0 = Date.now(), S = Model.S;
+    const expired = () => opt.deadline != null && Date.now() >= opt.deadline;
+    const fixed = t => t.manual || (opt.preserveFixed && (t.locked || t.thermal));
     stockCheck();
     // 4 layers: the plane pads' vias first, then the signals around them; pads still cut off get a wider search after
     const fan = rules().layers === 4 && !opt.onlyNets ? planeFanout() : null;
@@ -2035,7 +2039,7 @@ const Pcb = (() => {
     // Also a safety net for every net: the exact geometry decides what is connected, so anything the grid router
     // believed connected but is not gets routed again here.
     if (!opt.onlyNets) {
-      for (let k = 0; k < 2; k++) {
+      for (let k = 0; k < 2 && !expired(); k++) {
         const conn = connectivity(), broken = Object.keys(conn).filter(n => !conn[n].complete && !(r.failed || []).includes(n) || ((S.pcb.pours || []).some(p => p.net === n) && !conn[n].complete));
         if (!broken.length) break;
         const left = (opt.time_limit_s ?? rules().routeTime ?? 90) - (Date.now() - t0) / 1000;
@@ -2046,13 +2050,13 @@ const Pcb = (() => {
     }
     // Clearance repair: the grid can shave a few µm off the clearance (e.g. a track passing a pad corner). Re-route just
     // those nets with a wider safety margin; keep the original if the repair would leave the net unrouted.
-    if (!opt.onlyNets) {
+    if (!opt.onlyNets && !expired()) {
       const tooClose = new Set();
       for (const v of drc().violations) if (v.type === 'clearance' || v.type === 'short') { const m = /trace (\S+)/g; let x; while ((x = m.exec(v.msg))) if (x[1] !== '(no') tooClose.add(x[1]); }
       const nets = [...tooClose].filter(n => S.nets[n]);
       if (nets.length) {
         const before = JSON.stringify(S.pcb), bad0 = drc().violations.filter(v => v.type === 'clearance' || v.type === 'short').length, conn0 = connectivity();
-        S.pcb.traces = S.pcb.traces.filter(t => t.manual || !nets.includes(t.net)); S.pcb.vias = S.pcb.vias.filter(v => v.manual || !nets.includes(v.net));
+        S.pcb.traces = S.pcb.traces.filter(t => fixed(t) || !nets.includes(t.net)); S.pcb.vias = S.pcb.vias.filter(v => fixed(v) || !nets.includes(v.net));
         routeOnce(Object.assign({}, opt, { keep: true, keepAll: true, onlyNets: nets, onBest: null, safeExtra: 0.04, time_limit_s: 15 }));
         const conn = connectivity(), lost = nets.some(n => conn0[n] && conn0[n].complete && !(conn[n] && conn[n].complete));
         const bad1 = drc().violations.filter(v => v.type === 'clearance' || v.type === 'short').length;
@@ -2151,7 +2155,8 @@ const Pcb = (() => {
     // Hand-drawn copper (manual) is always kept; earlier autorouted copper is kept only with opt.keepAll —
     // otherwise it is routed again, so rip-up and reroute can move it.
     const keep = opt.keep !== false, keepAuto = !!opt.keepAll;
-    const oldTraces = keep ? S.pcb.traces.filter(t => t.manual || keepAuto) : [], oldVias = keep ? S.pcb.vias.filter(v => v.manual || keepAuto) : [];
+    const fixed = t => keepAuto || t.manual || (opt.preserveFixed && (t.locked || t.thermal));
+    const oldTraces = keep ? S.pcb.traces.filter(fixed) : [], oldVias = keep ? S.pcb.vias.filter(fixed) : [];
     if (keep && !keepAuto) S.pcb = Object.assign({}, S.pcb, { traces: oldTraces.slice(), vias: oldVias.slice(), routed: {} });
     if (!keep) S.pcb = Object.assign({}, S.pcb, { traces: [], vias: [], routed: {}, pours: S.pcb.pours || [], holes: S.pcb.holes || [] });
     const conn = connectivity();
@@ -2373,12 +2378,14 @@ const Pcb = (() => {
         return t;
       };
       while (ha < ta && hb < tb) {
+        if (opt.deadline != null && (ha & 511) === 0 && Date.now() >= deadline) return false;
         for (let k = 0; k < 32 && ha < ta; k++) { const r = step(qA, ha++, ta, visA, visB); if (r < 0) return true; ta = r; }
         for (let k = 0; k < 32 && hb < tb; k++) { const r = step(qB, hb++, tb, visB, visA); if (r < 0) return true; tb = r; }
       }
       return false;
     }
     function astarI(sources, target, w, win) {
+      if (opt.deadline != null && Date.now() >= deadline) return null;
       const sid = ++searchId, wt = w - 1e-9; stats.searches++;
       if ((win[2] - win[0] + 1) * (win[3] - win[1] + 1) > 12000 && !reachable(sources, target, wt)) { stats.unreachable = (stats.unreachable || 0) + 1; return null; }
       let anyT = false;
@@ -2402,7 +2409,7 @@ const Pcb = (() => {
       while (heap.size) {
         const s = heap.pop(); if (closed[s]) continue; closed[s] = 1;
         if (tmask[s]) { stats.expanded += expanded; if (soft) stats.expSoft = (stats.expSoft || 0) + expanded; if (win[2] - win[0] === W - 1) stats.expFull = (stats.expFull || 0) + expanded; stats.big = Math.max(stats.big || 0, expanded); const path = []; for (let c = s; c !== -1; c = came[c]) path.push(c); return path.reverse(); }
-        if (++expanded > limit) { stats.expanded += expanded; stats.failed++; stats.maxed++; return null; }
+        if (++expanded > limit || (opt.deadline != null && (expanded & 511) === 0 && Date.now() >= deadline)) { stats.expanded += expanded; stats.failed++; stats.maxed++; return null; }
         const l = s >= N ? 1 : 0, lo = l * N, i = s - lo, x = i % W, y = (i / W) | 0, gs = g2[s] + (l ? 0.15 : 0);
         const ps = came[s], pi = ps >= 0 && ps - lo >= 0 && ps - lo < N ? ps - lo : -1, pdx = pi >= 0 ? x - pi % W : 0, pdy = pi >= 0 ? y - ((pi / W) | 0) : 0;
         for (let d = 0; d < ND; d++) {
@@ -2456,6 +2463,7 @@ const Pcb = (() => {
       const widths = [job.w];
       if (R.neckDown) for (const w2 of [R.traceWidth, R.minTraceWidth]) if (w2 < widths[widths.length - 1] - 1e-9) widths.push(w2);
       const grow = () => { while (rest.length) {
+        if (opt.deadline != null && Date.now() >= deadline) { ok = false; missed.push(...rest); rest = []; break; }
         let bi = 0, bd = Infinity;
         rest.forEach((T, i) => { for (const D of done) for (const p of T.pads) for (const q of D.pads) { const d = Math.hypot(p.x - q.x, p.y - q.y); if (d < bd) { bd = d; bi = i; } } });
         const target = rest.splice(bi, 1)[0];
@@ -2575,7 +2583,8 @@ const Pcb = (() => {
     }
 
     // ---------- negotiated rip-up and reroute, within a time budget ----------
-    const t0 = Date.now(), budget = Math.max(1, +(opt.time_limit_s ?? opt.timeLimit ?? R.routeTime ?? 90)) * 1000, deadline = t0 + budget;
+    const t0 = Date.now(), budget = Math.max(1, +(opt.time_limit_s ?? opt.timeLimit ?? R.routeTime ?? 90)) * 1000;
+    const deadline = Math.min(t0 + budget, opt.deadline ?? Infinity);
     const byId = {}; for (const j of todo) byId[j.id] = j;
     const result = {};   // net → routeNet result (committed)
     const rip = id => {
@@ -2583,7 +2592,7 @@ const Pcb = (() => {
       track(gt, gv, -1);
       st.tcells = st.tcells.filter(t => t.fixed || t.id !== id); st.gvias = st.gvias.filter(v => v.fixed || v.id !== id); delete result[byId[id].net];
     };
-    const commit = job => (result[job.net] = routeNet(job, false)).ok;
+    const commit = job => (opt.deadline == null || Date.now() < deadline) && (result[job.net] = routeNet(job, false)).ok;
     const failedJobs = () => todo.filter(j => !result[j.net] || !result[j.net].ok);
     const score = () => { let f = 0, len = 0, nv = 0; for (const j of todo) { const r = result[j.net]; if (!r || !r.ok) f++; if (r) { len += r.len; nv += r.vs.length; } } return { f, cost: f * 1e7 + len + nv * 1.5 }; };
     const snap = () => ({ t: st.tcells.slice(), v: st.gvias.slice(), r: Object.assign({}, result) });

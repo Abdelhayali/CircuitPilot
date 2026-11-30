@@ -133,6 +133,7 @@
             <button data-place="quick" title="Leaves room for routing where possible, uses both sides, and grows the board only if needed">Quick place (algorithm)</button>
           </div></div>
         <button id="btnRoute" title="Autoroute with rip-up and reroute (effort: Rules → Autorouter effort)">Route</button>
+        <button id="btnPlaceRoute" title="Try moving and rotating unlocked parts to improve routing inside the current board">Place &amp; Route</button>
         <button id="btnAdvancedRoute" title="Route the board with the current PCB rules" hidden>Advanced Route</button>
         <button id="btnAdvancedPair" title="Route a differential pair with Advanced Route" hidden>Route pair…</button>
         <button id="btnUnroute">Clear routes</button>
@@ -650,6 +651,15 @@
     <button id="advancedRouteDone" class="primary" hidden>Done</button>
   </div>
 </dialog>
+<dialog id="placeRouteProgress" class="bench-dialog advanced-route" aria-labelledby="placeRouteTitle">
+  <header class="bench-head"><h2 id="placeRouteTitle">Place &amp; Route</h2><span id="placeRouteElapsed"></span></header>
+  <p id="placeRouteStage" role="status"></p>
+  <progress id="placeRouteMeter" aria-label="Placement and routing trials"></progress>
+  <p id="placeRouteBest"></p>
+  <div class="bench-row">
+    <button id="placeRouteStop" title="Stop and keep the best improvement found so far">Stop</button>
+  </div>
+</dialog>
 <dialog id="pcbBlanksDialog" class="bench-dialog pcb-blanks" aria-labelledby="blankTitle">
   <header class="bench-head"><h2 id="blankTitle">PCB Blanks</h2><button id="blankClose" aria-label="Close PCB Blanks">✕</button></header>
   <div class="bench-row">
@@ -808,7 +818,7 @@
 <script src="js/model.js?v=202611301000"></script>
 <script src="js/schematic.js?v=202611301100"></script>
 <script src="js/strokefont.js?v=202610301800"></script>
-<script src="js/pcb.js?v=202611281200"></script>
+<script src="js/pcb.js?v=202611301500"></script>
 <script src="js/cnc.js?v=202611281200"></script>
 <script src="js/pcbview.js?v=202611280300"></script>
 <script src="js/enclosure.js?v=202610301800"></script>
@@ -835,8 +845,8 @@
 <script src="js/editor.js?v=202610301800"></script>
 <script src="js/jlcorder.js?v=202611231400"></script>
 <script src="js/github.js?v=202611280500"></script>
-<script src="js/welcome.js?v=202611301100"></script>
-<script src="js/app.js?v=202611301100"></script>
+<script src="js/welcome.js?v=202611301500"></script>
+<script src="js/app.js?v=202611301500"></script>
 <script src="js/pcb-blanks.js?v=202611281200"></script>
 <script src="js/design-sketch.js?v=202611281000"></script>
 <script src="js/bench-tools.js?v=202611271500"></script>

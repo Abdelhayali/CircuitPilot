@@ -57,7 +57,7 @@ class _NoModelRedirect(urllib.request.HTTPRedirectHandler):
 
 LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoModelRedirect())
 PROXY_RE = re.compile(r"^/llm-proxy/(\d{1,5})(/.*)?$")
-STATIC_RE = re.compile(r"^/(|index\.html|styles\.css|favicon\.ico|js/[\w.-]+\.js|js/vendor/(?:manifold\.(?:js|wasm)|TransformControls\.js)|data/kicad-footprints\.txt|data/open-parts\.txt|data/demo-ecg\.json)$")
+STATIC_RE = re.compile(r"^/(|index\.html|packaging\.html|js/pack/[\w.-]+\.(?:js|css)|styles\.css|favicon\.ico|js/[\w.-]+\.js|js/vendor/(?:manifold\.(?:js|wasm)|TransformControls\.js)|data/kicad-footprints\.txt|data/open-parts\.txt|data/demo-ecg\.json)$")
 HOP_HEADERS = {"host", "origin", "referer", "connection", "content-length", "accept-encoding",
                "cookie", "cf-connecting-ip", "cf-ray", "cf-visitor", "cf-ipcountry", "cdn-loop",
                "x-forwarded-for", "x-forwarded-proto"}

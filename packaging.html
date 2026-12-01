@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Packaging Generator — CircuitPilot</title>
+<meta name="description" content="AI Product Packaging Generator: box dielines, print artwork, 3D preview and user manuals, exported as a factory package.">
+<script>/* saved theme before first paint (same setting as CircuitPilot) */(function(){var m='light';try{m=localStorage.getItem('cp.theme')||'light'}catch(e){}var d=m==='system'?(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):m;document.documentElement.setAttribute('data-theme',d);})();</script>
+<link rel="stylesheet" href="js/pack/pack.css?v=202612011300">
+</head>
+<body>
+<header id="pkTop">
+  <a class="pk-brand" href="index.html" title="Back to CircuitPilot (schematic + PCB)">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></svg>
+    <span>CircuitPilot</span></a>
+  <button id="pkHome" class="pk-link" title="All packaging projects">📦<span> Packaging</span></button>
+  <input id="pkName" class="hidden" spellcheck="false" title="Project name">
+  <span id="pkSaved" class="muted small"></span>
+  <span class="spacer"></span>
+  <label class="pk-model small" title="The AI model (connected in CircuitPilot)"><span>AI</span> <select id="pkModel"></select></label>
+  <button id="pkVersions" class="hidden" title="Version history">🕘<span class="lbl"> Versions</span></button>
+  <button id="pkTheme" title="Light / dark">◐</button>
+  <span id="pkUser" class="small muted"></span>
+</header>
+<main id="pkMain"></main>
+<div id="pkToast" class="hidden"></div>
+<div id="pkModal" class="hidden"><div class="pk-dialog"><div id="pkModalBody"></div></div></div>
+<script src="js/config.js?v=202611231810"></script>
+<script src="js/pack/store.js?v=202612011300"></script>
+<script src="js/pack/llm.js?v=202612011300"></script>
+<script src="js/pack/formats.js?v=202612011300"></script>
+<script src="js/pack/markets.js?v=202612011300"></script>
+<script src="js/pack/art.js?v=202612011300"></script>
+<script src="js/pack/content.js?v=202612011300"></script>
+<script src="js/pack/exports.js?v=202612011300"></script>
+<script src="js/pack/preview3d.js?v=202612011300"></script>
+<script src="js/pack/app.js?v=202612011300"></script>
+</body>
+</html>

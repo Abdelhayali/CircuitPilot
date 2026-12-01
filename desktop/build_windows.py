@@ -183,7 +183,7 @@ def main():
     node, ver = node_exe()
     ico = icon()
     sep = os.pathsep
-    data = [("index.html", "."), ("styles.css", "."), ("js", "js"), ("data", "data"), ("mcp", "mcp"), ("LICENSE", "."), ("NOTICE", ".")]
+    data = [("index.html", "."), ("packaging.html", "."), ("styles.css", "."), ("js", "js"), ("data", "data"), ("mcp", "mcp"), ("LICENSE", "."), ("NOTICE", ".")]
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", "CircuitPilot", "--icon", ico,
             "--distpath", DIST, "--workpath", os.path.join(BUILD, "pyinstaller"), "--specpath", BUILD, "--paths", ROOT,
             "--hidden-import", "server", "--hidden-import", "desktop_link", "--hidden-import", "jlcapi", "--hidden-import", "localai", "--hidden-import", "updater"]

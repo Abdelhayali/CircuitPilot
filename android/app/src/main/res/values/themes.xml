@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.PCBgo" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#161a20</item>
+        <item name="android:navigationBarColor">#161a20</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorAccent">#5b8cff</item>
+    </style>
+</resources>

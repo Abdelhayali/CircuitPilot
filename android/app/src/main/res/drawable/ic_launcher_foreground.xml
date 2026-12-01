@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- a chip with copper traces on a green board: 108 dp canvas, artwork inside the 72 dp safe zone -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#E8B04B" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M30,42 H40 M30,54 H40 M30,66 H40 M68,42 H78 M68,54 H78 M68,66 H78 M42,30 V40 M54,30 V40 M66,30 V40 M42,68 V78 M54,68 V78 M66,68 V78" />
+    <path android:fillColor="#E8B04B" android:pathData="M30,42 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0 M78,66 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0 M42,30 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0 M66,78 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+    <path android:fillColor="#1B2330" android:pathData="M40,40 h28 v28 h-28 z" />
+    <path android:fillColor="#3ECF8E" android:pathData="M47,62 V46 h7 a5,5 0 0 1 0,10 h-7" />
+    <path android:fillColor="#1B2330" android:pathData="M50,49 v4 h4 a2,2 0 0 0 0,-4 z" />
+</vector>

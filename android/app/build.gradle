@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+// Release signing: a keystore outside the repository, given by environment variables or android/keystore.properties
+// (never committed): PCBGO_KEYSTORE, PCBGO_KEYSTORE_PASSWORD, PCBGO_KEY_ALIAS, PCBGO_KEY_PASSWORD.
+def ks = new Properties()
+def ksFile = rootProject.file('keystore.properties')
+if (ksFile.exists()) ksFile.withInputStream { ks.load(it) }
+def sv = { k -> System.getenv(k) ?: ks.getProperty(k) }
+
+android {
+    namespace 'site.pcbgo.app'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'site.pcbgo.app'
+        minSdk 26
+        targetSdk 35
+        versionCode((project.findProperty('versionCode') ?: '1') as int)
+        versionName(project.findProperty('versionName') ?: 'dev')
+    }
+    signingConfigs {
+        release {
+            if (sv('PCBGO_KEYSTORE')) {
+                storeFile file(sv('PCBGO_KEYSTORE'))
+                storePassword sv('PCBGO_KEYSTORE_PASSWORD')
+                keyAlias sv('PCBGO_KEY_ALIAS')
+                keyPassword sv('PCBGO_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (sv('PCBGO_KEYSTORE')) signingConfig signingConfigs.release
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.core:core:1.13.1'
+}

@@ -531,7 +531,7 @@ def task_agentbench(a):
         p = subprocess.Popen(cmd, cwd=a['repo'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
         total, done, passed = int(a.get('total', 31)), 0, 0
         for line in p.stdout:
-            line = line.rstrip()
+            line = re.sub(r'\[[0-9;]*m', '', line.rstrip())   # no colour codes
             m = re.match(r'^TOTAL (\d+)', line)
             if m: total = int(m.group(1)); continue
             if re.match(r'^(PASS|fail) ', line):

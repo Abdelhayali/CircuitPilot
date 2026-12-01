@@ -8,6 +8,10 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.02', date: '2026-12-02', items: [
+      '📱 PCBgo for Android (beta): the whole app on your phone or tablet — download PCBgo-Android.apk from the latest release (Android 8+); exports save to Downloads › PCBgo',
+      '⚡ CircuitPilot Trainer (Windows / Linux): fine-tune any local or Hugging Face model on CircuitPilot’s tools with progress bars, a live loss chart and benchmarks — CircuitPilot-Trainer.zip in the release',
+    ] },
     { v: '2026.12.01', date: '2026-12-01', items: [
       '🔎 Audit tab: a design review of schematic + PCB — decoupling, trace width vs current, pull-ups, connector mistakes (USB-C CC resistors…), power path, grounding, parts and stock, BOM cost, DFM. Each finding: problem → why → fix, with ⚡ Apply fix (one Ctrl+Z undoes it); ✨ AI review adds an engineer-style review; the copilot can run it too (audit_design)',
       '📑 Datasheets tab: the datasheet of every IC in the design, shown next to the list; 🔎 finds missing ones on the web, ✨ Key facts checks your pin connections against the datasheet, ⬇ all as a ZIP',

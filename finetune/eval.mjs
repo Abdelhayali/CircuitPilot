@@ -120,7 +120,7 @@ async function runTask(t) {
 
 const list = TASKS.filter(t => !ONLY || ONLY.split(',').includes(t.id));
 const res = [];
-console.log('TOTAL', list.length);
+console.log(`TOTAL ${list.length}`);
 for (const t of list) { const r = await runTask(t); res.push(r); console.log(`${r.ok ? 'PASS' : 'fail'} ${t.id.padEnd(4)} ${String(r.calls).padStart(2)} calls ${r.errors} err ${r.bad_calls} bad ${r.seconds}s  ${t.prompt.slice(0, 60)}`); }
 const pass = res.filter(r => r.ok).length, sum = k => res.reduce((a, r) => a + r[k], 0);
 const groups = {}; for (const r of res) { const g = r.id[0]; groups[g] = groups[g] || [0, 0]; groups[g][0] += r.ok ? 1 : 0; groups[g][1]++; }

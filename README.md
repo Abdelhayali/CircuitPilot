@@ -34,6 +34,14 @@ To use a managed local model from the website, open the current CircuitPilot Win
 
 Projects and model downloads are stored under `%LOCALAPPDATA%\CircuitPilot`. See the [latest Windows release notes](https://github.com/Abdelhayali/CircuitPilot/releases/latest) for updates.
 
+### Android (beta)
+
+Download **[PCBgo-Android.apk](https://github.com/Abdelhayali/CircuitPilot/releases/latest/download/PCBgo-Android.apk)** on an Android 8+ phone or tablet, open it and allow **Install unknown apps** once for your browser or file manager. It is the full pcbgo.site app: projects stay on the device and exports are saved to **Downloads › PCBgo**. It needs an internet connection. Please report problems with **💬 Feedback**.
+
+### Fine-tuning your own model (Windows / Linux)
+
+**CircuitPilot Trainer** fine-tunes any local or Hugging Face model, with progress bars, a live loss chart and benchmarks, and exports GGUF for Local AI. Download **CircuitPilot-Trainer.zip** from the [latest release](https://github.com/Abdelhayali/CircuitPilot/releases/latest) and run `trainer\run.bat` (Windows) or `./trainer/run.sh` (Linux). See [trainer/README.md](trainer/README.md).
+
 ### Run from source
 
 Install Python 3. Clone the repository, or use **Code → Download ZIP** on GitHub and extract it. The core editor runs without a build step or package installation.

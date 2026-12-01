@@ -731,7 +731,7 @@ const Shape3D = (() => {
     return ['ISO-10303-21;', 'HEADER;', "FILE_DESCRIPTION(('CircuitPilot enclosure part'),'2;1');", `FILE_NAME(${stepStr(name + '.step')},'${now}',('CircuitPilot'),(''),'CircuitPilot','CircuitPilot','');`,
       "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));", 'ENDSEC;', 'DATA;', ...L.map((e, i) => `#${i + 1}=${e};`), 'ENDSEC;', 'END-ISO-10303-21;', ''].join('\n');
   }
-  function stepOf(name, faces) {
+  function stepOf(name, faces, opt = {}) {
     const L = [], add = e => { L.push(e); return '#' + L.length; }, pts = new Map();
     // a point is one entity per mesh vertex (q[3] = its id) — merging by rounded coordinates would join distinct vertices
     // closer than the rounding and leave edges with more than two faces (no closed solid)
@@ -748,9 +748,10 @@ const Shape3D = (() => {
       const bounds = loops.filter(l => l.length >= 3).map((l, i) => add(`${i ? 'FACE_BOUND' : 'FACE_OUTER_BOUND'}('',${add(`POLY_LOOP('',(${l.map(pt).join(',')}))`)},.T.)`));
       fs.push(add(`FACE_SURFACE('',(${bounds.join(',')}),${pl},.T.)`));
     }
-    const sh = add(`CLOSED_SHELL('',(${fs.join(',')}))`), br = add(`FACETED_BREP(${stepStr(name)},${sh})`);
     const o = add("CARTESIAN_POINT('',(0.,0.,0.))"), ax = add(`AXIS2_PLACEMENT_3D('',${o},${add("DIRECTION('',(0.,0.,1.))")},${add("DIRECTION('',(1.,0.,0.))")})`);
-    const rep = add(`FACETED_BREP_SHAPE_REPRESENTATION(${stepStr(name)},(${br},${ax}),${gc})`);
+    let rep;
+    if (opt.open) { const sh = add(`OPEN_SHELL('',(${fs.join(',')}))`), sm = add(`SHELL_BASED_SURFACE_MODEL(${stepStr(name)},(${sh}))`); rep = add(`MANIFOLD_SURFACE_SHAPE_REPRESENTATION(${stepStr(name)},(${sm},${ax}),${gc})`); }
+    else { const sh = add(`CLOSED_SHELL('',(${fs.join(',')}))`), br = add(`FACETED_BREP(${stepStr(name)},${sh})`); rep = add(`FACETED_BREP_SHAPE_REPRESENTATION(${stepStr(name)},(${br},${ax}),${gc})`); }
     add(`SHAPE_DEFINITION_REPRESENTATION(${pds},${rep})`);
     return stepFile(name, L);
   }
@@ -971,7 +972,7 @@ const Shape3D = (() => {
   }
   // STEP of a mesh only when it is a closed solid (every edge on exactly two faces): a STEP that opens as loose faces is worse
   // than none. null otherwise (the BSP-built box can have doubled internal faces)
-  function stepOfPolys(name, polys) {
+  function stepOfPolys(name, polys, opts = {}) {
     // a Manifold mesh shares its vertex objects between triangles: keep them apart by identity — two vertices on the same
     // spot (an edge where two features touch) stay two, so every edge has exactly two faces
     {
@@ -979,12 +980,72 @@ const Shape3D = (() => {
       for (const pl of polys) for (let i = 1; i < pl.v.length - 1; i++) F.push([pl.v[0], pl.v[i], pl.v[i + 1]]);
       const nid = v => { if (!id.has(v)) id.set(v, id.size); return id.get(v); };
       for (const t of F) for (let i = 0; i < 3; i++) { const a = nid(t[i]), b = nid(t[(i + 1) % 3]), k = a < b ? a + '|' + b : b + '|' + a; uses.set(k, (uses.get(k) || 0) + 1); }
-      if (![...uses.values()].some(n => n !== 2)) return stepOf(name, F.map(t => [t.map(v => [v.x, v.y, v.z, id.get(v)])]));
+      if (![...uses.values()].some(n => n !== 2)) return stepOf(name, mergeCoplanar(F.map(t => t.map(v => [v.x, v.y, v.z, id.get(v)]))));
     }
     const T = conform(K().triangles(polys).map(t => t.map(v => [v.x, v.y, v.z]))), key = q => q.map(v => v.toFixed(6)).join(','), uses = new Map();
     for (const t of T) for (let i = 0; i < 3; i++) { const a = key(t[i]), b = key(t[(i + 1) % 3]), k = a < b ? a + '|' + b : b + '|' + a; uses.set(k, (uses.get(k) || 0) + 1); }
+    const ids = new Map(), withId = t => t.map(q => { const k = key(q); if (!ids.has(k)) ids.set(k, ids.size); return [q[0], q[1], q[2], ids.get(k)]; });
+    // open edges left by the BSP kernel: let Manifold close them (merges vertices along open edges) → a real solid
+    if ([...uses.values()].some(n => n !== 2) && MF) {
+      let m = null;
+      try {
+        const TI = T.map(withId), vp = new Float32Array(ids.size * 3), tv = new Uint32Array(T.length * 3);
+        TI.forEach((t, i) => t.forEach((q, k) => { vp[q[3] * 3] = q[0]; vp[q[3] * 3 + 1] = q[1]; vp[q[3] * 3 + 2] = q[2]; tv[i * 3 + k] = q[3]; }));
+        const mesh = new MF.Mesh({ numProp: 3, vertProperties: vp, triVerts: tv }); mesh.merge();
+        m = new MF.Manifold(mesh);
+        const g = m.getMesh(), P = g.vertProperties, np = g.numProp, TV = g.triVerts, F = [];
+        for (let i = 0; i < TV.length; i += 3) F.push([0, 1, 2].map(k => { const v = TV[i + k]; return [P[v * np], P[v * np + 1], P[v * np + 2], v]; }));
+        if (F.length) return stepOf(name, mergeCoplanar(F));
+      } catch (e) { /* not repairable: surface model below */ } finally { try { m && m.delete(); } catch (e) { } }
+    }
+    // not a closed solid (the box mesh can leave a few open edges): a surface model instead of nothing — CAD programs
+    // import it, and FreeCAD / Fusion turn it into a solid (Part → Shape from mesh / Mesh → Convert)
+    if (opts.allowOpen && [...uses.values()].some(n => n !== 2)) return stepOf(name, mergeCoplanar(T.map(withId)), { open: true });
     if ([...uses.values()].some(n => n !== 2)) return null;
-    return stepOf(name, T.map(t => [t]));
+    return stepOf(name, mergeCoplanar(T.map(withId)));
+  }
+  // STEP of a Manifold solid (always closed): its triangles, flat regions merged into single faces
+  function stepOfManifold(name, m) {
+    const g = m.getMesh(), P = g.vertProperties, np = g.numProp, TV = g.triVerts, F = [];
+    for (let i = 0; i < TV.length; i += 3) F.push([0, 1, 2].map(k => { const v = TV[i + k]; return [P[v * np], P[v * np + 1], P[v * np + 2], v]; }));
+    return F.length ? stepOf(name, mergeCoplanar(F)) : null;
+  }
+  // CAD-friendly faces: triangles that touch and lie in one plane become one polygon face (with holes), so a flat wall is
+  // one face a CAD user can select and sketch on, not hundreds of triangles. Edges between different faces stay as they are.
+  // tris: [[p, p, p]] with p = [x, y, z, id] → faces: [[outerLoop, ...holeLoops]]
+  function mergeCoplanar(tris) {
+    const n = tris.length, pl = tris.map(t => {
+      const [a, b, c] = t, u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      let N = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]; const l = Math.hypot(...N) || 1; N = N.map(x => x / l);
+      return { N, d: N[0] * a[0] + N[1] * a[1] + N[2] * a[2], ok: l > 1e-12 };
+    });
+    const ek = (a, b) => a[3] + '>' + b[3], edgeTri = new Map();
+    tris.forEach((t, i) => { for (let k = 0; k < 3; k++) edgeTri.set(ek(t[k], t[(k + 1) % 3]), i); });
+    const same = (i, j) => pl[i].ok && pl[j].ok && pl[i].N[0] * pl[j].N[0] + pl[i].N[1] * pl[j].N[1] + pl[i].N[2] * pl[j].N[2] > 1 - 1e-9 && Math.abs(pl[i].d - pl[j].d) < 1e-5;
+    const grp = new Int32Array(n).fill(-1), faces = [];
+    for (let s = 0; s < n; s++) {
+      if (grp[s] >= 0) continue;
+      const g = faces.length, members = [s]; grp[s] = g;
+      for (let q = 0; q < members.length; q++) { const t = tris[members[q]]; for (let k = 0; k < 3; k++) { const j = edgeTri.get(ek(t[(k + 1) % 3], t[k])); if (j != null && grp[j] < 0 && same(s, j)) { grp[j] = g; members.push(j); } } }
+      if (members.length === 1) { faces.push([tris[s].slice()]); continue; }
+      // boundary edges of the group (their twin is in another face), chained into loops
+      const next = new Map(), pts = new Map();
+      for (const i of members) { const t = tris[i]; for (let k = 0; k < 3; k++) { const a = t[k], b = t[(k + 1) % 3], j = edgeTri.get(ek(b, a)); if (j == null || grp[j] !== g) { (next.get(a[3]) || next.set(a[3], []).get(a[3])).push(b[3]); pts.set(a[3], a); pts.set(b[3], b); } } }
+      const loops = [];
+      for (const start of [...next.keys()]) {
+        while ((next.get(start) || []).length) {
+          const L = [start]; let cur = next.get(start).pop(), guard = 0;
+          while (cur !== start && guard++ < 1e6) { L.push(cur); const nx = next.get(cur); if (!nx || !nx.length) break; cur = nx.pop(); }
+          if (cur === start && L.length >= 3) loops.push(L.map(id => pts.get(id)));
+        }
+      }
+      if (!loops.length) { for (const i of members) faces.push([tris[i].slice()]); continue; }
+      // the outer loop has the largest area in the face's plane
+      const N = pl[s].N, area = L => { let x = 0, y = 0, z = 0; for (let i = 0; i < L.length; i++) { const a = L[i], b = L[(i + 1) % L.length]; x += a[1] * b[2] - a[2] * b[1]; y += a[2] * b[0] - a[0] * b[2]; z += a[0] * b[1] - a[1] * b[0]; } return Math.abs(x * N[0] + y * N[1] + z * N[2]); };
+      loops.sort((a, b) => area(b) - area(a));
+      faces.push(loops);
+    }
+    return faces;
   }
   // a flat sheet part: STEP from its exact loops (open cut lines become kerf-wide slots)
   const stepOfSheet = (name, flat, t, kerf = 0.2) => stepOfProfiles(name, flat.loops.concat((flat.open || []).map(c => slotLoop(c, kerf))), t);
@@ -2557,7 +2618,7 @@ part('lid', union(intersection(shell, cube([400, 400, 200]).translate([-200, -20
       if (p.thick && opts.mesh !== false) { r.thick = p.thick; r.samples = p.samples; }   // wall thickness (the viewer's heatmap)
       if (p.adhesive && p.flat) { r.flat = p.flat; r.adhesive = true; if (opts.step) { r.dxf = dxfOf(p.flat); r.pdf = pdfOfFlat(p.name, p.flat, 'Adhesive (e.g. 3M 2476P): cut along the line.'); } }
       if (p.kind === 'metal') { const fl = flatOf(p); if (p.hole !== undefined) { r.hole = p.hole; r.face = p.face; } if (fl) { r.flat = fl; r.sheet_mm = p.sheet || null; if (opts.step) { r.dxf = dxfOf(fl); r.step = stepOfSheet(p.name, fl, p.sheet || 0.5); } } }
-      else if (opts.step) r.step = stepOfPolys(p.name, p.polys);
+      else if (opts.step) r.step = stepOfPolys(p.name, p.polys, { allowOpen: true });
       if (opts.mesh !== false) Object.assign(r, K().meshArrays(p.polys));
       if (opts.stl !== false) r.stl = K().stl(p.polys, p.name, tf);
       return r;
@@ -2661,6 +2722,6 @@ part('lid', union(intersection(shell, cube([400, 400, 200]).translate([-200, -20
     return out.join('\n');
   }
 
-  return { DESIGN, DENSITY, joinedSheet, assemblySvg, detectBoards, sheetCheck, electrodePcb, assemblyGuide, dxfOfProfiles, stepOfProfiles, pdfOfFlat, dfmCheck, checkBox, PROCESSES, exportPack, stepOfPolys, stepOfSheet, dxfOf, profiles: P, run, context, useManifold, get fast() { return !!MF; }, HELP, EXAMPLES, TEMPLATES, PARAMS, fromTemplate, recipe, Shape, Shape2D };
+  return { DESIGN, DENSITY, joinedSheet, assemblySvg, detectBoards, sheetCheck, electrodePcb, assemblyGuide, dxfOfProfiles, stepOfProfiles, pdfOfFlat, dfmCheck, checkBox, PROCESSES, exportPack, stepOfPolys, stepOfManifold, get manifold() { return MF; }, stepOfSheet, dxfOf, profiles: P, run, context, useManifold, get fast() { return !!MF; }, HELP, EXAMPLES, TEMPLATES, PARAMS, fromTemplate, recipe, Shape, Shape2D };
 })();
 if (typeof module !== 'undefined') module.exports = Shape3D;

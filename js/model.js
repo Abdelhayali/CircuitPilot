@@ -653,6 +653,8 @@ const Model = (() => {
 
   return {
     get S() { return S; }, DEFAULT_PCB_PRESET, blank, normalize, subscribe: f => subs.push(f), emit, begin, mutate, load, undo, redo, snapshot,
+    // several edits as one undo step: mark = undoMark() before, squashUndo(mark) after
+    undoMark: () => undoStack.length, squashUndo: m => { if (undoStack.length > m + 1) { const first = undoStack[m]; undoStack.length = m; undoStack.push(first); } },
     setLock: (tool, cb) => { lockedBy = tool || null; if (cb) onLocked = cb; }, get lockedBy() { return lockedBy; },
     canUndo: () => undoStack.length > 0, canRedo: () => redoStack.length > 0,
     comp, pinsWorld, bbox, pinIndex, netOf, resolvePins, addComponent, removeComponent, updateComponent, connect, disconnect,

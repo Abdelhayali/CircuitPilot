@@ -179,6 +179,27 @@ def _to_text(ctype, body):
     return ("", text, ctype or "text/plain")
 
 
+PDF_LINK = r'(?:https?:)?//[^"\'\s<>]+?\.pdf(?:\?[^"\'\s<>]*)?'
+
+
+def pdf(url):
+    """the raw PDF of a datasheet (for the Datasheets tab viewer): follows LCSC-style viewer pages to the PDF inside"""
+    url = (url or "").strip()
+    if not re.match(r"^https?://", url):
+        url = "https://" + url
+    final, ctype, body = _get(url, timeout=30)
+    if body[:5] != b"%PDF-":
+        raw = body.decode("utf-8", errors="replace")
+        pdfs = [u if u.startswith("http") else "https:" + u for u in re.findall(PDF_LINK, raw)]
+        pdfs = [u for u in pdfs if u.split("?")[0] != final.split("?")[0] and "viewer.html" not in u]
+        if not pdfs:
+            raise ValueError("This link is a web page, not a PDF")
+        final, ctype, body = _get(html.unescape(pdfs[0]), timeout=30)
+        if body[:5] != b"%PDF-":
+            raise ValueError("No PDF found at this link")
+    return final, body
+
+
 def fetch(url, offset=0, length=12000):
     url = (url or "").strip()
     if not re.match(r"^https?://", url):
@@ -192,7 +213,7 @@ def fetch(url, offset=0, length=12000):
         if kind == "text/html" and len(text) < 600:
             # thin wrapper pages (e.g. LCSC datasheet viewers): follow the embedded PDF
             raw = body.decode("utf-8", errors="replace")
-            pdfs = [u if u.startswith("http") else "https:" + u for u in re.findall(r'(?:https?:)?//[^"\'\s<>]+?\.pdf(?:\?[^"\'\s<>]*)?', raw)]
+            pdfs = [u if u.startswith("http") else "https:" + u for u in re.findall(PDF_LINK, raw)]
             pdfs = [u for u in pdfs if u.split("?")[0] != final.split("?")[0] and "viewer.html" not in u]
             if pdfs:
                 final, ctype, body = _get(html.unescape(pdfs[0]))

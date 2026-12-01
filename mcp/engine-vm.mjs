@@ -4,7 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 const FILES = [['lib.js', 'Lib'], ['model.js', 'Model'], ['strokefont.js', 'StrokeFont'], ['pcb.js', 'Pcb'], ['cnc.js', 'Cnc'], ['enclosure.js', 'Enclosure'], ['shape3d.js', 'Shape3D'], ['kicad.js', 'KiCad'], ['kicadimport.js', 'KiCadImport'],
-  ['openlib.js', 'OpenLib'], ['easyeda.js', 'EasyEDA'], ['exports.js', 'Exports'], ['blocks.js', 'Blocks'], ['firmware.js', 'Firmware'], ['engine.js', 'Engine']];
+  ['openlib.js', 'OpenLib'], ['easyeda.js', 'EasyEDA'], ['exports.js', 'Exports'], ['blocks.js', 'Blocks'], ['firmware.js', 'Firmware'], ['audit.js', 'Audit'], ['engine.js', 'Engine']];
 
 export function loadEngine(root, log = () => { }) {
   const ctx = vm.createContext({

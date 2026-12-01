@@ -3,7 +3,7 @@
 const EncView = (() => {
   const $ = s => document.querySelector(s);
   const ui = { t: 0, spin: true, dragging: false, explode: false, lid: true, pcb: true, xray: false, section: null, built: null, err: null, showDims: false, measure: false, rulers: [], dims: null };
-  const WORKER = 'js/shape-worker.js?v=202611170400';
+  const WORKER = 'js/shape-worker.js?v=202612011500';
   let three = null, scene, camera, renderer, root, wrap, cam = { th: -0.9, ph: 1.0, r: 160, tx: 0, ty: 0, tz: 10 }, dirty = true, timer = null, active = false;
 
   function loadThree() {
@@ -57,7 +57,7 @@ const EncView = (() => {
     $('#encDims').onclick = () => { ui.showDims = !ui.showDims; $('#encDims').classList.toggle('on', ui.showDims); drawOverlay(); draw(); };
     $('#encMeasure').onclick = () => setMeasure(!ui.measure);
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && active && ui.measure) { if (ui.pendingA || ui.rulers.length) { ui.pendingA = null; ui.rulers = []; drawOverlay(); draw(); dimText(); } else setMeasure(false); } });
-    $('#encStl').onclick = () => exportAll('stl'); $('#encScad').onclick = () => exportAll('scad'); $('#encZip').onclick = () => exportAll('zip'); $('#encMetal').onclick = () => exportAll('metal'); $('#encGold').onclick = () => exportAll('gold');
+    $('#encStl').onclick = () => exportAll('stl'); $('#encScad').onclick = () => exportAll('scad'); $('#encStep').onclick = () => exportAll('step'); $('#encZip').onclick = () => exportAll('zip'); $('#encMetal').onclick = () => exportAll('metal'); $('#encGold').onclick = () => exportAll('gold');
     $('#encOrder').onclick = () => {
       // open the quote page inside the click (popup blockers), then build + download the STLs
       window.open('https://jlc3dp.com/3d-printing-quote', '_blank', 'noopener');
@@ -571,6 +571,7 @@ const EncView = (() => {
       const { files, info } = out;
       const names = Object.keys(files);
       if (kind === 'stl') { for (const n of names.filter(n => n.endsWith('.stl'))) App.download(n, new Blob([files[n]], { type: 'model/stl' })); }
+      else if (kind === 'step') { const st = names.filter(n => n.endsWith('.step')); if (!st.length) throw new Error('Could not build the STEP file of this enclosure'); for (const n of st) App.download(n, new Blob([files[n]], { type: 'model/step' })); App.toast(`CAD (STEP) saved: ${st.join(', ')}`, 6000); return true; }
       else if (kind === 'scad') { const n = names.find(n => n.endsWith('.scad')); App.download(n, files[n], 'text/plain'); }
       else App.download((Model.S.name || 'board').replace(/[^\w.-]+/g, '_') + '-enclosure.zip', makeZip(files));
       App.toast(`Enclosure ${info.outer_mm.join(' × ')} mm exported`); return true;
@@ -607,6 +608,12 @@ const EncView = (() => {
       return f; };
     const printed = r.parts.filter(p => (p.kind || 'print') === 'print');
     if (kind === 'stl') { for (const p of printed) App.download(`${base}-${p.name}.stl`, new Blob([p.stl], { type: 'model/stl' })); }
+    else if (kind === 'step') {
+      const st = r.parts.filter(p => p.step); if (!st.length) { App.toast('No STEP in this build — try again (the high-resolution build makes it)'); return false; }
+      if (st.length === 1) App.download(`${base}-${st[0].name}.step`, new Blob([st[0].step], { type: 'model/step' }));
+      else App.download(base + '-enclosure-STEP.zip', makeZip(Object.fromEntries(st.map(p => [`${base}-${p.name}.step`, p.step]))));
+      App.toast(`CAD (STEP) of ${st.length} part${st.length > 1 ? 's' : ''} saved — opens in Fusion 360, SolidWorks, FreeCAD, Onshape`, 7000); return true;
+    }
     else if (kind === 'scad') App.download(base + '-enclosure.scad', r.scad, 'text/plain');
     else if (kind === 'gold') {
       const pl = r.parts.filter(p => p.kind === 'metal' && p.flat).map(p => ({ name: p.name, flat: p.flat, hole: p.hole, face: p.face }));

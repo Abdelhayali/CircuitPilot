@@ -74,8 +74,10 @@ ul.erc { padding-left: 16px; font-size: 12px; } ul.erc .error { color: var(--bad
 
 #center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #bar { display: flex; align-items: center; gap: 12px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-#tabs { display: flex; background: var(--bg); border-radius: 8px; padding: 2px; }
+#tabs { display: flex; background: var(--bg); border-radius: 8px; padding: 2px; max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+#tabs .tab { white-space: nowrap; flex: none; }
 .tab { border: 0; background: transparent; padding: 4px 14px; border-radius: 6px; }
+a.tab { text-decoration: none; color: inherit; display: inline-flex; align-items: center; }
 .tab.active { background: var(--panel2); color: var(--strong); box-shadow: 0 0 0 1px var(--line); }
 .tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tools label { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; }
@@ -825,3 +827,4 @@ details.think summary { cursor: pointer; color: var(--muted, #777); }
   .bringup-step { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .bringup-step label:first-child { grid-column: 1 / -1; }
 }
+#harnessView { position: absolute; inset: 0; overflow: hidden; background: var(--bg); }

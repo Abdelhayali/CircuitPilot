@@ -8,6 +8,13 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.01', date: '2026-12-01', items: [
+      '🔎 Audit tab: a design review of schematic + PCB — decoupling, trace width vs current, pull-ups, connector mistakes (USB-C CC resistors…), power path, grounding, parts and stock, BOM cost, DFM. Each finding: problem → why → fix, with ⚡ Apply fix (one Ctrl+Z undoes it); ✨ AI review adds an engineer-style review; the copilot can run it too (audit_design)',
+      '📑 Datasheets tab: the datasheet of every IC in the design, shown next to the list; 🔎 finds missing ones on the web, ✨ Key facts checks your pin connections against the datasheet, ⬇ all as a ZIP',
+      '🔌 Harness tab: describe a machine (battery, motors, controller, switches, E-stop) and the AI draws the wiring; CircuitPilot sizes wires (ampacity + voltage drop), fuses and connectors, makes the BOM and exports PDF / DXF / CSV; “move the battery 3 m away” updates everything',
+      '📦 Packaging: a new page that makes retail packaging — box dieline, artwork, 3D preview, user manual and a factory package',
+      'Enclosure: CAD (STEP) ⤓ button — real closed solids that open in Fusion 360, SolidWorks, FreeCAD and Onshape, flat walls as single faces',
+    ] },
     { v: '2026.11.30', date: '2026-11-30', items: [
       'Place & Route tries moving and rotating parts, then keeps the best route found inside the current PCB outline',
       'Schematic Wires mode draws local connections even when a signal continues on another sheet',

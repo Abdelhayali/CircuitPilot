@@ -472,6 +472,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 out = webtools.search(arg("q"), arg("n", "8"), self.headers.get("X-Brave-Key") or None)
             elif op == "fetch":
                 out = webtools.fetch(arg("url"), arg("offset", "0"), arg("length", "12000"))
+            elif op == "pdf":
+                final, body = webtools.pdf(arg("url"))
+                return self._send(200, body, "application/pdf")
             else:
                 return self._send(404, b'{"error":"unknown endpoint"}', "application/json")
             self._send(200, json.dumps(out).encode(), "application/json")

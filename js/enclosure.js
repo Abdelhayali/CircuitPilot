@@ -482,6 +482,44 @@ const Enclosure = (() => {
     if (holesLid.length) lid = subtract(lid, holesLid);
     return { L, base: repair(base), lid: repair(lid), cuts };
   }
+  // The same base and lid as build(), made with the exact Manifold kernel (when it is loaded): closed solids for the
+  // CAD (STEP) export — the BSP meshes of build() can keep overlapping slivers that CAD programs refuse as solids.
+  // Returns { base, lid } Manifold objects (the caller deletes them) or null.
+  function buildSolid(M) {
+    if (!M || !M.Manifold || !M.CrossSection) return null;
+    const L = layout(), P = L.P, H = L.H, tmp = [], t = m => (tmp.push(m), m);
+    const pr = (P2, z0, z1) => t(t(M.CrossSection.ofPolygons([ccw(dedupe(P2))], 'Positive')).extrude(z1 - z0).translate([0, 0, z0]));
+    const U = list => list.length ? t(M.Manifold.union(list)) : null, D = (a, list) => list.length ? t(M.Manifold.difference([a, ...list])) : a;
+    const wall = (cx, cy, cz, u, depth, h, side, round) => {
+      const horiz = side === 'top' || side === 'bottom';
+      if (round) { const r = Math.min(u, h) / 2, c = t(M.Manifold.cylinder(depth, r, r, HQ ? 96 : 32, true)); return t(t(c.rotate(horiz ? [90, 0, 0] : [0, 90, 0])).translate([cx, cy, cz])); }
+      const w2 = horiz ? u / 2 : depth / 2, d2 = horiz ? depth / 2 : u / 2;
+      return pr(rect(cx - w2, cy - d2, cx + w2, cy + d2), cz - h / 2, cz + h / 2);
+    };
+    try {
+      let base = D(pr(L.outer, 0, H), [pr(L.inner, P.floor, H + 1)]);
+      const sup = L.holes.length ? L.holes : supportPoints(L);
+      if (sup.length) base = U([base, ...sup.map(h => pr(circle(h.x, h.y, P.standoffDiameter / 2, 24), P.floor - 0.01, P.floor + L.standoff))]);
+      if (L.holes.length) base = D(base, L.holes.map(h => pr(circle(h.x, h.y, P.screwHole / 2, 20), P.floor + 0.8, P.floor + L.standoff + 0.5)));
+      const cuts = cutoutList(L), wc = [];
+      for (const c of cuts) {
+        if (c.side === 'lid') continue;
+        if (c.side === 'floor') { wc.push(pr(c.shape === 'circle' ? circle(c.x, c.y, c.w / 2) : rect(c.x - c.w / 2, c.y - c.h / 2, c.x + c.w / 2, c.y + c.h / 2), -1, P.floor + 0.5)); continue; }
+        const si = sideInfo(L, c.side), depth = P.wall * 2 + P.clearance + 4, cx = si.axis === 'x' ? c.centre : si.wx, cy = si.axis === 'y' ? c.centre : si.wy;
+        const zTop = Math.min(c.z + c.h / 2, H + 1), zBot = c.z - c.h / 2, hh = zTop - zBot;
+        wc.push(wall(cx, cy, zBot + hh / 2, c.w, depth, hh, si.axis === 'x' ? 'top' : 'left', c.shape === 'circle'));
+      }
+      base = D(base, wc);
+      const lipOut = offset(L.bpoly, P.clearance - P.lidFit), lipIn = offset(L.bpoly, P.clearance - P.lidFit - P.lipWidth);
+      let lid = U([pr(L.outer, H, H + P.lidThickness), D(pr(lipOut, H - P.lipHeight, H + 0.01), [pr(lipIn, H - P.lipHeight - 1, H + 1)])]);
+      const hl = cuts.filter(c => c.side === 'lid').map(c => pr(c.shape === 'circle' ? circle(c.x, c.y, c.w / 2) : rect(c.x - c.w / 2, c.y - c.h / 2, c.x + c.w / 2, c.y + c.h / 2), H - P.lipHeight - 1, H + P.lidThickness + 1));
+      if (P.vents) hl.push(...ventSlots(L, cuts, pr));
+      lid = D(lid, hl);
+      // keep the two results, free everything else
+      const out = { base: base.translate([0, 0, 0]), lid: lid.translate([0, 0, 0]) };
+      return out;
+    } finally { for (const m of tmp) try { m.delete(); } catch (e) { } }
+  }
   function supportPoints(L) {
     // small posts under the board corners (inset) when the PCB has no mounting holes
     const bx = L.bpoly.map(q => q[0]), by = L.bpoly.map(q => q[1]), i = Math.min(3, L.P.standoffDiameter / 2 + 0.5);
@@ -489,7 +527,7 @@ const Enclosure = (() => {
     return pts.filter(([x, y]) => inPoly2(x, y, L.bpoly)).map(([x, y]) => ({ x, y }));
   }
   function inPoly2(x, y, poly) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; }
-  function ventSlots(L, cuts) {
+  function ventSlots(L, cuts, pr = prism) {
     const P = L.P, inner = offset(L.bpoly, P.clearance - (P.lidFit + P.lipWidth + 2.5)), xs = inner.map(q => q[0]), ys = inner.map(q => q[1]);
     const cx = (Math.min(...xs) + Math.max(...xs)) / 2, len = Math.min(P.ventLength, (Math.max(...xs) - Math.min(...xs)) * 0.6);
     const out = [], H = L.H, keep = cuts.filter(c => c.side === 'lid');
@@ -497,7 +535,7 @@ const Enclosure = (() => {
       const x0 = cx - len / 2, x1 = cx + len / 2;
       if (![[x0, y], [x1, y]].every(([x, yy]) => inPoly2(x, yy, inner))) continue;
       if (keep.some(c => Math.abs(c.y - y) < c.w / 2 + P.ventWidth && c.x > x0 - c.w && c.x < x1 + c.w)) continue;
-      out.push(...prism(rect(x0, y - P.ventWidth / 2, x1, y + P.ventWidth / 2), H - 0.5, H + P.lidThickness + 1));
+      out.push(...[].concat(pr(rect(x0, y - P.ventWidth / 2, x1, y + P.ventWidth / 2), H - 0.5, H + P.lidThickness + 1)));
     }
     return out;
   }
@@ -656,7 +694,18 @@ const Enclosure = (() => {
     files[name + '-enclosure-README.txt'] = readme(r);
     // STEP too (JLC3DP takes either); the lid as it prints, like its STL
     // STEP when the mesh closes into a solid (Custom 3D always does; this box's mesh may not — then STL only)
-    if (typeof Shape3D !== 'undefined') for (const [k, polys] of [['base', r.base], ['lid', r.lid]]) { const st = Shape3D.stepOfPolys(`${name}-enclosure-${k}`, polys); if (st) files[`${name}-enclosure-${k}.step`] = st; }
+    if (typeof Shape3D !== 'undefined') {
+      // exact solids from the Manifold kernel when it is loaded (closed STEP solids, flat walls as single faces);
+      // else the preview mesh (a closed solid when it is one, otherwise a surface model)
+      let sol = null; try { sol = Shape3D.manifold && buildSolid(Shape3D.manifold); } catch (e) { sol = null; }
+      for (const k of ['base', 'lid']) {
+        let st = null;
+        if (sol) try { st = Shape3D.stepOfManifold(`${name}-enclosure-${k}`, sol[k]); } catch (e) { st = null; }
+        if (!st) st = Shape3D.stepOfPolys(`${name}-enclosure-${k}`, r[k], { allowOpen: true });
+        if (st) files[`${name}-enclosure-${k}.step`] = st;
+      }
+      if (sol) for (const k of ['base', 'lid']) try { sol[k].delete(); } catch (e) { }
+    }
     return { files, info: describe(r) };
   }
   const f3 = v => (+v).toFixed(3);
@@ -723,6 +772,6 @@ const Enclosure = (() => {
   }
   // CSG kernel, shared with the script modeller (shape3d.js)
   const csg = { setQuality, get HQ() { return HQ; }, guard, V, Plane, Poly, union, subtract, intersect, repair, zipSeams, fillHoles, earcut, ccw, dedupe, offset, area, triangles, stl, meshArrays };
-  return { DEFAULTS, BATTERIES, MODULES, moduleInfo, battery, batteries, setQuality, mode, script, params, setParams, addCutout, layout, build, exportFiles, describe, meshArrays, partHeight, stl, offset, csg };
+  return { DEFAULTS, BATTERIES, MODULES, moduleInfo, battery, batteries, setQuality, mode, script, params, setParams, addCutout, layout, build, buildSolid, exportFiles, describe, meshArrays, partHeight, stl, offset, csg };
 })();
 if (typeof module !== 'undefined') module.exports = Enclosure;

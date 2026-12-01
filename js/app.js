@@ -30,11 +30,15 @@ const App = (() => {
     view = v;
     $$('.tab').forEach(b => b.classList.toggle('active', b.dataset.view === v));
     $('#schSvg').classList.toggle('hidden', v !== 'sch'); $('#pcbSvg').classList.toggle('hidden', v !== 'pcb'); $('#encView').classList.toggle('hidden', v !== 'enc'); $('#docView').classList.toggle('hidden', v !== 'doc');
+    for (const [id, k] of [['#auditView', 'audit'], ['#dsView', 'ds'], ['#harnessView', 'harness']]) $(id).classList.toggle('hidden', v !== k);
     $('#schTools').classList.toggle('hidden', v !== 'sch'); $('#pcbTools').classList.toggle('hidden', v !== 'pcb'); $('#encTools').classList.toggle('hidden', v !== 'enc'); $('#docTools').classList.toggle('hidden', v !== 'doc');
     PcbView.setVisible(v === 'pcb' && !Pcb3D.ui.on);
     $('#pcb3dView').classList.toggle('hidden', !(v === 'pcb' && Pcb3D.ui.on));
     if (v === 'enc') EncView.show(); else EncView.hide();
     if (v === 'doc') DocView.show(); else DocView.hide();
+    if (v === 'audit') Audit.show(); else Audit.hide();
+    if (v === 'ds') Datasheets.show(); else Datasheets.hide();
+    if (typeof Harness !== 'undefined') { if (v === 'harness') Harness.show($('#harnessView')); else Harness.hide(); }
     const sb = document.getElementById('sheetBar'); if (sb) sb.classList.toggle('hidden', v !== 'sch');
     const pb = document.getElementById('pcbBar'); if (pb) pb.classList.toggle('hidden', v !== 'pcb');
     renderAll();
@@ -458,7 +462,7 @@ const App = (() => {
     const snapshot = Model.snapshot();
     return new Promise((resolve, reject) => {
       let best = null;
-      worker = new Worker('js/route-worker.js?v=202611301500');
+      worker = new Worker('js/route-worker.js?v=202612011500');
       if (apply && !search) { $('#routeBusy').classList.remove('hidden'); $('#routeMsg').textContent = place ? 'Placing…' : 'Routing…'; }
       const end = () => {
         worker.terminate(); worker = null; stopRouter = null;
@@ -1920,7 +1924,7 @@ const App = (() => {
       const d = e.target.closest('.dbpart'); if (d) { placeDbPart(d.dataset.lcsc); return; }
       const b = e.target.closest('.part'); if (b) { if (view !== 'sch') showView('sch'); placeBuiltin(b.dataset.type); }
     };
-    $$('.tab').forEach(b => b.onclick = () => showView(b.dataset.view));
+    $$('.tab[data-view]').forEach(b => b.onclick = () => showView(b.dataset.view));
     // phones: one panel at a time (Parts / Design / AI Copilot), switched from the bar at the bottom
     document.body.dataset.mpanel = 'editor';
     $$('#mobNav [data-mp]').forEach(b => b.onclick = () => setPanel(b.dataset.mp));

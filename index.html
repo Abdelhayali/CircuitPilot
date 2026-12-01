@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CircuitPilot</title>
 <script>/* apply the saved theme before first paint */(function(){var m='light';try{m=localStorage.getItem('cp.theme')||'light'}catch(e){}var d=m==='system'?(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):m;document.documentElement.setAttribute('data-theme',d);document.documentElement.setAttribute('data-theme-mode',m);})();</script>
-<link rel="stylesheet" href="styles.css?v=202611280900">
+<link rel="stylesheet" href="styles.css?v=202612011500">
 </head>
 <body>
 <header id="top">
@@ -77,6 +77,10 @@
         <button class="tab" data-view="pcb">PCB</button>
         <button class="tab" data-view="enc">Enclosure</button>
         <button class="tab" data-view="doc">Documentation</button>
+        <button class="tab" data-view="audit" title="AI design audit: decoupling, trace widths, pull-ups, connectors, power path, grounding, parts, cost, DFM — with fixes">🔎 Audit</button>
+        <button class="tab" data-view="ds" title="The datasheet of every IC in the design">📑 Datasheets</button>
+        <button class="tab" data-view="harness" title="AI wiring harness designer: wiring diagram, wire gauges, fuses, connectors, BOM">🔌 Harness</button>
+        <a class="tab" href="packaging.html" target="_blank" rel="noopener" title="AI packaging generator: box dieline, artwork, user manual (opens in a new tab)">📦 Packaging</a>
         <button id="btnBench">Bench tools</button>
       </div>
       <div id="schTools" class="tools">
@@ -110,6 +114,7 @@
         <button id="encRender" title="Picture of the finished design: 4 views, angled, exploded, cut in half — save it as PNG">📷 Render</button>
         <span class="tsep"></span>
         <button id="encStl" class="primary" title="One STL per printed part (oriented for printing)">STL ⤓</button>
+        <button id="encStep" title="CAD file (STEP AP214, mm) of every part: opens in Fusion 360, SolidWorks, FreeCAD, Onshape, Inventor, Creo — flat walls are single faces you can sketch on">CAD (STEP) ⤓</button>
         <button id="encScad" title="Parametric OpenSCAD source">OpenSCAD ⤓</button>
         <button id="encZip" title="Everything to order: printed parts (STL + STEP, JLC3DP), sheet-metal parts (DXF + STEP + panel, JLCCNC), a README with the order settings each, OpenSCAD and the script">All (.zip) ⤓</button>
         <button id="encMetal" title="Sheet-metal parts (electrode plates…) for JLCCNC: DXF (true arcs) + STEP per part, all plates as one part on 5 mm bars with a snip guide, an assembly guide, order settings">Sheet metal ⤓</button>
@@ -162,6 +167,9 @@
       <svg id="pcbSvg" class="hidden"></svg>
       <div id="encView" class="hidden"></div>
       <div id="docView" class="hidden"></div>
+      <div id="auditView" class="hidden"></div>
+      <div id="dsView" class="hidden"></div>
+      <div id="harnessView" class="hidden"></div>
       <div id="pcb3dView" class="hidden"></div>
       <svg id="designSketchInk" class="design-sketch-ink hidden" aria-hidden="true"></svg>
       <section id="designSketchBar" class="design-sketch-bar hidden" aria-label="Draw for AI">
@@ -815,27 +823,30 @@
   </section>
 </dialog>
 
-<script src="js/model.js?v=202611301000"></script>
+<script src="js/model.js?v=202612011500"></script>
 <script src="js/schematic.js?v=202611301100"></script>
 <script src="js/strokefont.js?v=202610301800"></script>
 <script src="js/pcb.js?v=202611301500"></script>
 <script src="js/cnc.js?v=202611281200"></script>
 <script src="js/pcbview.js?v=202611280300"></script>
-<script src="js/enclosure.js?v=202610301800"></script>
-<script src="js/shape3d.js?v=202611170400"></script>
+<script src="js/enclosure.js?v=202612011500"></script>
+<script src="js/shape3d.js?v=202612011500"></script>
 <script src="js/easyeda.js?v=202611252350"></script>
 <script src="js/libpanel.js?v=202610301800"></script>
 <script src="js/openlib.js?v=202610301800"></script>
 <script src="js/kicad.js?v=202610301800"></script>
 <script src="js/easyedapro.js?v=202610301800"></script>
 <script src="js/kicadimport.js?v=202611191520"></script>
-<script src="js/encview.js?v=202611280100"></script>
+<script src="js/encview.js?v=202612011500"></script>
 <script src="js/encdesign.js?v=202610301800"></script>
 <script src="js/docview.js?v=202610301800"></script>
+<script src="js/audit.js?v=202612011500"></script>
+<script src="js/datasheets.js?v=202612011500"></script>
+<script src="js/harness.js?v=202612011500"></script>
 <script src="js/pcb3d.js?v=202611272300"></script>
 <script src="js/blocks.js?v=202610301800"></script>
 <script src="js/firmware.js?v=202611161300"></script>
-<script src="js/engine.js?v=202611301000"></script>
+<script src="js/engine.js?v=202612011500"></script>
 <script src="js/ai.js?v=202611301000"></script>
 <script src="js/exports.js?v=202611111200"></script>
 <script src="js/pcbpdf.js?v=202611111200"></script>
@@ -845,8 +856,8 @@
 <script src="js/editor.js?v=202610301800"></script>
 <script src="js/jlcorder.js?v=202611231400"></script>
 <script src="js/github.js?v=202611280500"></script>
-<script src="js/welcome.js?v=202611301500"></script>
-<script src="js/app.js?v=202611301500"></script>
+<script src="js/welcome.js?v=202612011500"></script>
+<script src="js/app.js?v=202612011500"></script>
 <script src="js/pcb-blanks.js?v=202611281200"></script>
 <script src="js/design-sketch.js?v=202611281000"></script>
 <script src="js/bench-tools.js?v=202611271500"></script>

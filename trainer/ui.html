@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CircuitPilot Trainer</title>
+<style>
+:root{--bg:#0f1216;--panel:#161a20;--panel2:#1c2128;--line:#2a313b;--text:#dfe5ec;--muted:#8b96a5;--accent:#5b8cff;--good:#3ecf8e;--warn:#f0b429;--bad:#ff5d5d;--c2:#c084fc}
+@media (prefers-color-scheme:light){:root{--bg:#eef1f5;--panel:#fff;--panel2:#f2f4f8;--line:#d5dbe3;--text:#1b2330;--muted:#667185;--accent:#3b6cf2;--good:#13905a;--warn:#b7791f;--bad:#d43a3a;--c2:#8b5cf6}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;align-items:center;gap:14px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+header h1{font-size:16px;margin:0;white-space:nowrap}nav{display:flex;gap:4px;flex-wrap:wrap}
+nav button{background:transparent;border:0;color:var(--muted);padding:6px 12px;border-radius:7px;cursor:pointer;font:inherit}nav button.on{background:var(--panel2);color:var(--text);box-shadow:0 0 0 1px var(--line)}
+main{max-width:1180px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card h2{font-size:15px;margin:0 0 10px}.card h3{font-size:13px;margin:12px 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px 14px}
+label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}label.chk{flex-direction:row;align-items:center;gap:6px;color:var(--text);font-size:13px}
+input,select,textarea{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 8px;min-width:0}
+textarea{width:100%;min-height:80px;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+button.b{font:inherit;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}button.b:hover{border-color:var(--accent)}
+button.p{background:var(--accent);border-color:var(--accent);color:#fff}button.d{color:var(--bad)}button:disabled{opacity:.5;cursor:default}
+.muted{color:var(--muted)}.small{font-size:12px}.good{color:var(--good)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:500;font-size:12px}
+tr.sel{background:var(--panel2)}
+.bar{height:10px;background:var(--panel2);border-radius:999px;overflow:hidden;border:1px solid var(--line)}.bar>i{display:block;height:100%;background:var(--accent);transition:width .4s}
+#job{display:none}#job.on{display:block}
+pre.log{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:260px;overflow:auto;font-size:11.5px;white-space:pre-wrap;margin:8px 0 0}
+canvas{width:100%;height:240px;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;border:1px solid var(--line);background:var(--panel2);color:var(--muted)}
+.gpu{display:flex;gap:10px;align-items:center;font-size:12px}.gpu .bar{width:110px;height:7px}
+.page{display:none;flex-direction:column;gap:14px}.page.on{display:flex}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:3px 12px;font-size:13px}.kv span:nth-child(odd){color:var(--muted)}
+.help{font-size:12px;color:var(--muted);margin:4px 0 0}
+@media (max-width:700px){header{padding:8px 10px}main{padding:10px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>⚡ CircuitPilot Trainer</h1>
+  <nav id="nav"><button data-p="setup">1 · Setup</button><button data-p="models">2 · Models</button><button data-p="data">3 · Dataset</button><button data-p="train">4 · Train</button><button data-p="bench">5 · Benchmark</button><button data-p="runs">6 · Runs &amp; export</button></nav>
+  <span style="flex:1"></span><span id="gpus" class="row"></span><button class="b small" id="quit" title="Stop the trainer (a running job is stopped too)">Quit</button>
+</header>
+<main>
+  <section class="card" id="job">
+    <div class="row"><b id="jobTitle"></b><span class="pill" id="jobStatus"></span><span style="flex:1"></span><span class="muted small" id="jobTime"></span><button class="b d" id="jobStop">■ Stop</button><button class="b small" id="jobLogBtn">Log</button></div>
+    <div class="bar" style="margin:10px 0 6px"><i id="jobBar" style="width:0"></i></div>
+    <div class="row small"><span id="jobMsg"></span><span style="flex:1"></span><b id="jobPct"></b></div>
+    <div id="jobErr" class="bad small"></div>
+    <pre class="log" id="jobLog" style="display:none"></pre>
+  </section>
+
+  <!-- 1 SETUP -->
+  <section class="page" id="p-setup">
+    <div class="card"><h2>Training environment</h2>
+      <div class="kv" id="envInfo"><span>Status</span><span>checking…</span></div>
+      <h3>Python environment used for training</h3>
+      <div class="row"><input id="pyPath" style="flex:1;min-width:280px" spellcheck="false"><button class="b" id="pyBrowse">Browse…</button><button class="b" id="pySave">Use this</button><button class="b" id="envCheck">↻ Check</button></div>
+      <p class="help">An existing environment with PyTorch + Transformers + PEFT works as it is. Or let the trainer make its own:</p>
+      <div class="row"><select id="torchKind"><option value="auto">PyTorch: automatic (CUDA when an NVIDIA GPU is found)</option><option value="cuda">PyTorch with CUDA 12.6 (NVIDIA)</option><option value="cpu">PyTorch for the processor only</option></select>
+        <button class="b p" id="setupNew">Install into a new environment</button><button class="b" id="setupUpd" title="Install / update the packages in the environment above">Update packages in the one above</button></div>
+    </div>
+    <div class="card"><h2>Settings</h2>
+      <div class="grid">
+        <label>Workspace (models, datasets, runs)<input id="sWs" spellcheck="false"></label>
+        <label>Hugging Face token (gated models; kept on this PC)<input id="sHf" type="password" placeholder="hf_…" autocomplete="off"></label>
+        <label>GPU memory cap per process<select id="sMem"><option value="0.7">70 %</option><option value="0.8">80 %</option><option value="0.85">85 %</option><option value="0.9">90 %</option><option value="0.95">95 %</option><option value="0">no cap</option></select></label>
+        <label>llama.cpp source folder (GGUF conversion)<input id="sLlama" spellcheck="false"></label>
+        <label>llama.cpp programs folder (llama-server, llama-quantize)<input id="sLlamaBin" spellcheck="false"></label>
+        <label>Node.js (CircuitPilot dataset + benchmark)<input id="sNode" spellcheck="false"></label>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="b p" id="sSave">Save settings</button><span class="muted small" id="sSaved"></span></div>
+    </div>
+  </section>
+
+  <!-- 2 MODELS -->
+  <section class="page" id="p-models">
+    <div class="card"><h2>Get a model</h2>
+      <div class="row"><input id="hfRepo" placeholder="Hugging Face repo, e.g. Qwen/Qwen3-1.7B, meta-llama/Llama-3.2-3B-Instruct, HuggingFaceTB/SmolLM2-360M-Instruct" style="flex:1;min-width:320px" spellcheck="false"><button class="b p" id="hfGet">⤓ Download</button></div>
+      <p class="help">Downloads the safetensors weights, config and tokenizer (no duplicate formats). Gated models (Llama, Gemma) need your token in Setup and the licence accepted on huggingface.co.</p>
+      <div class="row" style="margin-top:8px"><button class="b" id="addLocal">＋ Add a model folder on this PC…</button><button class="b" id="addGguf">＋ Add a GGUF file (benchmark only)…</button>
+        <span class="muted small">Popular small instruct models: <a href="#" data-repo="Qwen/Qwen3-1.7B">Qwen3-1.7B</a> · <a href="#" data-repo="Qwen/Qwen3-4B">Qwen3-4B</a> · <a href="#" data-repo="HuggingFaceTB/SmolLM2-1.7B-Instruct">SmolLM2-1.7B</a> · <a href="#" data-repo="meta-llama/Llama-3.2-3B-Instruct">Llama-3.2-3B</a> · <a href="#" data-repo="google/gemma-3-1b-it">Gemma-3-1B</a></span></div>
+    </div>
+    <div class="card"><h2>Models <span class="muted small" id="modelsCount"></span></h2><table id="modelsTbl"></table></div>
+  </section>
+
+  <!-- 3 DATASET -->
+  <section class="page" id="p-data">
+    <div class="card"><h2>Datasets <span class="muted small">JSON Lines: chat <code>{"messages":[…], "tools":[…]}</code> (with tool calls), ShareGPT, prompt/completion, instruction/output or text</span></h2>
+      <div class="row"><button class="b" id="addData">＋ Add a .jsonl file…</button><button class="b" id="dataRefresh">↻ Refresh</button></div>
+      <table id="dataTbl" style="margin-top:8px"></table>
+    </div>
+    <div class="card" id="dataStats" style="display:none"></div>
+    <div class="card"><h2>Build the CircuitPilot dataset</h2>
+      <p class="help" style="margin-top:0">Runs the real CircuitPilot engine to make tool-use conversations (circuits, edits, PCB, questions, audits …) exactly in the format the app sends to local models. Every tool result is a real one; only clean designs are kept.</p>
+      <div class="row"><label>Name<input id="dsName" value="circuitpilot"></label><label>Conversations<input id="dsN" type="number" value="5000" min="50" step="500"></label><label>Worker processes<input id="dsW" type="number" value="8" min="1"></label><label>Seed<input id="dsSeed" type="number" value="1"></label><button class="b p" id="dsGo" style="align-self:flex-end">Build dataset</button></div>
+      <p class="help" id="dsNote"></p>
+    </div>
+  </section>
+
+  <!-- 4 TRAIN -->
+  <section class="page" id="p-train">
+    <div class="card"><h2>Fine-tune</h2>
+      <div class="grid">
+        <label>Base model<select id="tModel"></select></label>
+        <label>Training data<select id="tTrain"></select></label>
+        <label>Validation data<select id="tVal"><option value="">— 4 % of the training data —</option></select></label>
+        <label>Run name<input id="tName" spellcheck="false"></label>
+        <label>Method<select id="tMethod"><option value="lora">LoRA (16-bit base)</option><option value="qlora">QLoRA (4-bit base: ~⅓ of the memory)</option></select></label>
+        <label>GPU<select id="tGpu"></select></label>
+      </div>
+      <h3>Hyper-parameters</h3>
+      <div class="grid">
+        <label>Epochs<input id="tEpochs" type="number" value="1" min="0.05" step="0.25"></label>
+        <label>Learning rate<input id="tLr" value="2e-4"></label>
+        <label>LoRA rank<select id="tRank"><option>8</option><option selected>16</option><option>32</option><option>64</option><option>128</option></select></label>
+        <label>LoRA alpha<input id="tAlpha" type="number" value="32"></label>
+        <label>LoRA dropout<input id="tDrop" type="number" value="0.05" step="0.01"></label>
+        <label>Target layers<input id="tTarget" value="all-linear" title="all-linear, or names like q_proj,k_proj,v_proj,o_proj"></label>
+        <label>Batch size<input id="tBatch" type="number" value="1" min="1"></label>
+        <label>Gradient accumulation<input id="tAccum" type="number" value="8" min="1"></label>
+        <label>Max length (tokens)<select id="tLen"><option>1024</option><option>2048</option><option selected>4096</option><option>8192</option><option>12288</option><option>16384</option></select></label>
+        <label>Warm-up steps<input id="tWarm" type="number" placeholder="auto (5 %)"></label>
+        <label>Evaluate every (steps)<input id="tEval" type="number" value="50"></label>
+        <label>Save every (steps)<input id="tSave" type="number" value="200"></label>
+        <label>Use only N examples<input id="tLimit" type="number" placeholder="all" title="0 / empty = all (a small number is a quick smoke test)"></label>
+        <label>Seed<input id="tSeed" type="number" value="0"></label>
+        <label class="chk"><input type="checkbox" id="tCkpt" checked> Gradient checkpointing (less memory)</label>
+        <label class="chk"><input type="checkbox" id="tTrust"> Trust the model's own code</label>
+      </div>
+      <div class="row" style="margin-top:12px"><button class="b p" id="tGo">▶ Start training</button><button class="b" id="tResume" title="Continue the run with this name from its last checkpoint">↻ Resume run</button><span class="muted small" id="tEst"></span></div>
+    </div>
+    <div class="card"><h2>Live training <span class="muted small" id="liveInfo"></span></h2>
+      <div class="kv" id="liveKv" style="margin-bottom:10px"></div>
+      <canvas id="lossChart" width="1100" height="240"></canvas>
+      <div class="row small muted" style="margin-top:6px"><span style="color:var(--accent)">━ training loss (smoothed)</span><span style="color:var(--c2)">● validation loss</span></div>
+    </div>
+  </section>
+
+  <!-- 5 BENCHMARK -->
+  <section class="page" id="p-bench">
+    <div class="card"><h2>Quick benchmark <span class="muted small">(Transformers: loss / perplexity and next-turn tool calls on a held-out set)</span></h2>
+      <div class="grid">
+        <label>Model<select id="bModel"></select></label>
+        <label>LoRA adapter (a run)<select id="bAdapter"><option value="">— none: the base model —</option></select></label>
+        <label>Test data<select id="bData"></select></label>
+        <label>Tool-call turns<input id="bTurns" type="number" value="80"></label>
+        <label>GPU<select id="bGpu"></select></label>
+        <label class="chk"><input type="checkbox" id="bQ"> Load in 4-bit</label>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="b p" id="bGo">▶ Run quick benchmark</button><button class="b" id="bBoth" title="The base model, then the base model + this adapter, one after the other">▶ Base vs fine-tuned</button></div>
+    </div>
+    <div class="card"><h2>CircuitPilot agent benchmark <span class="muted small">(31 real design tasks, scored on the design the model builds with CircuitPilot's tools)</span></h2>
+      <div class="grid">
+        <label>Model (GGUF, served with llama-server)<select id="aGguf"><option value="">— use a running server below —</option></select></label>
+        <label>…or an OpenAI-compatible server<input id="aBase" placeholder="http://127.0.0.1:8080/v1" spellcheck="false"></label>
+        <label>Model name on that server<input id="aName" placeholder="e.g. qwen3:4b"></label>
+        <label>API key (if the server needs one)<input id="aKey" type="password" autocomplete="off"></label>
+        <label>Only these tasks<input id="aOnly" placeholder="all (or e.g. B1,E2)"></label>
+        <label>llama-server device<input id="aDev" placeholder="auto (e.g. CUDA0)"></label>
+      </div>
+      <div class="row" style="margin-top:10px"><button class="b p" id="aGo">▶ Run agent benchmark</button><span class="muted small" id="aNote"></span></div>
+    </div>
+    <div class="card"><h2>Results</h2><canvas id="benchChart" width="1100" height="240"></canvas><table id="benchTbl" style="margin-top:10px"></table></div>
+  </section>
+
+  <!-- 6 RUNS -->
+  <section class="page" id="p-runs">
+    <div class="card"><h2>Training runs</h2><table id="runsTbl"></table></div>
+    <div class="card"><h2>Export <span class="muted small">merge the LoRA into the model, then GGUF for llama.cpp / Ollama / CircuitPilot Local AI</span></h2>
+      <div class="row"><select id="eRun"></select><select id="eQuant"><option>Q4_K_M</option><option>Q5_K_M</option><option>Q6_K</option><option>Q8_0</option><option value="f16">F16 (no quantizing)</option></select>
+        <button class="b" id="eMerge">1 · Merge LoRA</button><button class="b p" id="eGguf">2 · Make GGUF</button></div>
+      <p class="help">Merging runs on the processor (needs RAM ≈ 2 × the model size). In CircuitPilot: Local AI → Models folder → put the GGUF there (or my llama-server.exe).</p>
+    </div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const api = async (p, b) => { const r = await fetch(p, b === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status); return j; };
+const toast = m => { const d = document.createElement('div'); d.textContent = m; d.style.cssText = 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);padding:9px 14px;border-radius:9px;z-index:9;box-shadow:0 6px 24px #0006;max-width:90vw'; document.body.appendChild(d); setTimeout(() => d.remove(), 4500); };
+const fmtS = s => { s = Math.max(0, s | 0); return s >= 3600 ? `${s / 3600 | 0}h ${String((s % 3600) / 60 | 0).padStart(2, '0')}m` : `${s / 60 | 0}m ${String(s % 60).padStart(2, '0')}s`; };
+let ST = {}, MODELS = [], DATA = [], RUNS = [], BENCH = [], series = [], jobId = null, page = 'setup';
+
+function show(p) { page = p; $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.p === p)); $$('.page').forEach(s => s.classList.toggle('on', s.id === 'p-' + p)); try { localStorage.setItem('cpt-page', p); } catch (e) { } refreshLists(); }
+$('#nav').onclick = e => { const b = e.target.closest('button'); if (b) show(b.dataset.p); };
+async function job(kind, args, title) { try { await api('/api/job', { kind, args, title }); toast('Started: ' + title); poll(); } catch (e) { toast('✗ ' + e.message); } }
+
+// ---------- state polling: the job bar, GPUs, environment ----------
+async function poll() {
+  try { ST = await api('/api/state?since=' + (series.length)); } catch (e) { return; }
+  const g = ST.gpus || [];
+  $('#gpus').innerHTML = g.map(x => `<span class="gpu" title="${esc(x.name)} · ${x.mem_used}/${x.mem_total} MiB · ${x.util} % · ${x.temp} °C${x.mode ? ' · ' + x.mode : ''}">GPU${x.index} <span class="bar"><i style="width:${100 * x.mem_used / x.mem_total}%"></i></span>${x.util}%</span>`).join('');
+  const j = ST.job;
+  if (j) {
+    if (j.id !== jobId) { jobId = j.id; series = []; }
+    series.push(...(j.series || []));
+    $('#job').classList.add('on'); $('#jobTitle').textContent = j.title; $('#jobStatus').textContent = j.status;
+    const p = j.progress || {}; $('#jobBar').style.width = (p.pct || 0) + '%'; $('#jobPct').textContent = (p.pct || 0).toFixed(1) + ' %'; $('#jobMsg').textContent = p.msg || '';
+    $('#jobTime').textContent = fmtS(((j.ended || Date.now() / 1000) - j.started)); $('#jobErr').textContent = j.error || '';
+    $('#jobStop').style.display = j.status === 'running' ? '' : 'none';
+    const lg = $('#jobLog'); const atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 20; lg.textContent = (j.logs || []).join('\n'); if (atEnd) lg.scrollTop = lg.scrollHeight;
+    if (j.kind === 'train') live(j);
+  } else if (ST.history && ST.history.length) {
+    const h = ST.history[ST.history.length - 1];
+    if (h.id === jobId) { $('#jobStatus').textContent = h.status; $('#jobStop').style.display = 'none'; $('#jobBar').style.width = h.status === 'done' ? '100%' : $('#jobBar').style.width; $('#jobErr').textContent = h.error || ''; if (h.status === 'done') { $('#jobMsg').textContent = '✓ done'; refreshLists(true); } jobId = '_' + h.id; if (h.kind === 'env' && h.result) setEnv(h.result); if (h.kind === 'setup') api('/api/job', { kind: 'env', args: {}, title: 'Checking the training environment' }).catch(() => { }); }
+  }
+  if (ST.env) setEnv(ST.env);
+  if (!poll.settingsShown && ST.settings) { poll.settingsShown = true; fillSettings(); }
+}
+setInterval(poll, 1500); poll();
+$('#jobStop').onclick = () => api('/api/job/stop', {}).then(() => toast('Stopping… (training saves its LoRA first)'));
+$('#jobLogBtn').onclick = () => { const l = $('#jobLog'); l.style.display = l.style.display === 'none' ? '' : 'none'; l.scrollTop = l.scrollHeight; };
+$('#quit').onclick = async () => { if (ST.job && ST.job.status === 'running' && !confirm('A job is running. Quit anyway (it stops)?')) return; if (ST.job) await api('/api/job/stop', {}).catch(() => { }); await api('/api/quit', {}).catch(() => { }); document.body.innerHTML = '<main><div class="card">CircuitPilot Trainer stopped. You can close this window.</div></main>'; };
+
+// ---------- setup ----------
+function setEnv(e) {
+  const ok = e.torch && e.transformers && e.peft;
+  $('#envInfo').innerHTML = `<span>Status</span><span class="${ok ? 'good' : 'bad'}">${ok ? '✓ ready to train' : '✗ missing packages — install them below'}</span>
+    <span>Python</span><span>${esc(e.python)} <span class="muted small">${esc(e.executable)}</span></span>
+    <span>PyTorch</span><span>${esc(e.torch || '—')} ${e.cuda ? `<span class="good">CUDA ${esc(e.cuda_version)}</span>` : '<span class="warn">processor only</span>'}</span>
+    <span>GPUs (PyTorch)</span><span>${(e.gpus || []).map(g => `${g.index}: ${esc(g.name)} ${g.mem_gb} GB (sm ${g.cc})`).join('<br>') || '—'}</span>
+    <span>Libraries</span><span>${['transformers', 'peft', 'accelerate', 'datasets', 'huggingface_hub', 'bitsandbytes'].map(k => `${k} ${e[k] ? '<span class="good">' + esc(e[k]) + '</span>' : '<span class="bad">missing</span>'}`).join(' · ')}</span>`;
+  const gs = (e.gpus || []).map(g => `<option value="${g.index}">GPU ${g.index}: ${esc(g.name)} (${g.mem_gb} GB)</option>`).join('') + ((e.gpus || []).length > 1 ? '<option value="all">All GPUs (model split across them)</option>' : '') + '<option value="cpu">Processor (slow)</option>';
+  for (const id of ['#tGpu', '#bGpu']) if ($(id).dataset.n !== String((e.gpus || []).length)) { $(id).innerHTML = gs; $(id).dataset.n = (e.gpus || []).length; }
+}
+function fillSettings() {
+  const s = ST.settings; $('#pyPath').value = s.python; $('#sWs').value = s.workspace; $('#sMem').value = String(s.mem_fraction); $('#sLlama').value = s.llama_cpp || ''; $('#sLlamaBin').value = s.llama_bin || ''; $('#sNode').value = s.node || '';
+  $('#sHf').placeholder = ST.hf_token_set ? '(saved — type to replace)' : 'hf_…';
+  $('#dsNote').textContent = ST.repo ? `Uses ${ST.repo}${'\\'}finetune${'\\'}make_dataset.mjs (Node.js). Part searches come from finetune/cache/parts.json, or a running CircuitPilot app.` : 'Needs the CircuitPilot folder (the trainer inside it).';
+}
+$('#pyBrowse').onclick = async () => { const r = await api('/api/pick', { kind: 'python', title: 'Python of the training environment' }); if (r.path) $('#pyPath').value = r.path; };
+$('#pySave').onclick = async () => { await api('/api/settings', { python: $('#pyPath').value.trim() }); job('env', {}, 'Checking the training environment'); };
+$('#envCheck').onclick = () => job('env', {}, 'Checking the training environment');
+$('#setupNew').onclick = () => job('setup', { torch: $('#torchKind').value }, 'Installing the training environment');
+$('#setupUpd').onclick = () => job('setup', { torch: $('#torchKind').value, use_existing: true }, 'Updating the training packages');
+$('#sSave').onclick = async () => { const b = { workspace: $('#sWs').value.trim(), mem_fraction: +$('#sMem').value, llama_cpp: $('#sLlama').value.trim(), llama_bin: $('#sLlamaBin').value.trim(), node: $('#sNode').value.trim() }; if ($('#sHf').value) b.hf_token = $('#sHf').value.trim(); try { await api('/api/settings', b); $('#sSaved').textContent = '✓ saved'; $('#sHf').value = ''; } catch (e) { $('#sSaved').textContent = '✗ ' + e.message; } };
+
+// ---------- lists ----------
+async function refreshLists(force) {
+  if (force || !refreshLists.t || Date.now() - refreshLists.t > 4000) {
+    refreshLists.t = Date.now();
+    [MODELS, DATA, RUNS, BENCH] = await Promise.all([api('/api/models'), api('/api/datasets'), api('/api/runs'), api('/api/bench')]).catch(() => [MODELS, DATA, RUNS, BENCH]);
+  }
+  renderModels(); renderData(); renderRuns(); renderBench(); fillSelects();
+}
+function renderModels() {
+  $('#modelsCount').textContent = `(${MODELS.length})`;
+  $('#modelsTbl').innerHTML = '<tr><th>Model</th><th>Type</th><th>Size</th><th>Details</th><th></th></tr>' + MODELS.map(m => `<tr><td><b>${esc(m.name)}</b><div class="muted small">${esc(m.path)}</div></td><td>${m.kind === 'gguf' ? '<span class="pill">GGUF</span>' : m.kind === 'lora' ? '<span class="pill">LoRA</span>' : '<span class="pill">HF</span>'}</td><td>${m.gb} GB</td><td class="small">${esc(m.arch || '')}${m.layers ? ` · ${m.layers} layers · hidden ${m.hidden}` : ''}${m.ctx ? ` · ctx ${m.ctx}` : ''}${m.source ? `<div class="muted">from ${esc(m.source)}</div>` : ''}${m.note ? `<div class="muted">${esc(m.note)}</div>` : ''}</td><td>${m.kind !== 'gguf' && m.kind !== 'lora' ? `<button class="b small" data-use="${esc(m.path)}">Train this</button>` : ''} <button class="b small" data-forget="${esc(m.path)}" title="Remove from the list (files stay)">✕</button></td></tr>`).join('');
+}
+$('#modelsTbl').onclick = async e => { const u = e.target.dataset.use, f = e.target.dataset.forget; if (u) { show('train'); $('#tModel').value = u; } if (f) { await api('/api/forget', { what: 'model', path: f }); refreshLists(true); } };
+$('#hfGet').onclick = () => { const r = $('#hfRepo').value.trim(); if (!/^[\w.-]+\/[\w.-]+$/.test(r)) return toast('Enter a repo like Qwen/Qwen3-1.7B'); job('download', { repo: r }, 'Downloading ' + r); };
+$$('[data-repo]').forEach(a => a.onclick = e => { e.preventDefault(); $('#hfRepo').value = a.dataset.repo; });
+$('#addLocal').onclick = async () => { const r = await api('/api/pick', { kind: 'dir', title: 'Model folder (config.json + safetensors)' }); if (r.path) { try { await api('/api/add', { what: 'model', path: r.path }); refreshLists(true); } catch (e) { toast(e.message); } } };
+$('#addGguf').onclick = async () => { const r = await api('/api/pick', { kind: 'model', title: 'GGUF model' }); if (r.path) { await api('/api/add', { what: 'model', path: r.path }); refreshLists(true); } };
+
+function renderData() {
+  $('#dataTbl').innerHTML = '<tr><th>File</th><th>Where</th><th>Size</th><th></th></tr>' + DATA.map(d => `<tr><td><b>${esc(d.name)}</b><div class="muted small">${esc(d.path)}</div></td><td>${esc(d.group)}</td><td>${d.mb} MB</td><td><button class="b small" data-stats="${esc(d.path)}">Inspect</button></td></tr>`).join('');
+}
+$('#dataTbl').onclick = async e => { const p = e.target.dataset.stats; if (!p) return; const c = $('#dataStats'); c.style.display = ''; c.innerHTML = 'Reading…'; try { const s = await api('/api/dataset_stats', { path: p }); c.innerHTML = `<h2>${esc(s.name)}</h2><div class="kv"><span>Examples</span><span><b>${s.examples.toLocaleString()}</b> (${s.format})${s.bad_lines ? ` <span class="bad">${s.bad_lines} bad lines</span>` : ''}</span><span>Avg messages</span><span>${s.avg_messages}</span><span>Avg tokens (est.)</span><span>${s.avg_tokens_est.toLocaleString()}</span><span>With tools</span><span>${s.with_tools.toLocaleString()} · ${s.tool_calls.toLocaleString()} tool calls</span><span>Size</span><span>${s.mb} MB</span>${Object.keys(s.kinds).length ? `<span>Kinds</span><span class="small">${Object.entries(s.kinds).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} ${v}`).join(' · ')}</span>` : ''}</div><h3>First example</h3><textarea readonly>${esc(s.example)}</textarea>`; } catch (er) { c.innerHTML = '✗ ' + esc(er.message); } };
+$('#addData').onclick = async () => { const r = await api('/api/pick', { kind: 'jsonl', title: 'Dataset (.jsonl)' }); if (r.path) { await api('/api/add', { what: 'dataset', path: r.path }); refreshLists(true); } };
+$('#dataRefresh').onclick = () => refreshLists(true);
+$('#dsGo').onclick = () => job('dataset', { name: $('#dsName').value, n: +$('#dsN').value, workers: +$('#dsW').value, seed: +$('#dsSeed').value }, `Building the CircuitPilot dataset (${$('#dsN').value} conversations)`);
+
+function fillSelects() {
+  const trainable = MODELS.filter(m => m.kind === 'hf'), keep = (id, html) => { const v = $(id).value; $(id).innerHTML = html; if ([...$(id).options].some(o => o.value === v)) $(id).value = v; };
+  keep('#tModel', trainable.map(m => `<option value="${esc(m.path)}">${esc(m.name)} (${m.gb} GB)</option>`).join('') || '<option value="">— get a model first —</option>');
+  keep('#bModel', trainable.map(m => `<option value="${esc(m.path)}">${esc(m.name)}</option>`).join(''));
+  const ds = DATA.map(d => `<option value="${esc(d.path)}">${esc(d.group + '/' + d.name)} (${d.mb} MB)</option>`).join('');
+  keep('#tTrain', ds); keep('#tVal', '<option value="">— 4 % of the training data —</option>' + ds); keep('#bData', ds);
+  if (!fillSelects.once && DATA.length) { fillSelects.once = true; const tr = DATA.find(d => /train\.jsonl$/.test(d.name) && /v3/.test(d.name)) || DATA.find(d => /train\.jsonl$/.test(d.name)); if (tr) { $('#tTrain').value = tr.path; const v = DATA.find(d => d.path === tr.path.replace(/train\.jsonl$/, 'val.jsonl')); if (v) { $('#tVal').value = v.path; $('#bData').value = v.path; } } }
+  keep('#bAdapter', '<option value="">— none: the base model —</option>' + RUNS.filter(r => r.has_lora || r.has_ckpt).map(r => `<option value="${esc(r.path + (r.has_lora ? '/lora' : '/checkpoint-last'))}" data-base="${esc((r.config || {}).model || '')}">${esc(r.name)}</option>`).join(''));
+  keep('#eRun', RUNS.filter(r => r.has_lora).map(r => `<option value="${esc(r.path)}">${esc(r.name)}</option>`).join('') || '<option value="">— no finished runs —</option>');
+  keep('#aGguf', '<option value="">— use a running server below —</option>' + MODELS.filter(m => m.kind === 'gguf').map(m => `<option value="${esc(m.path)}">${esc(m.name)} (${m.gb} GB)</option>`).join(''));
+  if (!$('#tName').value) $('#tName').value = 'run-' + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
+}
+$('#bAdapter').onchange = e => { const b = e.target.selectedOptions[0]?.dataset.base; if (b && [...$('#bModel').options].some(o => o.value === b)) $('#bModel').value = b; };
+
+// ---------- train ----------
+function trainArgs(resume) {
+  const g = $('#tGpu').value, n = v => v === '' ? undefined : +v;
+  return { model: $('#tModel').value, train: $('#tTrain').value, val: $('#tVal').value || undefined, name: $('#tName').value.trim(), method: $('#tMethod').value,
+    epochs: +$('#tEpochs').value, lr: +$('#tLr').value, rank: +$('#tRank').value, alpha: +$('#tAlpha').value, dropout: +$('#tDrop').value, target_modules: $('#tTarget').value.trim(),
+    batch: +$('#tBatch').value, accum: +$('#tAccum').value, max_len: +$('#tLen').value, warmup: n($('#tWarm').value), eval_every: +$('#tEval').value, save_every: +$('#tSave').value,
+    limit: n($('#tLimit').value), seed: +$('#tSeed').value, grad_ckpt: $('#tCkpt').checked, trust_remote_code: $('#tTrust').checked, resume: !!resume,
+    gpus: g === 'cpu' ? '' : g === 'all' ? 'all' : [+g], multi_gpu: g === 'all' };
+}
+$('#tRank').onchange = () => { $('#tAlpha').value = 2 * +$('#tRank').value; };
+$('#tGo').onclick = () => { const a = trainArgs(); if (!a.model || !a.train) return toast('Choose a model and training data'); series = []; job('train', a, `Training ${a.name}`); };
+$('#tResume').onclick = () => { const a = trainArgs(true); job('train', a, `Resuming ${a.name}`); };
+function live(j) {
+  const p = j.progress || {};
+  $('#liveInfo').textContent = j.title;
+  $('#liveKv').innerHTML = p.step != null ? `<span>Step</span><span><b>${p.step}</b> / ${p.total} · epoch ${p.epoch}</span><span>Loss</span><span>${p.loss} (avg ${p.loss_avg})${p.eval_loss != null ? ` · validation <b>${(+p.eval_loss).toFixed(4)}</b>` : ''}</span><span>Speed</span><span>${(p.tok_s || 0).toLocaleString()} tokens/s · ${fmtS(p.eta_s || 0)} left</span><span>Learning rate</span><span>${(+p.lr || 0).toExponential(2)}</span><span>GPU memory (peak)</span><span>${p.gpu_gb} GB</span>` : `<span>Status</span><span>${esc(p.msg || '')}</span>`;
+  chart($('#lossChart'), series);
+}
+function chart(cv, s) {
+  const ctx = cv.getContext('2d'), W = cv.width, H = cv.height, cs = getComputedStyle(document.documentElement), col = k => cs.getPropertyValue(k).trim();
+  ctx.clearRect(0, 0, W, H); if (!s.length) { ctx.fillStyle = col('--muted'); ctx.font = '14px system-ui'; ctx.fillText('The loss curve appears here while training.', 20, 30); return; }
+  const tr = s.filter(x => x.loss_avg != null), ev = s.filter(x => x.eval_loss != null), all = [...tr.map(x => x.loss_avg), ...tr.map(x => x.loss), ...ev.map(x => x.eval_loss)].filter(v => v != null);
+  let lo = Math.min(...all), hi = Math.max(...tr.map(x => x.loss_avg), ...ev.map(x => x.eval_loss)); hi = hi + (hi - lo) * 0.1 || 1; lo = Math.max(0, lo - (hi - lo) * 0.1);
+  const maxS = Math.max(...s.map(x => x.step)), X = st => 50 + (W - 70) * st / Math.max(1, maxS), Y = v => 15 + (H - 40) * (1 - (v - lo) / (hi - lo || 1));
+  ctx.strokeStyle = col('--line'); ctx.fillStyle = col('--muted'); ctx.font = '11px system-ui'; ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const v = lo + (hi - lo) * i / 4, y = Y(v); ctx.beginPath(); ctx.moveTo(50, y); ctx.lineTo(W - 20, y); ctx.stroke(); ctx.fillText(v.toFixed(3), 4, y + 4); }
+  ctx.fillText('step ' + maxS, W - 80, H - 6);
+  ctx.globalAlpha = .25; ctx.strokeStyle = col('--accent'); ctx.beginPath(); tr.forEach((x, i) => { const y = Y(Math.min(hi, x.loss)); i ? ctx.lineTo(X(x.step), y) : ctx.moveTo(X(x.step), y); }); ctx.stroke(); ctx.globalAlpha = 1;
+  ctx.lineWidth = 2; ctx.beginPath(); tr.forEach((x, i) => i ? ctx.lineTo(X(x.step), Y(x.loss_avg)) : ctx.moveTo(X(x.step), Y(x.loss_avg))); ctx.stroke();
+  ctx.fillStyle = col('--c2'); for (const x of ev) { ctx.beginPath(); ctx.arc(X(x.step), Y(x.eval_loss), 4, 0, 7); ctx.fill(); }
+}
+
+// ---------- benchmarks ----------
+function benchArgs(adapter) { const g = $('#bGpu').value; return { model: $('#bModel').value, adapter: adapter || undefined, val: $('#bData').value, turns: +$('#bTurns').value, qlora: $('#bQ').checked, gpus: g === 'cpu' ? '' : g === 'all' ? 'all' : [+g], multi_gpu: g === 'all', label: adapter ? adapter.split(/[\\/]/).slice(-2, -1)[0] : $('#bModel').selectedOptions[0]?.textContent }; }
+$('#bGo').onclick = () => { const a = benchArgs($('#bAdapter').value); if (!a.model || !a.val) return toast('Choose a model and test data'); job('bench', a, 'Quick benchmark: ' + a.label); };
+$('#bBoth').onclick = async () => { const ad = $('#bAdapter').value; if (!ad) return toast('Choose an adapter (a training run)'); await job('bench', benchArgs(''), 'Quick benchmark: base model'); bBoth.pending = ad; };
+const bBoth = $('#bBoth');
+setInterval(() => {
+  if (!bBoth.pending || (ST.job && ST.job.status === 'running')) return;
+  const ad = bBoth.pending, last = (ST.history || []).slice(-1)[0]; bBoth.pending = null;
+  if (last && last.kind === 'bench' && last.status !== 'done') { toast('The base-model benchmark did not finish: the fine-tuned one was not started'); return; }
+  job('bench', benchArgs(ad), 'Quick benchmark: fine-tuned');
+}, 2000);
+$('#aGo').onclick = () => { const gg = $('#aGguf').value, base = $('#aBase').value.trim(); if (!gg && !base) return toast('Choose a GGUF or enter a server URL'); const name = gg ? gg.split(/[\\/]/).pop().replace(/\.gguf$/, '') : ($('#aName').value.trim() || 'model'); job('agentbench', { gguf: gg || undefined, base: gg ? undefined : base, model_name: name, key: $('#aKey').value || undefined, only: $('#aOnly').value.trim() || undefined, device: $('#aDev').value.trim() || undefined, label: name }, 'CircuitPilot agent benchmark: ' + name); };
+function renderBench() {
+  const q = BENCH.filter(b => b.kind !== 'agent'), ag = BENCH.filter(b => b.kind === 'agent');
+  const pct = v => v == null ? '—' : (100 * v).toFixed(1) + ' %';
+  $('#benchTbl').innerHTML = (q.length ? '<tr><th>Quick benchmark</th><th>Val loss</th><th>Perplexity</th><th>Tool name</th><th>Valid args</th><th>Exact args</th><th>Key recall</th><th>No-call ok</th><th>Turns</th><th></th></tr>' + q.map(b => `<tr><td><b>${esc(b.label)}</b><div class="muted small">${esc(b.date || '')}</div></td><td>${b.val_loss}</td><td>${b.perplexity}</td><td>${pct(b.tool_name_acc)}</td><td>${pct(b.args_valid)}</td><td>${pct(b.args_exact)}</td><td>${pct(b.key_recall)}</td><td>${pct(b.no_call_acc)}</td><td>${b.turns}</td><td><button class="b small" data-del="${esc(b.file)}">✕</button></td></tr>`).join('') : '')
+    + (ag.length ? '<tr><th>Agent benchmark</th><th colspan="2">Tasks passed</th><th colspan="2">By group</th><th>Tool calls</th><th colspan="3"></th><th></th></tr>' + ag.map(b => `<tr><td><b>${esc(b.label)}</b></td><td colspan="2"><b>${b.pass}/${b.total}</b> (${pct(b.rate)})</td><td colspan="2" class="small">${esc(Object.entries(b.by_group || {}).map(([k, v]) => k + ' ' + v).join(' · '))}</td><td>${b.tool_calls ?? ''}</td><td colspan="3"></td><td><button class="b small" data-del="${esc(b.file)}">✕</button></td></tr>`).join('') : '')
+    || '<tr><td class="muted">No results yet.</td></tr>';
+  // chart: tool-name accuracy, exact args (quick) and pass rate (agent), one group of bars per result
+  const cv = $('#benchChart'), ctx = cv.getContext('2d'), W = cv.width, H = cv.height, cs = getComputedStyle(document.documentElement), col = k => cs.getPropertyValue(k).trim();
+  ctx.clearRect(0, 0, W, H);
+  const rows = [...q.map(b => ({ l: b.label, v: [b.tool_name_acc, b.args_exact, b.key_recall], n: ['tool name', 'exact args', 'key recall'] })), ...ag.map(b => ({ l: b.label, v: [b.rate], n: ['agent tasks'] }))].slice(-10);
+  if (!rows.length) return;
+  const cols = [col('--accent'), col('--c2'), col('--good')], gw = (W - 60) / rows.length;
+  ctx.font = '11px system-ui'; ctx.fillStyle = col('--muted'); ctx.strokeStyle = col('--line');
+  for (let i = 0; i <= 4; i++) { const y = 15 + (H - 50) * (1 - i / 4); ctx.beginPath(); ctx.moveTo(40, y); ctx.lineTo(W - 10, y); ctx.stroke(); ctx.fillText(i * 25 + '%', 4, y + 4); }
+  rows.forEach((r, i) => { const bw = Math.min(40, (gw - 16) / r.v.length); r.v.forEach((v, k) => { const h = (H - 50) * (v || 0), x = 50 + i * gw + k * bw; ctx.fillStyle = r.n[0] === 'agent tasks' ? col('--warn') : cols[k]; ctx.fillRect(x, 15 + (H - 50) - h, bw - 3, h); }); ctx.fillStyle = col('--text'); ctx.fillText(String(r.l).slice(0, Math.max(6, gw / 7 | 0)), 50 + i * gw, H - 18); });
+  ctx.fillStyle = col('--muted'); ctx.fillText('■ tool name  ■ exact args  ■ key recall  ■ agent pass rate', 50, H - 4);
+}
+$('#benchTbl').onclick = async e => { const f = e.target.dataset.del; if (f) { await api('/api/delete_bench', { file: f }); refreshLists(true); } };
+
+// ---------- runs / export ----------
+function renderRuns() {
+  $('#runsTbl').innerHTML = '<tr><th>Run</th><th>Base model</th><th>Data</th><th>Result</th><th>Files</th><th></th></tr>' + (RUNS.map(r => { const c = r.config || {}, x = r.result || {}; return `<tr><td><b>${esc(r.name)}</b><div class="muted small">${esc(c.method || '')} r${c.rank || ''} · lr ${c.lr || ''} · ${c.epochs || ''} ep</div></td><td class="small">${esc((c.model || '').split(/[\\/]/).pop())}</td><td class="small">${esc((c.train || '').split(/[\\/]/).slice(-2).join('/'))}</td><td class="small">${x.steps ? `${x.steps}/${x.total_steps} steps · loss ${x.train_loss}${x.val_loss_end != null ? ` · val ${(+x.val_loss_start).toFixed(3)} → <b>${(+x.val_loss_end).toFixed(3)}</b>` : ''} · ${x.minutes} min${x.stopped ? ' · <span class="warn">stopped</span>' : ''}` : r.has_ckpt ? '<span class="warn">unfinished (Resume)</span>' : '—'}</td><td class="small">${r.has_lora ? 'LoRA ' : ''}${r.merged ? '· merged ' : ''}${r.gguf.length ? '· ' + r.gguf.map(g => esc(g.split(/[\\/]/).pop())).join(', ') : ''}</td><td><button class="b small" data-hist="${esc(r.name)}">Chart</button> <button class="b small d" data-rm="${esc(r.name)}">Delete</button></td></tr>`; }).join('') || '<tr><td class="muted">No runs yet.</td></tr>');
+}
+$('#runsTbl').onclick = async e => {
+  const h = e.target.dataset.hist, rm = e.target.dataset.rm;
+  if (h) { const r = RUNS.find(x => x.name === h); if (r && r.history) { show('train'); const H = r.history, s = H.step.map((st, i) => ({ step: st, loss: H.loss[i], loss_avg: null })); let ema = null; s.forEach(x => { ema = ema == null ? x.loss : .9 * ema + .1 * x.loss; x.loss_avg = ema; }); H.eval_step.forEach((st, i) => s.push({ step: st, eval_loss: H.eval_loss[i] })); s.sort((a, b) => a.step - b.step); chart($('#lossChart'), s); $('#liveInfo').textContent = r.name + ' (saved history)'; } }
+  if (rm && confirm(`Delete the run ${rm} and all its files (LoRA, merged model, GGUF)?`)) { await api('/api/delete_run', { name: rm }); refreshLists(true); }
+};
+$('#eMerge').onclick = () => { const r = RUNS.find(x => x.path === $('#eRun').value); if (!r) return; job('merge', { run: r.path, model: r.config.model, adapter: r.path + '/lora', trust_remote_code: r.config.trust_remote_code }, 'Merging ' + r.name); };
+$('#eGguf').onclick = () => { const r = RUNS.find(x => x.path === $('#eRun').value); if (!r) return; if (!r.merged) return toast('Merge the LoRA first (step 1)'); job('gguf', { run: r.path, quant: $('#eQuant').value }, 'GGUF of ' + r.name); };
+
+// ---------- start ----------
+let start = 'setup'; try { start = localStorage.getItem('cpt-page') || 'setup'; } catch (e) { }
+show(start);
+setInterval(() => fetch('/api/beat', { method: 'POST' }).catch(() => { }), 20000);
+</script>
+</body>
+</html>

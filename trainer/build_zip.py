@@ -14,7 +14,7 @@ for d in ('trainer', 'js'):
         ds[:] = [x for x in ds if x not in ('__pycache__', 'node_modules')]
         files += [os.path.join(r, f) for f in fs if not f.endswith('.pyc') and f != 'build_zip.py']
 files += [os.path.join(ROOT, p) for p in ('mcp/engine-vm.mjs', 'data/open-parts.txt', 'data/kicad-footprints.txt', 'finetune/eval.mjs',
-                                          'finetune/make_dataset.mjs', 'finetune/cache/parts.json', 'finetune/README.md', 'LICENSE', 'NOTICE')]
+                                          'finetune/make_dataset.mjs', 'finetune/dataset_more.mjs', 'finetune/merge_dataset.mjs', 'finetune/cache/parts.json', 'finetune/README.md', 'LICENSE', 'NOTICE')]
 ds = os.path.join(ROOT, a.dataset)
 if os.path.isdir(ds): files += [os.path.join(ds, f) for f in os.listdir(ds) if f.endswith(('.jsonl', '.json', '.md'))]
 os.makedirs(os.path.dirname(os.path.join(ROOT, a.out)), exist_ok=True)

@@ -36,6 +36,21 @@ android {
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 
+// The web app inside the APK (opens at once, works offline, used when pcbgo.site does not answer): copied from the
+// repository at build time, served by MainActivity at https://pcbgo.site/ itself (same origin: sign-in, relay, storage).
+def webOut = layout.buildDirectory.dir('generated/web')
+tasks.register('copyWeb', Copy) {
+    def root = rootProject.projectDir.parentFile
+    from(root) {
+        include 'index.html', 'packaging.html', 'styles.css', 'js/**'
+        include 'data/demo-ecg.json', 'data/kicad-footprints.txt', 'data/open-parts.txt'
+        exclude '**/*.map'
+    }
+    into webOut.map { it.dir('www') }
+}
+android.sourceSets.main.assets.srcDirs += webOut
+preBuild.dependsOn 'copyWeb'
+
 dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'
     implementation 'androidx.core:core:1.13.1'

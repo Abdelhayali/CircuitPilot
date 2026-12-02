@@ -24,6 +24,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -35,7 +36,12 @@ import androidx.core.content.FileProvider;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * PCBgo for Android: the full CircuitPilot web app (https://pcbgo.site) in a WebView, with what a browser tab lacks on a
@@ -48,6 +54,10 @@ public class MainActivity extends Activity {
     WebView web;
     ProgressBar bar;
     ValueCallback<Uri[]> pending;
+    /** true: pcbgo.site is served from the copy inside the APK (the live site did not answer) */
+    volatile boolean bundled = false;
+    volatile boolean loaded = false;
+    final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -98,14 +108,23 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                return bundled ? fromApk(r) : null;
+            }
+
+            @Override
             public void onPageFinished(WebView v, String url) {
+                if (url != null && url.startsWith(HOME)) loaded = true;
                 bar.setVisibility(View.GONE);
                 v.evaluateJavascript(DOWNLOAD_HOOK, null);
             }
 
             @Override
             public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
-                if (r.isForMainFrame()) v.loadDataWithBaseURL(HOME, OFFLINE, "text/html", "utf-8", null);
+                if (!r.isForMainFrame()) return;
+                // the live site did not load: the copy inside the APK (unless that is what failed)
+                if (!bundled && r.getUrl().toString().startsWith(HOME)) { useApkCopy("pcbgo.site did not load"); return; }
+                v.loadDataWithBaseURL(HOME, OFFLINE, "text/html", "utf-8", null);
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -139,8 +158,65 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 29) web.setForceDarkAllowed(false);   // the site has its own dark theme
 
         Uri link = getIntent().getData();
-        if (state != null) web.restoreState(state);
-        else web.loadUrl(link != null ? link.toString() : HOME);
+        if (state != null) { web.restoreState(state); return; }
+        final String start = link != null ? link.toString() : HOME;
+        // does the live site answer quickly? then it is used (newest version); else the copy inside the APK at once
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(HOME + "styles.css?probe=" + System.currentTimeMillis()).openConnection();
+                c.setConnectTimeout(5000); c.setReadTimeout(6000); c.setRequestMethod("HEAD");
+                ok = c.getResponseCode() < 500; c.disconnect();
+            } catch (Exception e) { ok = false; }
+            final boolean live = ok;
+            ui.post(() -> {
+                if (!live) bundled = true;
+                web.loadUrl(start);
+                // a page that never finishes (network that stalls): switch to the copy inside the APK
+                if (live) ui.postDelayed(() -> { if (!loaded && !bundled) useApkCopy("pcbgo.site is very slow"); }, 25000);
+                else toast("Opened the copy inside the app (pcbgo.site did not answer). AI and part search need the internet.");
+            });
+        }).start();
+    }
+
+    void useApkCopy(String why) {
+        if (bundled) return;
+        bundled = true;
+        toast(why + ": opened the copy inside the app. AI and part search need the internet.");
+        web.stopLoading();
+        web.clearCache(false);
+        web.loadUrl(HOME);
+    }
+
+    static final Map<String, String> MIME = new HashMap<>();
+    static {
+        MIME.put("html", "text/html"); MIME.put("js", "application/javascript"); MIME.put("mjs", "application/javascript");
+        MIME.put("css", "text/css"); MIME.put("json", "application/json"); MIME.put("txt", "text/plain");
+        MIME.put("wasm", "application/wasm"); MIME.put("svg", "image/svg+xml"); MIME.put("png", "image/png");
+    }
+
+    /** a GET for https://pcbgo.site/<path> answered from assets/www/<path>; null (= the network) when not in the APK */
+    WebResourceResponse fromApk(WebResourceRequest r) {
+        Uri u = r.getUrl();
+        String host = u.getHost() == null ? "" : u.getHost();
+        if (!"GET".equals(r.getMethod()) || !(host.equals("pcbgo.site") || host.equals("www.pcbgo.site"))) return null;
+        String path = u.getPath() == null || u.getPath().equals("/") ? "/index.html" : u.getPath();
+        if (path.contains("..")) return null;
+        // GitHub Pages has no server API: answer "not found" at once (a stalled network would leave the app waiting)
+        if (path.startsWith("/api/")) {
+            Map<String, String> h = new HashMap<>(); h.put("Cache-Control", "no-store");
+            return new WebResourceResponse("application/json", "utf-8", 404, "Not Found", h, new java.io.ByteArrayInputStream("{}".getBytes()));
+        }
+        try {
+            InputStream in = getAssets().open("www" + path);
+            String ext = path.substring(path.lastIndexOf('.') + 1).toLowerCase();
+            String mime = MIME.containsKey(ext) ? MIME.get(ext) : "application/octet-stream";
+            WebResourceResponse res = new WebResourceResponse(mime, mime.startsWith("text") || mime.endsWith("javascript") || mime.endsWith("json") ? "utf-8" : null, in);
+            Map<String, String> h = new HashMap<>(); h.put("Cache-Control", "no-store"); res.setResponseHeaders(h);
+            return res;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // a link to pcbgo.site (or the GitHub sign-in coming back) while the app is open

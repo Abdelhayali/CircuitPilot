@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
     ProgressBar bar;
     ValueCallback<Uri[]> pending;
     /** true: pcbgo.site is served from the copy inside the APK (the live site did not answer) */
-    volatile boolean bundled = false;
+    volatile boolean bundled = true;
     volatile boolean loaded = false;
     final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
 
@@ -161,22 +161,48 @@ public class MainActivity extends Activity {
         if (state != null) { web.restoreState(state); return; }
         final String start = link != null ? link.toString() : HOME;
         // does the live site answer quickly? then it is used (newest version); else the copy inside the APK at once
+        // the app opens from the copy inside the APK: instant and independent of the network (on some networks the
+        // live pcbgo.site stalls and showed a white page); AI, part search and sign-in still use the internet
+        bundled = true;
+        web.loadUrl(start);
+        checkForUpdate();
+    }
+
+    /** a newer PCBgo APK on GitHub (latest release)? offer it once per version */
+    void checkForUpdate() {
         new Thread(() -> {
-            boolean ok = false;
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(HOME + "styles.css?probe=" + System.currentTimeMillis()).openConnection();
-                c.setConnectTimeout(5000); c.setReadTimeout(6000); c.setRequestMethod("HEAD");
-                ok = c.getResponseCode() < 500; c.disconnect();
-            } catch (Exception e) { ok = false; }
-            final boolean live = ok;
-            ui.post(() -> {
-                if (!live) bundled = true;
-                web.loadUrl(start);
-                // a page that never finishes (network that stalls): switch to the copy inside the APK
-                if (live) ui.postDelayed(() -> { if (!loaded && !bundled) useApkCopy("pcbgo.site is very slow"); }, 25000);
-                else toast("Opened the copy inside the app (pcbgo.site did not answer). AI and part search need the internet.");
-            });
+                HttpURLConnection c = (HttpURLConnection) new URL("https://api.github.com/repos/Abdelhayali/CircuitPilot/releases/latest").openConnection();
+                c.setConnectTimeout(8000); c.setReadTimeout(10000); c.setRequestProperty("Accept", "application/vnd.github+json");
+                if (c.getResponseCode() != 200) return;
+                String body = new String(readAll(c.getInputStream()), "UTF-8"); c.disconnect();
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"tag_name\"\\s*:\\s*\"v?([0-9.]+)\"").matcher(body);
+                if (!m.find() || !body.contains("PCBgo-Android.apk")) return;
+                final String latest = m.group(1), mine = BuildConfigVersion.name(this);
+                android.content.SharedPreferences sp = getSharedPreferences("pcbgo", MODE_PRIVATE);
+                if (newer(latest, mine) && !latest.equals(sp.getString("skip", ""))) ui.post(() -> new AlertDialog.Builder(this)
+                        .setTitle("PCBgo " + latest + " is available")
+                        .setMessage("You have " + mine + ". Download the new APK and install it over this one (your projects stay).")
+                        .setPositiveButton("Download", (d, w) -> { try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Abdelhayali/CircuitPilot/releases/latest/download/PCBgo-Android.apk"))); } catch (Exception e) { } })
+                        .setNeutralButton("Skip this version", (d, w) -> sp.edit().putString("skip", latest).apply())
+                        .setNegativeButton("Later", null).show());
+            } catch (Exception ignored) { }
         }).start();
+    }
+
+    static byte[] readAll(InputStream in) throws java.io.IOException {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(); byte[] b = new byte[8192]; int n;
+        while ((n = in.read(b)) > 0) o.write(b, 0, n); return o.toByteArray();
+    }
+
+    /** "2026.12.3.1" newer than "2026.12.02.2"? (numbers compared part by part) */
+    static boolean newer(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int k = 0; k < Math.max(x.length, y.length); k++) {
+            int p = k < x.length ? Integer.parseInt(x[k]) : 0, q = k < y.length ? Integer.parseInt(y[k].replaceAll("[^0-9]", "").isEmpty() ? "0" : y[k].replaceAll("[^0-9]", "")) : 0;
+            if (p != q) return p > q;
+        }
+        return false;
     }
 
     void useApkCopy(String why) {

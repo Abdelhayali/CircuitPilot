@@ -23,3 +23,6 @@ data/parts-archive.json
 jlc-address.json
 bench/.key
 version.txt
+
+# big training data (in the CircuitPilot-Trainer.zip release asset)
+finetune/data_v*/*.jsonl

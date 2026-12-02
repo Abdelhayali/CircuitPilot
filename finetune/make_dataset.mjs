@@ -11,6 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fork } from 'node:child_process';
+import crypto from 'node:crypto';
+import { install } from './dataset_more.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i > 0 ? process.argv[i + 1] : d; };
@@ -19,6 +21,21 @@ const CACHE = path.join(ROOT, 'finetune', 'cache', 'parts.json');
 const RESULT_CAP = 3000;   // the app's compact mode cuts tool results to this too (js/ai.js)
 
 // ---------------------------------------------------------------- main: split the work over worker processes
+// every line: messages + tools; tool calls name a listed tool with object arguments; every tool message answers a call
+function validate(x) {
+  if (!x || !Array.isArray(x.messages) || !Array.isArray(x.tools)) return 'no messages/tools';
+  const names = new Set(x.tools.map(t => t.function && t.function.name));
+  let open = 0;
+  for (const m of x.messages) {
+    if (m.role === 'assistant') { if (open) return 'tool result missing'; for (const t of m.tool_calls || []) { if (!names.has(t.function.name)) return 'unknown tool ' + t.function.name; if (!t.function.arguments || typeof t.function.arguments !== 'object' || Array.isArray(t.function.arguments)) return 'arguments not an object'; } open = (m.tool_calls || []).length; }
+    else if (m.role === 'tool') { if (!open) return 'tool message without a call'; open--; }
+    else if (m.role === 'user') { if (open) return 'user turn before tool results'; }
+  }
+  const last = x.messages[x.messages.length - 1];
+  if (last.role !== 'assistant' || (last.tool_calls || []).length) return 'does not end with an answer';
+  return null;
+}
+const T0 = Date.now();
 async function mainProcess() {
   fs.mkdirSync(OUT, { recursive: true }); fs.mkdirSync(path.dirname(CACHE), { recursive: true });
   // warm the parts cache once in this process (workers then only read it)
@@ -32,17 +49,42 @@ async function mainProcess() {
   // merge, split train / validation
   const all = [];
   for (const f of fs.readdirSync(OUT).filter(f => /^part-\d+\.jsonl$/.test(f)).sort()) { for (const l of fs.readFileSync(path.join(OUT, f), 'utf8').split('\n')) if (l.trim()) all.push(l); fs.unlinkSync(path.join(OUT, f)); }
+  // same user turns + same tool calls = the same example: keep one
+  const seen = new Map(), uniq = [], rejects = [], dupKinds = {};
+  for (const l of all) {
+    const x = JSON.parse(l), bad = validate(x);
+    if (bad) { rejects.push(bad); continue; }
+    const key = crypto.createHash('sha1').update(JSON.stringify(x.messages.filter(m => m.role === 'user').map(m => m.content)) + '|' + JSON.stringify(x.messages.flatMap(m => (m.tool_calls || []).map(t => [t.function.name, t.function.arguments])))).digest('hex');
+    if (seen.has(key) && process.env.DUMP_DUP) fs.appendFileSync(process.env.DUMP_DUP, l + '\n' + seen.get(key) + '\n');
+    if (seen.has(key)) { dupKinds[x.meta.kind.split(':')[0]] = (dupKinds[x.meta.kind.split(':')[0]] || 0) + 1; continue; } seen.set(key, l); uniq.push(l);
+  }
+  console.log(`${all.length} made, ${all.length - uniq.length - rejects.length} duplicates removed, ${rejects.length} rejected${rejects.length ? ': ' + [...new Set(rejects)].slice(0, 5).join(' | ') : ''}`, dupKinds);
+  all.length = 0; all.push(...uniq);
   const rnd = rng(SEED + 99); for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
   const nVal = Math.max(20, Math.round(all.length * 0.04));
   fs.writeFileSync(path.join(OUT, 'val.jsonl'), all.slice(0, nVal).join('\n') + '\n');
   fs.writeFileSync(path.join(OUT, 'train.jsonl'), all.slice(nVal).join('\n') + '\n');
-  const kinds = {}; for (const l of all) { const k = JSON.parse(l).meta.kind; kinds[k] = (kinds[k] || 0) + 1; }
-  console.log(`${all.length} conversations → train ${all.length - nVal}, val ${nVal}`); console.log(kinds);
+  const kinds = {}, groups = {}, tools = {}; let turns = 0, chars = 0, users = 0;
+  for (const l of all) {
+    const x = JSON.parse(l), k = x.meta.kind; kinds[k] = (kinds[k] || 0) + 1; const g = k.split(':')[0]; groups[g] = (groups[g] || 0) + 1;
+    turns += x.messages.length; users += x.messages.filter(m => m.role === 'user').length; chars += l.length;
+    for (const m of x.messages) for (const t of m.tool_calls || []) tools[t.function.name] = (tools[t.function.name] || 0) + 1;
+  }
+  const stats = { conversations: all.length, train: all.length - nVal, val: nVal, groups, kinds, tool_calls: tools, avg_messages: +(turns / all.length).toFixed(2), avg_user_turns: +(users / all.length).toFixed(2), avg_tokens_est: Math.round(chars / all.length / 4), total_tokens_est: Math.round(chars / 4), seconds: Math.round((Date.now() - T0) / 1000), seed: SEED };
+  fs.writeFileSync(path.join(OUT, 'stats.json'), JSON.stringify(stats, null, 1));
+  console.log(`${all.length} conversations → train ${all.length - nVal}, val ${nVal}`); console.log(groups);
   process.exit(0);
 }
 
 // ---------------------------------------------------------------- shared helpers
-function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+// sfc32 seeded through splitmix32. (mulberry32 is a counter: seeds that differ by a multiple of its step replay the same
+// stream shifted by a few draws, which made identical episodes — identical typos included — across workers.)
+function rng(seed) {
+  let s = seed >>> 0;
+  const sm = () => { s = (s + 0x9E3779B9) | 0; let z = s; z = Math.imul(z ^ (z >>> 16), 0x85ebca6b); z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35); return (z ^ (z >>> 16)) >>> 0; };
+  let a = sm(), b = sm(), c = sm(), d = sm();
+  return () => { a >>>= 0; b >>>= 0; c >>>= 0; d >>>= 0; let t = (a + b) | 0; a = b ^ (b >>> 9); b = (c + (c << 3)) | 0; c = (c << 21) | (c >>> 11); d = (d + 1) | 0; t = (t + d) | 0; c = (c + t) | 0; return (t >>> 0) / 4294967296; };
+}
 function loadCache() { try { return JSON.parse(fs.readFileSync(CACHE, 'utf8')); } catch { return {}; } }
 const PART_QUERIES = {
   ldo: ['AMS1117 3.3', 'AMS1117 5.0', 'XC6206P332MR', 'ME6211C33M5G', 'RT9013-33GB', 'HT7333', 'LM1117 3.3', 'AP2112K-3.3', 'TLV75533PDBVR', 'MCP1700T-3302E/TT'],
@@ -74,7 +116,9 @@ const cache = loadCache();
 Object.assign(Engine.env, { base: 'http://cache', headers: {}, myLib: () => [], savePart: async () => { }, ui: () => { },
   fetch: async u => { const p = String(u).replace(/^http:\/\/cache/, ''); return new Response(cache[p] || '{"results":[]}', { status: cache[p] ? 200 : 404, headers: { 'content-type': 'application/json' } }); } });
 // placement effort for data making only (the recorded calls are what the model should send)
-const autoPlace0 = Pcb.autoPlace; Pcb.autoPlace = o => autoPlace0(Object.assign({}, o, { time_s: 2 }));
+const autoPlace0 = Pcb.autoPlace; Pcb.autoPlace = o => autoPlace0(Object.assign({}, o, { time_s: 1 }));
+// router effort too (a failed route would otherwise search for the full 90 s rule budget; failures are skipped anyway)
+const route0 = Pcb.route; Pcb.route = o => route0(Object.assign({}, o, { time_limit_s: Math.min(5, +((o && o.time_limit_s) || 5)) }));
 const LITE = Engine.LITE, liteTools = LITE.tools();
 const toolSpec = mode => liteTools.filter(t => mode === 'agent' || t.ro).map(t => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } }));
 const HIDDEN = { generate_pcb: { time_limit_s: 6 }, route_pcb: { time_limit_s: 6 }, optimize_pcb: { time_limit_s: 10 } };
@@ -321,12 +365,15 @@ async function buildEp(R, i) {
   ep.say(pick(R, closers)(r, chance(R, 0.4) ? ' Say "make the PCB" when you want the board.' : ''));
   return ep;
 }
+// a new board the way the app's compact prompt says: quick_place_pcb {route: true} (place, route, DRC in one call)
 async function pcbFlow(ep, R, r) {
-  const g = await ep.one('generate_pcb', {}); if (isErr(g)) throw new Skip();
-  const ro = g.routing || {}, b = (g.placement && g.placement.board) || ro.board || {};
+  const g = await ep.one('quick_place_pcb', { route: true }); if (isErr(g)) throw new Skip();
+  let ro = g.routing || {}; const b = (g.placement && g.placement.board) || ro.board || {};
+  if (!ro.total) throw new Skip();
   if (ro.failed && ro.failed.length) {
-    const o = await ep.one('optimize_pcb', {}, `${ro.routed}/${ro.total} nets routed; ${ro.failed.join(', ')} failed — letting the optimiser move parts and re-route.`); if (isErr(o)) throw new Skip();
+    const o = await ep.one('route_pcb', { nets: ro.failed }, `${ro.routed}/${ro.total} nets routed; routing ${ro.failed.join(', ')} again.`); if (isErr(o)) throw new Skip();
     const st = await ep.one('pcb_status', {}); if (isErr(st) || st.unrouted.length) throw new Skip();
+    ro = Object.assign({}, ro, { routed: st.routed, total: st.nets, vias: st.vias });
   }
   const d = await ep.one('run_drc', {}); if (isErr(d) || d.errors) throw new Skip();
   const w = d.warnings ? ` ${d.warnings} warning${d.warnings > 1 ? 's' : ''} (${Object.keys(d.by_type || {}).join(', ')}) — cosmetic, no errors.` : ' DRC is clean.';
@@ -524,9 +571,9 @@ async function fullEp(R) {
   const r = await recipes[k](ep, R);
   ep.msgs[0].content = ep.msgs[0].content.replace(/[.\s]*$/, '') + (chance(R, 0.5) ? ', ' : '. ') + extra.join(', ') + (chance(R, 0.5) ? '.' : '');
   await ercStep(ep);
-  const g = await ep.one('generate_pcb', want.size ? { board_width: w, board_height: h } : {}, 'Schematic is clean; now the board.'); if (isErr(g)) throw new Skip();
+  const g = want.size ? await ep.one('generate_pcb', { board_width: w, board_height: h }, 'Schematic is clean; now the board.') : await ep.one('quick_place_pcb', { route: true }, 'Schematic is clean; now the board.'); if (isErr(g)) throw new Skip();
   let ro = g.routing || {};
-  if ((ro.failed || []).length) { const o = await ep.one('optimize_pcb', {}, `${ro.failed.join(', ')} not routed yet — optimizing placement.`); if (isErr(o)) throw new Skip(); }
+  if ((ro.failed || []).length) { const o = await ep.one('route_pcb', { nets: ro.failed }, `${ro.failed.join(', ')} not routed yet — routing them again.`); if (isErr(o)) throw new Skip(); }
   const done = [];
   if (want.edge) {
     const j = Pcb.placed().find(c => c.type === 'connector'); if (!j) throw new Skip();
@@ -540,14 +587,20 @@ async function fullEp(R) {
   ep.say(`Done.\n\n- **Schematic:** ${r.summary} — ERC clean.\n- **PCB:** ${st.board.w} × ${st.board.h} mm, ${st.routed}/${st.nets} nets routed${st.vias ? ', ' + st.vias + ' via' + (st.vias > 1 ? 's' : '') : ''}${done.length ? ', ' + done.join(', ') : ''}.\n- **DRC:** ${d.errors ? d.errors + ' errors' : 'no errors'}${d.warnings ? ` (${d.warnings} warning${d.warnings > 1 ? 's' : ''}: ${Object.keys(d.by_type || {}).join(', ')})` : ''}.`);
   return ep;
 }
-const EPISODES = [[buildEp, 26], [fullEp, 30], [editEp, 14], [pcbEp, 14], [askEp, 8], [planEp, 4], [talkEp, 6]];
+// data_v3: extra circuits, multi-turn, audit, recovery, other languages (finetune/dataset_more.mjs)
+const MORE = install({ Engine, Model, Pcb, Ep, Skip, isErr, recipes, RECIPE_W, pick, int, chance, typo, nearE, nextE, fmtR, fmtC, ohm, farad, vname, sx, ercStep, pcbFlow, prebuilt, closers, pickRecipe, E12 });
+const EPISODES0 = [[buildEp, 18], [fullEp, 20], [editEp, 9], [pcbEp, 9], [askEp, 6], [planEp, 3], [talkEp, 3], ...MORE.episodes];
+// ONLY=langEp,auditEp … makes only those episode kinds (top-up batches)
+const EPISODES = process.env.ONLY ? EPISODES0.filter(([f]) => process.env.ONLY.split(',').includes(f.name)) : EPISODES0;
 
 // ---------------------------------------------------------------- run this worker's share
 async function workerRun() {
 const outFile = path.join(OUT, `part-${String(FROM).padStart(6, '0')}.jsonl`), lines = [];
 let made = 0, skipped = 0;
-for (let i = FROM; made < COUNT && i < FROM + COUNT * 6; i++) {
-  const R = rng(SEED * 1000003 + i * 7919);
+// episode numbers FROM·8 … FROM·8 + 6·COUNT: each worker has its own range, retries after a skip never reach the next
+// worker's episodes (they did before: identical conversations from two workers)
+for (let j = 0; made < COUNT && j < COUNT * 6; j++) {
+  const i = FROM * 8 + j, R = rng(SEED * 1000003 + i * 7919);
   let t = EPISODES.reduce((a, x) => a + x[1], 0) * R(), fn = buildEp; for (const [f, w] of EPISODES) { t -= w; if (t <= 0) { fn = f; break; } }
   try {
     const ep = await fn(R, i); if (!ep || !ep.msgs.length || ep.msgs[ep.msgs.length - 1].role !== 'assistant' || ep.msgs[ep.msgs.length - 1].tool_calls) throw new Skip();

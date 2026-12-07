@@ -150,6 +150,7 @@
         <label>Board <input id="boardW" type="number" min="5" step="1" placeholder="auto" title="Empty = size the board to the parts; a value keeps that size and fits the parts inside">×<input id="boardH" type="number" min="5" step="1" placeholder="auto" title="Empty = size the board to the parts; a value keeps that size and fits the parts inside"> mm</label>
         <span class="tsep"></span>
         <label title="Active routing layer (T / B / L)">Layer <select id="pLayer"><option value="F">TopLayer</option><option value="B">BottomLayer</option></select></label>
+        <label class="chk" title="Flip the PCB view left to right to inspect the underside"><input type="checkbox" id="pMirror"> Mirror view</label>
         <label title="Track width for new tracks (+ / - while routing). Empty = design-rule width">Width <input id="pWidth" type="number" step="0.05" min="0.05" placeholder="auto"> mm</label>
         <label title="Routing angle (Space)">Angle <select id="pAngle"><option value="45">45°</option><option value="90">90°</option><option value="any">Any</option></select></label>
         <label title="Snap grid">Grid <select id="pGrid"></select></label>
@@ -635,7 +636,7 @@
 <script src="js/config.js?v=202611231810"></script>
 <script src="js/static-backend.js?v=202611280600"></script>
 <script src="js/lib.js?v=202611232100"></script>
-<script src="js/view.js?v=202610301800"></script>
+<script src="js/view.js?v=202612071200"></script>
 <dialog id="advancedRouteDialog" class="bench-dialog advanced-route" aria-labelledby="advancedRouteTitle">
   <header class="bench-head"><h2 id="advancedRouteTitle">Route a differential pair</h2><button id="advancedRouteClose" aria-label="Close differential pair routing">✕</button></header>
   <form id="advancedRouteForm">
@@ -828,7 +829,7 @@
 <script src="js/strokefont.js?v=202610301800"></script>
 <script src="js/pcb.js?v=202611301500"></script>
 <script src="js/cnc.js?v=202611281200"></script>
-<script src="js/pcbview.js?v=202611280300"></script>
+<script src="js/pcbview.js?v=202612071200"></script>
 <script src="js/enclosure.js?v=202612011500"></script>
 <script src="js/shape3d.js?v=202612011500"></script>
 <script src="js/easyeda.js?v=202611252350"></script>
@@ -856,10 +857,10 @@
 <script src="js/editor.js?v=202610301800"></script>
 <script src="js/jlcorder.js?v=202611231400"></script>
 <script src="js/github.js?v=202611280500"></script>
-<script src="js/welcome.js?v=202612020100"></script>
+<script src="js/welcome.js?v=202612071200"></script>
 <script src="js/app.js?v=202612011500"></script>
 <script src="js/pcb-blanks.js?v=202611281200"></script>
-<script src="js/design-sketch.js?v=202611281000"></script>
+<script src="js/design-sketch.js?v=202612071200"></script>
 <script src="js/bench-tools.js?v=202611271500"></script>
 <script src="js/bench-reverse.js?v=202611270001"></script>
 <script src="js/bench-bringup.js?v=202611271500"></script>

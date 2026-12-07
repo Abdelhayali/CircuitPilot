@@ -8,6 +8,9 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.07', date: '2026-12-07', items: [
+      'Mirror view flips the 2D PCB left to right so you can compare the bottom layer with the physical board',
+    ] },
     { v: '2026.12.02', date: '2026-12-02', items: [
       '📱 PCBgo for Android (beta): the whole app on your phone or tablet — download PCBgo-Android.apk from the latest release (Android 8+); exports save to Downloads › PCBgo',
       '⚡ CircuitPilot Trainer (Windows / Linux): fine-tune any local or Hugging Face model on CircuitPilot’s tools with progress bars, a live loss chart and benchmarks — CircuitPilot-Trainer.zip in the release',

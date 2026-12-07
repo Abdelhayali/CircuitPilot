@@ -7,7 +7,7 @@ class Viewport {
       e.preventDefault();
       const p = this.toWorld(e.clientX, e.clientY), r = svg.getBoundingClientRect();
       this.s = Math.min(this.max, Math.max(this.min, this.s * Math.exp(-e.deltaY * 0.0015)));
-      this.cx = p.x - (e.clientX - r.left - r.width / 2) / this.s;
+      this.cx = p.x - this.xDirection * (e.clientX - r.left - r.width / 2) / this.s;
       this.cy = p.y - (e.clientY - r.top - r.height / 2) / this.s;
       this.apply();
     }, { passive: false });
@@ -23,15 +23,16 @@ class Viewport {
         const c = q => [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2], d = q => Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1]) || 1;
         const c0 = c(tp), c1 = c(now), p = this.toWorld(c0[0], c0[1]), r = svg.getBoundingClientRect();
         this.s = Math.min(this.max, Math.max(this.min, this.s * d(now) / d(tp)));
-        this.cx = p.x - (c1[0] - r.left - r.width / 2) / this.s; this.cy = p.y - (c1[1] - r.top - r.height / 2) / this.s; this.apply();
+        this.cx = p.x - this.xDirection * (c1[0] - r.left - r.width / 2) / this.s; this.cy = p.y - (c1[1] - r.top - r.height / 2) / this.s; this.apply();
       }
       tp = now;
     }, { passive: false });
     svg.addEventListener('touchend', e => { tp = e.touches.length ? pts(e) : null; }, { passive: true });
   }
+  get xDirection() { return this.mirrorX ? -1 : 1; }
   toWorld(x, y) {
     const r = this.svg.getBoundingClientRect();
-    return { x: this.cx + (x - r.left - r.width / 2) / this.s, y: this.cy + (y - r.top - r.height / 2) / this.s };
+    return { x: this.cx + this.xDirection * (x - r.left - r.width / 2) / this.s, y: this.cy + (y - r.top - r.height / 2) / this.s };
   }
   apply() {
     const r = this.svg.getBoundingClientRect(); if (!r.width) return;
@@ -53,6 +54,6 @@ class Viewport {
     if (b[2] - b[0] + 2 * pad <= v[2] && b[3] - b[1] + 2 * pad <= v[3]) { this.cx = (b[0] + b[2]) / 2; this.cy = (b[1] + b[3]) / 2; this.apply(); }
     else this.fit(b, pad);
   }
-  panBy(dxPx, dyPx) { this.cx -= dxPx / this.s; this.cy -= dyPx / this.s; this.apply(); }
+  panBy(dxPx, dyPx) { this.cx -= this.xDirection * dxPx / this.s; this.cy -= dyPx / this.s; this.apply(); }
 }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

@@ -50,16 +50,22 @@ const PcbView = (() => {
   }
   const LNAME = { F: 'TopLayer', B: 'BottomLayer', In1: 'Inner1', In2: 'Inner2', FS: 'TopSilkLayer', BS: 'BottomSilkLayer', FM: 'TopSolderMaskLayer', BM: 'BottomSolderMaskLayer' };
 
-  let svg, world, grid, vp, overlay, boxEl, cache = { pads: [] };
+  let svg, face, world, grid, vp, overlay, boxEl, cache = { pads: [] };
   const $ = s => document.querySelector(s);
   const G = Pcb.geom;
+  const mirrorAt = x => `translate(${2 * x} 0) scale(-1 1)`;
+  // On-screen annotations stay readable. The actual silkscreen flips with the board.
+  const unmirror = x => vp.mirrorX ? mirrorAt(x) : '';
 
   // ---------- setup ----------
   function init(el) {
     svg = el;
-    svg.innerHTML = `<defs><pattern id="pgrid" width="2.54" height="2.54" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.07" fill="#3a3a3a"/></pattern></defs><rect id="pgridr" fill="url(#pgrid)"/><g id="pworld"></g><rect id="pbox" class="boxsel" style="display:none"/>`;
-    world = svg.querySelector('#pworld'); grid = svg.querySelector('#pgridr'); boxEl = svg.querySelector('#pbox');
-    vp = new Viewport(svg, { min: 2, max: 400, scale: 10, onChange: vb => { grid.setAttribute('x', vb[0]); grid.setAttribute('y', vb[1]); grid.setAttribute('width', vb[2]); grid.setAttribute('height', vb[3]); namesSoon(); } });
+    svg.innerHTML = `<defs><pattern id="pgrid" width="2.54" height="2.54" patternUnits="userSpaceOnUse"><circle cx="0" cy="0" r="0.07" fill="#3a3a3a"/></pattern></defs><g id="pface"><rect id="pgridr" fill="url(#pgrid)"/><g id="pworld"></g><rect id="pbox" class="boxsel" style="display:none"/></g>`;
+    face = svg.querySelector('#pface'); world = svg.querySelector('#pworld'); grid = svg.querySelector('#pgridr'); boxEl = svg.querySelector('#pbox');
+    vp = new Viewport(svg, { min: 2, max: 400, scale: 10, onChange: vb => {
+      face.setAttribute('transform', unmirror(vp.cx));
+      grid.setAttribute('x', vb[0]); grid.setAttribute('y', vb[1]); grid.setAttribute('width', vb[2]); grid.setAttribute('height', vb[3]); namesSoon();
+    } });
     svg.addEventListener('mousedown', down); svg.addEventListener('dblclick', dbl);
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
     svg.addEventListener('contextmenu', e => e.preventDefault());
@@ -131,6 +137,9 @@ const PcbView = (() => {
   function bindBar() {
     $('#pGrid').innerHTML = GRIDS.map(g => `<option value="${g}">${g} mm${g === 0.254 ? ' (10 mil)' : g === 0.127 ? ' (5 mil)' : g === 1.27 ? ' (50 mil)' : ''}</option>`).join('');
     $('#pLayer').onchange = e => { ui.active = e.target.value; ui.layers[ui.active].on = true; if (ui.route) switchLayer(ui.active); renderLayers(); render(); };
+    const mirror = $('#pMirror');
+    mirror.checked = !!vp.mirrorX;
+    mirror.onchange = e => { vp.mirrorX = e.target.checked; ui.cursor = null; vp.apply(); render(); };
     $('#pAngle').onchange = e => { ui.angle = e.target.value; persist(); render(); };
     $('#pGrid').onchange = e => { ui.grid = +e.target.value; persist(); };
     $('#pWidth').oninput = e => { ui.width = +e.target.value > 0 ? +e.target.value : null; if (ui.route) { ui.route.w = curWidth(ui.route.net); render(); } };
@@ -424,7 +433,7 @@ const PcbView = (() => {
     if (d.invalid) { App.toast('The outline would cross itself or be too small.'); renderLive(); return; }
     try {
       const result = Model.mutate(() => Pcb.setBoardShape(d.preview.input));
-      if (result.offset_applied) vp.panBy(-result.offset_applied[0] * vp.s, -result.offset_applied[1] * vp.s);
+      if (result.offset_applied) vp.panBy(-result.offset_applied[0] * vp.s * vp.xDirection, -result.offset_applied[1] * vp.s);
       App.toast(result.outside.length ? 'Outside the outline: ' + result.outside.join(', ') + ' · run DRC to check copper.' : 'Board outline updated · run DRC to check edge clearances.');
     } catch (err) { App.toast(err.message); }
     render();
@@ -564,9 +573,9 @@ const PcbView = (() => {
     const at = ui.hlAt || (n.pads[0] ? [n.pads[0].x, n.pads[0].y] : null);
     if (at) {
       const fs = 13 * g, line2 = `${n.pads.length} pads · ${n.refs.length} parts · ${n.len.toFixed(1)} mm routed`, w = Math.max(net.length * fs * 0.62, line2.length * fs * 0.48) + 12 * g, x = at[0] + 12 * g, y = at[1] - 46 * g;
-      o.push(`<rect x="${x}" y="${y}" width="${w}" height="${36 * g}" rx="${5 * g}" fill="#111827" fill-opacity="0.92" stroke="#ffe14a" stroke-width="${1.5 * g}"/>`);
+      o.push(`<g transform="${unmirror(at[0])}"><rect x="${x}" y="${y}" width="${w}" height="${36 * g}" rx="${5 * g}" fill="#111827" fill-opacity="0.92" stroke="#ffe14a" stroke-width="${1.5 * g}"/>`);
       o.push(`<text x="${x + 6 * g}" y="${y + 15 * g}" fill="#ffe14a" style="font:700 ${fs}px sans-serif">${esc(net)}</text>`);
-      o.push(`<text x="${x + 6 * g}" y="${y + 29 * g}" fill="#e5e7eb" style="font:${fs * 0.8}px sans-serif">${esc(line2)}</text>`);
+      o.push(`<text x="${x + 6 * g}" y="${y + 29 * g}" fill="#e5e7eb" style="font:${fs * 0.8}px sans-serif">${esc(line2)}</text></g>`);
     }
     o.push('</g>');
     return o.join('');
@@ -730,7 +739,10 @@ const PcbView = (() => {
     const sc = vp.s, vb = vp.vb, S = Model.S, MINPX = 6;
     if (!vb || sc < 8 || !S.pcb) { el.innerHTML = ''; return; }
     const inView = (x, y, m) => x > vb[0] - m && x < vb[0] + vb[2] + m && y > vb[1] - m && y < vb[1] + vb[3] + m;
-    const out = [], txt = (x, y, a, fs, n, o) => out.push(`<text class="netname-pcb" x="${+x.toFixed(3)}" y="${+y.toFixed(3)}" ${a ? `transform="rotate(${+a.toFixed(1)} ${+x.toFixed(3)} ${+y.toFixed(3)})" ` : ''}style="font-size:${+fs.toFixed(3)}px" opacity="${o}">${esc(n)}</text>`);
+    const out = [], txt = (x, y, a, fs, n, o) => {
+      const xf = +x.toFixed(3), yf = +y.toFixed(3), rotate = a ? ` rotate(${+a.toFixed(1)} ${xf} ${yf})` : '';
+      out.push(`<text class="netname-pcb" x="${xf}" y="${yf}" transform="${unmirror(xf)}${rotate}" style="font-size:${+fs.toFixed(3)}px" opacity="${o}">${esc(n)}</text>`);
+    };
     const op = L => ui.dim && L !== ui.active ? 0.55 : 0.95, W = 0.6;   // W: character width / font size
     for (const L of ['F', 'B']) {
       if (!vis(L)) continue;
@@ -802,7 +814,7 @@ const PcbView = (() => {
     const showGroups = grouped && $('#pcbSheetColors').checked;
     if (cs.length && !(S.fab && S.fab.id) && !S.locked) setTimeout(() => { if (Pcb.placed().length && !(Model.S.fab && Model.S.fab.id)) Model.mutate(() => Pcb.ensureFabId()); }, 0);
     cache.pads = allPads();
-    if (!S.board.w || !S.board.h) { world.innerHTML = '<text x="0" y="0" text-anchor="middle" fill="#888" style="font-size:2.4px">No PCB yet — click “Generate PCB”, or ask the Copilot to make the board</text>'; renderLiveLayer(); return; }
+    if (!S.board.w || !S.board.h) { world.innerHTML = `<text x="0" y="0" transform="${unmirror(0)}" text-anchor="middle" fill="#888" style="font-size:2.4px">No PCB yet — click “Generate PCB”, or ask the Copilot to make the board</text>`; renderLiveLayer(); return; }
     const out = [], hl = ui.hlNet;
     svg.classList.toggle('hlmode', !!hl);   // highlighted net: everything else is dimmed
     // footprint hit areas (bottom), so copper on top stays clickable
@@ -920,7 +932,7 @@ const PcbView = (() => {
     if (ui.item && ui.item.k === 'h') { const h = (S.pcb.holes || [])[ui.item.i]; if (h) out.push(`<circle class="selbox" cx="${h.x}" cy="${h.y}" r="${h.d / 2 + 0.4}"/>`); }
     if (ui.item && ['v', 't', 'T'].includes(ui.item.k)) {
       if (ui.item.k === 'v') { const v = S.pcb.vias[ui.item.i]; if (v) out.push(`<circle class="selbox" cx="${v.x}" cy="${v.y}" r="${v.d / 2 + 0.15}"/>`); }
-      else { const t = S.pcb.traces[ui.item.i]; if (t) { const pts = ui.item.k === 'T' ? t.pts : [t.pts[ui.item.s - 1], t.pts[ui.item.s]]; out.push(`<polyline class="selline" points="${pts.map(p => p.join(',')).join(' ')}" stroke-width="${t.w + 0.2}"/>`); const a = pts[0], b = pts[pts.length - 1], fs = Math.min(1.2, Math.max(0.5, 14 / (vp.s || 10))); if (t.net) out.push(`<text class="netlabel-pcb" x="${(a[0] + b[0]) / 2}" y="${(a[1] + b[1]) / 2 - t.w / 2 - fs * 0.4}" text-anchor="middle" style="font-size:${fs}px">${esc(t.net)} · ${t.w} mm</text>`); } }
+      else { const t = S.pcb.traces[ui.item.i]; if (t) { const pts = ui.item.k === 'T' ? t.pts : [t.pts[ui.item.s - 1], t.pts[ui.item.s]]; out.push(`<polyline class="selline" points="${pts.map(p => p.join(',')).join(' ')}" stroke-width="${t.w + 0.2}"/>`); const a = pts[0], b = pts[pts.length - 1], x = (a[0] + b[0]) / 2, fs = Math.min(1.2, Math.max(0.5, 14 / (vp.s || 10))); if (t.net) out.push(`<text class="netlabel-pcb" x="${x}" y="${(a[1] + b[1]) / 2 - t.w / 2 - fs * 0.4}" transform="${unmirror(x)}" text-anchor="middle" style="font-size:${fs}px">${esc(t.net)} · ${t.w} mm</text>`); } }
     }
     if (hl) out.push(netHighlight(hl));
     out.push(...lblHits);   // text grab areas on top of everything (DRC marks, selection outlines)
@@ -1016,7 +1028,8 @@ const PcbView = (() => {
     if (ui.measure) {
       const { a, b } = ui.measure, d = Math.hypot(b[0] - a[0], b[1] - a[1]);
       out.push(`<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#00e5ff" stroke-width="0.06"/><circle cx="${a[0]}" cy="${a[1]}" r="0.15" fill="#00e5ff"/><circle cx="${b[0]}" cy="${b[1]}" r="0.15" fill="#00e5ff"/>`);
-      out.push(`<text x="${(a[0] + b[0]) / 2 + 0.3}" y="${(a[1] + b[1]) / 2 - 0.3}" fill="#00e5ff" style="font-size:0.9px;font-weight:700">${d.toFixed(3)} mm · ${(d / 0.0254).toFixed(1)} mil (Δx ${(b[0] - a[0]).toFixed(2)}, Δy ${(b[1] - a[1]).toFixed(2)})</text>`);
+      const x = (a[0] + b[0]) / 2;
+      out.push(`<text x="${x + 0.3}" y="${(a[1] + b[1]) / 2 - 0.3}" transform="${unmirror(x)}" fill="#00e5ff" style="font-size:0.9px;font-weight:700">${d.toFixed(3)} mm · ${(d / 0.0254).toFixed(1)} mil (Δx ${(b[0] - a[0]).toFixed(2)}, Δy ${(b[1] - a[1]).toFixed(2)})</text>`);
     }
     live.innerHTML = out.join('');
     coord();
@@ -1209,7 +1222,7 @@ const PcbView = (() => {
   const fit = () => { const S = Model.S; vp && vp.fit(S.board.w ? [0, 0, S.board.w, S.board.h] : [-30, -20, 30, 20], 4); };
   function exportSVG() {
     const S = Model.S;
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 ${S.board.w + 4} ${S.board.h + 4}" width="${(S.board.w + 4) * 10}" height="${(S.board.h + 4) * 10}" style="background:#000"><style>.fphit{fill:none}.trk{stroke-linecap:round}.selbox,.selline,.lblhit,.lblsize,.nethl,.outline-handles{display:none}</style><rect x="-2" y="-2" width="${S.board.w + 4}" height="${S.board.h + 4}" fill="#000"/>${world.innerHTML.replace(/<g id="pcbLive">.*?<\/g>$/, '')}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 ${S.board.w + 4} ${S.board.h + 4}" width="${(S.board.w + 4) * 10}" height="${(S.board.h + 4) * 10}" style="background:#000"><style>.fphit{fill:none}.trk{stroke-linecap:round}.selbox,.selline,.lblhit,.lblsize,.nethl,.outline-handles{display:none}</style><rect x="-2" y="-2" width="${S.board.w + 4}" height="${S.board.h + 4}" fill="#000"/><g transform="${unmirror(S.board.w / 2)}">${world.innerHTML.replace(/<g id="pcbLive">.*?<\/g>$/, '')}</g></svg>`;
   }
   // keep the item selection valid after undo/redo or external edits
   function validate() {

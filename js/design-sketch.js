@@ -19,7 +19,7 @@ const DesignSketch = (() => {
 
   function readFrame(view) {
     const r = $('designSketchInk').getBoundingClientRect();
-    const sketch = view === 'enc' ? EncView.sketchFrame() : [Pcb.vp?.cx,Pcb.vp?.cy,Pcb.vp?.s,PcbView.ui.active];
+    const sketch = view === 'enc' ? EncView.sketchFrame() : [Pcb.vp?.cx,Pcb.vp?.cy,Pcb.vp?.s,Pcb.vp?.xDirection,PcbView.ui.active];
     return JSON.stringify([r.left,r.top,r.width,r.height,sketch]);
   }
 

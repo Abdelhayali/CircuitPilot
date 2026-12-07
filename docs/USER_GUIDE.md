@@ -52,6 +52,8 @@ Each schematic tab has a sheet color. On a multi-sheet PCB, the same colors mark
 
 Use the **Track** tool for interactive routing. Start from a pad, use right-click or **V** to change layers with a via, and use **Space** to change the routing angle. In Select mode, **R** rotates the selected footprint or silkscreen label. The selected side and the available actions appear in the PCB tool panel.
 
+To inspect a board from underneath, select **Layers → Bot**, then turn on **Mirror view** in the PCB toolbar. Bottom silkscreen reads as it does on the physical board. The toggle affects the view and PCB SVG snapshots. Gerber and drill coordinates stay the same.
+
 ## Draw for AI
 
 Select **PCB → Draw for AI** or **Enclosure → Draw on enclosure**. Use **Point**, **Circle**, **Arrow**, **Box**, or **Pen**, then click **Attach marks**. Type what to change and send it in **Agent** mode.

@@ -498,6 +498,47 @@ const Pcb = (() => {
     }
     return out;
   }
+  // The same filled copper as hole-free pieces (EasyEDA Pro draws a fill path's inner rings as copper): each island is cut
+  // by vertical lines through every hole it has (one cell column per hole), and every piece is traced on its own. The
+  // pieces touch along the cuts, so together they are the island with its holes. Returns [ring, …], each one outer ring.
+  function pourFillPieces(pr, g = 0.1, margin = 0.08) {
+    const r = pourRaster(Object.assign({}, pr, { _margin: margin }), g), W = r.W, H = r.H, L = r.label, N = W * H, out = [];
+    // holes: cells off the copper that the outside cannot reach through edge-sharing cells
+    const outside = new Uint8Array(N), st = [];
+    for (let x = 0; x < W; x++) for (const y of [0, H - 1]) { const i = y * W + x; if (!L[i] && !outside[i]) { outside[i] = 1; st.push(i); } }
+    for (let y = 0; y < H; y++) for (const x of [0, W - 1]) { const i = y * W + x; if (!L[i] && !outside[i]) { outside[i] = 1; st.push(i); } }
+    while (st.length) { const i = st.pop(), x = i % W, y = (i / W) | 0; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const j = ny * W + nx; if (!L[j] && !outside[j]) { outside[j] = 1; st.push(j); } } }
+    // one cut per hole: right of the hole's middle column
+    const seen = new Uint8Array(N), cuts = new Set();
+    for (let i = 0; i < N; i++) if (!L[i] && !outside[i] && !seen[i]) {
+      const q = [i]; seen[i] = 1; let x0 = W, x1 = -1;
+      while (q.length) { const k = q.pop(), x = k % W, y = (k / W) | 0; x0 = Math.min(x0, x); x1 = Math.max(x1, x); for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue; const j = ny * W + nx; if (!L[j] && !outside[j] && !seen[j]) { seen[j] = 1; q.push(j); } } }
+      cuts.add((x0 + x1) >> 1);
+    }
+    const band = new Int32Array(W); { let b = 0; for (let x = 0; x < W; x++) { band[x] = b; if (cuts.has(x)) b++; } }
+    // trace the boundary of every (island, band) cell set; each closed loop is one piece
+    // (edges keyed by band too: two pieces meet at the cut corners, and a loop must not run on into its neighbour)
+    const key = (x, y, b) => (b * 4099 + x) * 100003 + y;
+    for (let k = 1; k <= r.islands; k++) {
+      const next = new Map(), edge = (b, x0, y0, x1, y1) => { const kk = key(x0, y0, b); let a = next.get(kk); if (!a) next.set(kk, a = []); a.push([x0, y0, x1, y1, b]); };
+      const isK = (x, y, b) => x >= 0 && y >= 0 && x < W && y < H && L[y * W + x] === k && band[x] === b;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        if (L[y * W + x] !== k) continue;
+        const b = band[x], X0 = 2 * x - 1, X1 = 2 * x + 1, Y0 = 2 * y - 1, Y1 = 2 * y + 1;
+        if (!isK(x, y - 1, b)) edge(b, X0, Y0, X1, Y0);
+        if (!isK(x + 1, y, b)) edge(b, X1, Y0, X1, Y1);
+        if (!isK(x, y + 1, b)) edge(b, X1, Y1, X0, Y1);
+        if (!isK(x - 1, y, b)) edge(b, X0, Y1, X0, Y0);
+      }
+      for (const [, list] of next) while (list.length) {
+        const e0 = list.pop(), ring = [[e0[0], e0[1]]]; let cx = e0[2], cy = e0[3], guard = 0;
+        while (!(cx === e0[0] && cy === e0[1]) && guard++ < 4e6) { ring.push([cx, cy]); const a = next.get(key(cx, cy, e0[4])); if (!a || !a.length) break; const e = a.pop(); cx = e[2]; cy = e[3]; }
+        const pts = ring.filter((q, i) => { const p0 = ring[(i - 1 + ring.length) % ring.length], p1 = ring[(i + 1) % ring.length]; return (q[0] - p0[0]) * (p1[1] - q[1]) !== (q[1] - p0[1]) * (p1[0] - q[0]); });
+        if (pts.length >= 3) out.push(pts.map(q => [+(q[0] * g / 2).toFixed(4), +(q[1] * g / 2).toFixed(4)]));
+      }
+    }
+    return out;
+  }
   const pourInfo = pr => { try { const r = pourRaster(pr); return { islands: r.islands, removed: r.removed, removed_mm2: r.removedArea }; } catch (e) { return {}; } };
   // pour templates: the project's pour recipe, re-applied after re-routing / outline changes (reroute does it by itself)
   function savePourTemplate() { const S = Model.S; S.pcb.pourTemplate = JSON.parse(JSON.stringify(S.pcb.pours || [])); return { saved: S.pcb.pourTemplate.length, pours: S.pcb.pourTemplate.map(describePour) }; }
@@ -4085,7 +4126,7 @@ const Pcb = (() => {
     const m = /^(?:CP-?)?([A-HJ-NP-Z2-9]{5})(?:-(\d+))?(?:\s*[-_ ]?\s*R(?:EV)?\s*(\d+))?$/i.exec(String(q || '').trim());
     return m ? { id: 'CP-' + m[1].toUpperCase(), pcb: m[2] ? +m[2] : null, rev: m[3] ? +m[3] : null } : null;
   }
-  return { stockCheck, unionPoly, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
+  return { stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
 })();
 
 // Minimal ZIP (store, no compression) writer.

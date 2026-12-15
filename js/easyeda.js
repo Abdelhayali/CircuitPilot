@@ -308,7 +308,7 @@ const EasyEDA = (() => {
     try { exportPcb.warnings = pourSplits(fills, idx); } catch (e) { }
     // 4 layers: the inner planes (In1 GND, In2 +3V3 …) as copper areas on Inner1 / Inner2 (21 / 22), one per board of a
     // panel, the outline moved in by the plane edge clearance (as in the Gerbers: edge clearance, at least 0.3 mm) and the
-    // inner keep-outs (antenna, break-off tab) cut out. No fill: EasyEDA fills them (Rebuild Copper Region, Shift+B)
+    // inner keep-outs (antenna, break-off tab) cut out. Filled as the outer pours are (Shift+B in EasyEDA refills them)
     const R4 = Pcb.rules(), innerL = +R4.layers === 4 ? ['In1', 'In2'] : [];
     if (innerL.length) {
       const pm = Pcb.planeMap(R4), edge = Math.max(+R4.edgeClearance || 0, 0.3), cl = Math.max(R4.clearance, +R4.pourClearance || 0, 0.2);
@@ -319,7 +319,12 @@ const EasyEDA = (() => {
         for (const o of outlines) {
           let pieces = [insetPoly(o, edge)].filter(q => q.length > 2);
           for (const k of kos) pieces = pieces.flatMap(q => diffPoly(q, k.pts));
-          for (const q of pieces) shapes.push(`COPPERAREA~1~${cuL(L)}~${clean(net)}~${q.map(v => X(v[0]) + ' ' + Y(v[1])).join(' ')}~${u(cl)}~solid~${id()}~direct~none~~0`);
+          for (const q of pieces) {
+            // the fill, so the plane shows at once: hole-free pieces (EasyEDA Pro fills a fill path's inner rings solid)
+            let fill = '';
+            try { const fp = Pcb.pourFillPieces({ net, layer: L, pts: q, clearance: cl }, fg, fm); if (fp.length) fill = JSON.stringify(fp.map(rg => ['M' + rg.map(v => X(v[0]) + ',' + Y(v[1])).join(' ') + 'z'])); } catch (e) { fill = ''; }
+            shapes.push(`COPPERAREA~1~${cuL(L)}~${clean(net)}~${q.map(v => X(v[0]) + ' ' + Y(v[1])).join(' ')}~${u(cl)}~solid~${id()}~direct~none~${fill}~0`);
+          }
         }
       }
     }

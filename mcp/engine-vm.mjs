@@ -58,7 +58,11 @@ export async function projectFiles(ctx, inc) {
         if (open) files['easyeda/WHICH-PCB.txt'] = 'This EasyEDA project is PCB ' + (open.index + 1) + ' "' + open.name + '" with schematic sheet ' + open.sheets.join(', ') + '. The design has ' + L.length + ' PCBs: open another one (select_pcb) and export again for it.\n';
         files[`easyeda/SCH_${base}.json`] = sch; files[`easyeda/PCB_${base}.json`] = pcb; files[`easyeda/RULES_${base}_EasyEDA-Pro.json`] = rules;
         files[`easyeda/${base}-easyeda.zip`] = await zip({ [`SCH_${base}.json`]: sch, [`PCB_${base}.json`]: pcb, [`RULES_${base}_EasyEDA-Pro.json`]: rules });
-        const rn = Pcb.easyedaRuleNote ? Pcb.easyedaRuleNote() : ''; if (rn) files['easyeda/EASYEDA-DRC-NOTE.txt'] = rn + '\n';
+        // 4 layers: the inner planes are copper areas without fill — EasyEDA fills them on Rebuild Copper Region
+        const pm = Pcb.rules().layers === 4 ? Pcb.planeMap() : null;
+        const planeNote = pm ? '4 layers: the inner planes (Inner1 ' + (pm.In1 || '-') + ', Inner2 ' + (pm.In2 || '-') + ') are copper areas, one per board, not yet filled: after the import press Shift+B (Rebuild Copper Region) to fill them, then run DRC.' : '';
+        if (open && planeNote) files['easyeda/WHICH-PCB.txt'] += planeNote + '\n';
+        const rn = Pcb.easyedaRuleNote ? Pcb.easyedaRuleNote() : ''; if (rn || planeNote) files['easyeda/EASYEDA-DRC-NOTE.txt'] = [rn, planeNote].filter(Boolean).join('\n') + '\n';
       } catch (e) { skipped.push('EasyEDA: ' + e.message); }
     }
   } else for (const k of ['gerbers', 'jlcpcb', 'enclosure', 'easyeda']) if (inc.has(k)) skipped.push(k + ': no PCB yet (generate_pcb)');

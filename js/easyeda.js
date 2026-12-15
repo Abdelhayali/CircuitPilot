@@ -181,13 +181,81 @@ const EasyEDA = (() => {
   // ---------- PCB export ----------
   // Same records the importer below reads. Footprints are written in full (pads in board coordinates), so EasyEDA needs no
   // library lookup; net names on pads, tracks, vias and pours are the schematic's net names.
+  // ---------- inner planes (4 layers): polygon helpers ----------
+  const pArea = P => { let a = 0; for (let i = 0, j = P.length - 1; i < P.length; j = i++) a += (P[j][0] + P[i][0]) * (P[j][1] - P[i][1]); return a / 2; };
+  const dedupe = P => { const o = []; for (const q of P) { const l = o[o.length - 1]; if (!l || Math.hypot(l[0] - q[0], l[1] - q[1]) > 1e-5) o.push(q); } while (o.length > 2 && Math.hypot(o[0][0] - o[o.length - 1][0], o[0][1] - o[o.length - 1][1]) <= 1e-5) o.pop(); return o; };
+  // the outline moved inwards by d (each edge shifted, neighbours meet at their crossing; collinear runs merged first)
+  function insetPoly(P0, d) {
+    let P = dedupe(P0);
+    P = P.filter((q, i) => { const a = P[(i - 1 + P.length) % P.length], b = P[(i + 1) % P.length]; return Math.abs((q[0] - a[0]) * (b[1] - q[1]) - (q[1] - a[1]) * (b[0] - q[0])) > 1e-9; });
+    if (P.length < 3) return [];
+    const s = pArea(P) > 0 ? -1 : 1, n = P.length, L = [];
+    for (let i = 0; i < n; i++) {   // inward normal of edge i (P[i] → P[i+1])
+      const a = P[i], b = P[(i + 1) % n], l = Math.hypot(b[0] - a[0], b[1] - a[1]), nx = -s * (b[1] - a[1]) / l, ny = s * (b[0] - a[0]) / l;
+      L.push([[a[0] + nx * d, a[1] + ny * d], [b[0] + nx * d, b[1] + ny * d]]);
+    }
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const [a, b] = L[(i - 1 + n) % n], [c, e] = L[i], r = [b[0] - a[0], b[1] - a[1]], q = [e[0] - c[0], e[1] - c[1]], den = r[0] * q[1] - r[1] * q[0];
+      if (Math.abs(den) < 1e-12 * Math.hypot(...r) * Math.hypot(...q)) { out.push(c); continue; }
+      const t = ((c[0] - a[0]) * q[1] - (c[1] - a[1]) * q[0]) / den; out.push([a[0] + t * r[0], a[1] + t * r[1]]);
+    }
+    return pArea(out) * pArea(P) > 0 ? dedupe(out) : [];
+  }
+  const inP = (x, y, P) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, yi] = P[i], [xj, yj] = P[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
+  // P minus Q (simple polygons): the pieces of P left, each a simple polygon. Q wholly inside P is first joined to P's
+  // outline by a thin slot, so the result needs no holes (a COPPERAREA has one outline)
+  function diffPoly(P, Q) {
+    P = dedupe(P); Q = dedupe(Q); if (P.length < 3 || Q.length < 3) return [P];
+    const X = (a, b, c, d) => { const r = [b[0] - a[0], b[1] - a[1]], s = [d[0] - c[0], d[1] - c[1]], den = r[0] * s[1] - r[1] * s[0]; if (Math.abs(den) < 1e-12) return null;
+      const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den, u = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den; return t > 1e-9 && t < 1 - 1e-9 && u > 1e-9 && u < 1 - 1e-9 ? { t, u, p: [a[0] + t * r[0], a[1] + t * r[1]] } : null; };
+    const LP = P.map(p => [{ p }]), LQ = Q.map(p => [{ p }]); let n = 0;
+    for (let i = 0; i < P.length; i++) for (let j = 0; j < Q.length; j++) {
+      const x = X(P[i], P[(i + 1) % P.length], Q[j], Q[(j + 1) % Q.length]); if (!x) continue;
+      const a = { p: x.p, t: x.t, id: n }, b = { p: x.p, t: x.u, id: n }; a.twin = b; b.twin = a; n++; LP[i].push(a); LQ[j].push(b);
+    }
+    if (!n) {
+      if (Q.every(q => inP(q[0], q[1], P))) {   // a hole: cut a 0.02 mm slot from the nearest point of its outline to P's
+        let best = null;
+        for (const q of Q.flatMap((c, j) => { const e = Q[(j + 1) % Q.length]; return [0.25, 0.5, 0.75].map(t => [c[0] + (e[0] - c[0]) * t, c[1] + (e[1] - c[1]) * t]); })) for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length], dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))), f = [a[0] + t * dx, a[1] + t * dy], dd = Math.hypot(f[0] - q[0], f[1] - q[1]); if (!best || dd < best.dd) best = { q, f, dd }; }
+        const dx = best.f[0] - best.q[0], dy = best.f[1] - best.q[1], l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l, w = 0.01, ext = 0.05;
+        const a0 = [best.q[0] - ux * ext, best.q[1] - uy * ext], a1 = [best.f[0] + ux * ext, best.f[1] + uy * ext];
+        const slot = [[a0[0] - uy * w, a0[1] + ux * w], [a1[0] - uy * w, a1[1] + ux * w], [a1[0] + uy * w, a1[1] - ux * w], [a0[0] + uy * w, a0[1] - ux * w]];
+        const U = Pcb.unionPoly ? Pcb.unionPoly(Q, slot) : null;
+        return U && U.length > 2 ? diffPoly(P, U) : [P];
+      }
+      return P.every(q => inP(q[0], q[1], Q)) ? [] : [P];   // P inside Q: nothing left; apart: P unchanged
+    }
+    const flat = L => { const out = []; for (const seg of L) { const [v, ...xs] = seg; out.push(v); xs.sort((a, b) => a.t - b.t).forEach(x => out.push(x)); } out.forEach((v, k) => { v.k = k; v.list = out; }); return out; };
+    const FP = flat(LP); flat(LQ);
+    const nxt = (v, dir) => v.list[(v.k + dir + v.list.length) % v.list.length], mid = (a, b) => [(a.p[0] + b.p[0]) / 2, (a.p[1] + b.p[1]) / 2];
+    const pieces = [], used = new Set();
+    for (const s of FP) {
+      if (s.id == null || used.has(s.id)) continue;
+      const m = mid(s, nxt(s, 1)); if (inP(m[0], m[1], Q)) continue;   // start where P leaves Q
+      const out = []; let v = s, onP = true, dir = 1, guard = 0;
+      do {
+        out.push(v.p); if (v.id != null) used.add(v.id);
+        let w = nxt(v, dir);
+        if (w.id != null && w !== s && w.twin !== s) {
+          out.push(w.p); used.add(w.id); w = w.twin; onP = !onP;
+          if (onP) dir = 1; else { const f = nxt(w, 1), mm = mid(w, f); dir = inP(mm[0], mm[1], P) ? 1 : -1; }   // along Q: the way that stays inside P
+          v = w; continue;
+        }
+        v = w;
+      } while (v !== s && v.twin !== s && ++guard < 50000);
+      const c = dedupe(out); if (c.length > 2 && Math.abs(pArea(c)) > 1e-4) pieces.push(c);
+    }
+    return pieces;
+  }
+
   function exportPcb(ids = {}) {
     const S = Model.S, idx = Model.pinIndex(), cs = Pcb.placed();
     if (!cs.length || !S.board.w) throw new Error('No PCB yet: create the PCB first (PCB tab)');
     const OX = 4000, OY = 3000, u = v => n2(v / U), X = x => n2(OX + x / U), Y = y => n2(OY + y / U);
     let gid = 0; const id = () => 'gge' + (++gid).toString(36) + 'cp';
     const clean = s => String(s == null ? '' : s).replace(/[~`#@$^]/g, '_');
-    const shapes = [], cuL = l => l === 'B' ? 2 : 1, dn = v => Math.floor(v / U * 100 + 1e-6) / 100;   // minimums: rounded down
+    const shapes = [], cuL = l => l === 'B' ? 2 : /^In\d+$/.test(l || '') ? 20 + +l.slice(2) : 1, dn = v => Math.floor(v / U * 100 + 1e-6) / 100;   // minimums: rounded down
     for (const c of cs) {
       const lib = c.type === 'part' ? S.lib[c.lcsc] : null, bot = Pcb.isBottom(c), lcsc = Model.lcscOf(c);
       const link = (lcsc && ids[lcsc]) || null;   // the EasyEDA library footprint the schematic symbol points to
@@ -238,6 +306,23 @@ const EasyEDA = (() => {
       shapes.push(`COPPERAREA~${u(0.254)}~${cuL(p.layer)}~${clean(p.net)}~${pts.map(q => X(q[0]) + ' ' + Y(q[1])).join(' ')}~${u(Math.max(Pcb.pourCl(Pcb.rules(), p), holeCl))}~solid~${id()}~direct~none~${fill}~0`);
     }
     try { exportPcb.warnings = pourSplits(fills, idx); } catch (e) { }
+    // 4 layers: the inner planes (In1 GND, In2 +3V3 …) as copper areas on Inner1 / Inner2 (21 / 22), one per board of a
+    // panel, the outline moved in by the plane edge clearance (as in the Gerbers: edge clearance, at least 0.3 mm) and the
+    // inner keep-outs (antenna, break-off tab) cut out. No fill: EasyEDA fills them (Rebuild Copper Region, Shift+B)
+    const R4 = Pcb.rules(), innerL = +R4.layers === 4 ? ['In1', 'In2'] : [];
+    if (innerL.length) {
+      const pm = Pcb.planeMap(R4), edge = Math.max(+R4.edgeClearance || 0, 0.3), cl = Math.max(R4.clearance, +R4.pourClearance || 0, 0.2);
+      const regs = (Pcb.boardRegions ? Pcb.boardRegions() : []).filter(r => r.poly && r.poly.length > 2), outlines = regs.length > 1 ? regs.map(r => r.poly) : [Pcb.boardPoly()];
+      for (const L of innerL) {
+        const net = pm[L]; if (!net || !S.nets[net]) continue;
+        const kos = Pcb.keepouts().filter(k => k.pours !== false && k.pts && k.pts.length > 2 && (k.layer === 'all' || k.layer === L || k.layer === 'inner'));
+        for (const o of outlines) {
+          let pieces = [insetPoly(o, edge)].filter(q => q.length > 2);
+          for (const k of kos) pieces = pieces.flatMap(q => diffPoly(q, k.pts));
+          for (const q of pieces) shapes.push(`COPPERAREA~1~${cuL(L)}~${clean(net)}~${q.map(v => X(v[0]) + ' ' + Y(v[1])).join(' ')}~${u(cl)}~solid~${id()}~direct~none~~0`);
+        }
+      }
+    }
     // free silkscreen text and the board name as silkscreen lines — the same strokes as the Gerber silkscreen. As TEXT
     // objects EasyEDA Pro wanted a font it does not have, and a stroke path came out filled (blobs)
     for (const side of ['F', 'B']) for (const l of Pcb.silkLabels(side)) {
@@ -248,7 +333,7 @@ const EasyEDA = (() => {
     shapes.push(`TRACK~1~10~~${loop.map(q => X(q[0]) + ' ' + Y(q[1])).join(' ')}~${id()}~0`);
     const layers = ['1~TopLayer~#FF0000~true~true~true~', '2~BottomLayer~#0000FF~true~false~true~', '3~TopSilkLayer~#FFCC00~true~false~true~', '4~BottomSilkLayer~#66CC33~true~false~true~',
       '5~TopPasteMaskLayer~#808080~true~false~true~', '6~BottomPasteMaskLayer~#800000~true~false~true~', '7~TopSolderMaskLayer~#800080~true~false~true~0.3', '8~BottomSolderMaskLayer~#AA00FF~true~false~true~0.3',
-      '10~BoardOutLine~#FF00FF~true~false~true~', '11~Multi-Layer~#C0C0C0~true~false~true~', '12~Document~#FFFFFF~true~false~true~', '13~TopAssembly~#33CC99~false~false~false~', '14~BottomAssembly~#5555FF~false~false~false~'];
+      ...(+Pcb.rules().layers === 4 ? ['21~Inner1~#999966~true~false~true~', '22~Inner2~#008000~true~false~true~'] : []), '10~BoardOutLine~#FF00FF~true~false~true~', '11~Multi-Layer~#C0C0C0~true~false~true~', '12~Document~#FFFFFF~true~false~true~', '13~TopAssembly~#33CC99~false~false~false~', '14~BottomAssembly~#5555FF~false~false~false~'];
     const bw = u(S.board.w), bh = u(S.board.h);
     return JSON.stringify({
       head: { docType: '3', editorVersion: '6.5.22', newgId: true, c_para: {}, x: OX, y: OY, hasIdFlag: true, importFlag: 0, transformList: '', title: (S.name || 'PCB') + ' PCB' },

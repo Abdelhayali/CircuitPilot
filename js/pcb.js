@@ -380,14 +380,26 @@ const Pcb = (() => {
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = y * W + x; if (ok[i] && shapeDist({ k: 'circ', c: [x * gStep, y * gStep], r: 0 }, sh) < r) ok[i] = 0; }
     };
     const L2 = cuL(R);
+    // an inner plane (pr.plane, EasyEDA export): the same anti-pads as the Gerber In1 / In2 planes — other nets' vias ring +
+    // clearance (at least the inner via-hole minimum), plated pads their larger side + clearance (at least the inner
+    // plated-hole minimum), mounting holes at least 0.3 mm; the pour's _margin on top
+    if (pr.plane) {
+      const m = +pr._margin || 0, vIn = Math.max(viaHoleGap(R), +R.minInnerViaToCopper || 0.2), pIn = Math.max(pthHoleGap(R), +R.minInnerPthToCopper || 0.3), dot = (x, y, r) => block({ k: 'circ', c: [x, y], r: 0 }, r + m);
+      for (const c of placed()) for (const q of padsOf(c, idx)) if (q.drill && q.net !== pr.net) dot(q.x, q.y, Math.max(Math.max(q.w, q.h) / 2 + cl - m, q.drill / 2 + pIn));
+      for (const v of S.pcb.vias) if (v.net !== pr.net) dot(v.x, v.y, Math.max(v.d / 2 + cl - m, (+v.drill || 0) / 2 + vIn));
+      for (const h of S.pcb.holes || []) dot(h.x, h.y, h.d / 2 + Math.max(cl - m, 0.3));
+    } else {
     for (const c of placed()) for (const q of padsOf(c, idx)) if (q.net !== pr.net && padCu(q, L2).includes(pr.layer)) { block(padShape(q), cl); if (q.drill && q.drill / 2 + pthHoleGap(R) > cl) block({ k: 'circ', c: [q.x, q.y], r: q.drill / 2 + pthHoleGap(R) - cl }, cl); }
     for (const t of S.pcb.traces) if (t.net !== pr.net && t.layer === pr.layer) for (let i = 1; i < t.pts.length; i++) block({ k: 'seg', a: t.pts[i - 1], b: t.pts[i], r: t.w / 2 }, cl);
     for (const v of S.pcb.vias) if (v.net !== pr.net) block({ k: 'circ', c: [v.x, v.y], r: Math.max(v.d / 2, (+v.drill || 0) / 2 + viaHoleGap(R) - cl) }, cl);
     for (const h of S.pcb.holes || []) block({ k: 'circ', c: [h.x, h.y], r: h.d / 2 }, cl);
-    for (const k of pourKeepouts(pr.layer)) {
-      const b = koBox(k), x0 = Math.max(0, Math.floor(b[0] / gStep) - 1), x1 = Math.min(W - 1, Math.ceil(b[2] / gStep) + 1), y0 = Math.max(0, Math.floor(b[1] / gStep) - 1), y1 = Math.min(H - 1, Math.ceil(b[3] / gStep) + 1);
-      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (koDist(k, x * gStep, y * gStep) < gStep * 0.5) ok[y * W + x] = 0;
     }
+    for (const k of pr.plane ? keepouts().filter(k => k.pours !== false && k.pts && k.pts.length > 2 && koOn(k, pr.layer)) : pourKeepouts(pr.layer)) {
+      const b = koBox(k), x0 = Math.max(0, Math.floor(b[0] / gStep) - 1), x1 = Math.min(W - 1, Math.ceil(b[2] / gStep) + 1), y0 = Math.max(0, Math.floor(b[1] / gStep) - 1), y1 = Math.min(H - 1, Math.ceil(b[3] / gStep) + 1);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (koDist(k, x * gStep, y * gStep) < (pr.plane ? Math.max(gStep * 0.5, +pr._margin || 0) : gStep * 0.5)) ok[y * W + x] = 0;
+    }
+    // a plane: the traced cell corners stay inside its outline too (the outline already keeps the plane edge clearance)
+    if (pr.plane) for (let i = 0; i < poly.length; i++) block({ k: 'seg', a: poly[i], b: poly[(i + 1) % poly.length], r: 0 }, +pr._margin || 0);
     for (const o of higherPours(pr)) { const pl = pourPoly(o), keep = ok.slice(); ok.fill(0); fill(pl, 1); for (let i = 0; i < N; i++) ok[i] = keep[i] && !ok[i] ? 1 : 0; for (let i = 0; i < pl.length; i++) block({ k: 'seg', a: pl[i], b: pl[(i + 1) % pl.length], r: 0 }, cl); }
     // board edge clearance
     for (let i = 0; i < bpoly.length; i++) block({ k: 'seg', a: bpoly[i], b: bpoly[(i + 1) % bpoly.length], r: 0 }, R.edgeClearance + (+pr._margin || 0));
@@ -532,7 +544,11 @@ const Pcb = (() => {
       }
       for (const [, list] of next) while (list.length) {
         const e0 = list.pop(), ring = [[e0[0], e0[1]]]; let cx = e0[2], cy = e0[3], guard = 0;
-        while (!(cx === e0[0] && cy === e0[1]) && guard++ < 4e6) { ring.push([cx, cy]); const a = next.get(key(cx, cy, e0[4])); if (!a || !a.length) break; const e = a.pop(); cx = e[2]; cy = e[3]; }
+        while (!(cx === e0[0] && cy === e0[1]) && guard++ < 4e6) { const a = next.get(key(cx, cy, e0[4])); if (!a || !a.length) break;
+          // where two corners of the piece touch: take the right turn (copper is on the right), so each lobe is its own simple ring
+          const p0 = ring[ring.length - 1], dx = Math.sign(cx - p0[0]), dy = Math.sign(cy - p0[1]);
+          let bi = 0, bs = -9; a.forEach((e, i) => { const ex = Math.sign(e[2] - e[0]), ey = Math.sign(e[3] - e[1]), sc = ex === -dy && ey === dx ? 2 : ex === dx && ey === dy ? 1 : 0; if (sc > bs) { bs = sc; bi = i; } });
+          const e = a.splice(bi, 1)[0]; ring.push([cx, cy]); cx = e[2]; cy = e[3]; }
         const pts = ring.filter((q, i) => { const p0 = ring[(i - 1 + ring.length) % ring.length], p1 = ring[(i + 1) % ring.length]; return (q[0] - p0[0]) * (p1[1] - q[1]) !== (q[1] - p0[1]) * (p1[0] - q[0]); });
         if (pts.length >= 3) out.push(pts.map(q => [+(q[0] * g / 2).toFixed(4), +(q[1] * g / 2).toFixed(4)]));
       }

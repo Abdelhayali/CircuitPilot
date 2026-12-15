@@ -322,7 +322,7 @@ const EasyEDA = (() => {
           for (const q of pieces) {
             // the fill, so the plane shows at once: hole-free pieces (EasyEDA Pro fills a fill path's inner rings solid)
             let fill = '';
-            try { const fp = Pcb.pourFillPieces({ net, layer: L, pts: q, clearance: cl }, fg, fm); if (fp.length) fill = JSON.stringify(fp.map(rg => ['M' + rg.map(v => X(v[0]) + ',' + Y(v[1])).join(' ') + 'z'])); } catch (e) { fill = ''; }
+            try { const fp = Pcb.pourFillPieces({ net, layer: L, pts: q, clearance: cl, plane: true }, 0.05, 0.04); if (fp.length) fill = JSON.stringify(fp.map(rg => ['M' + rg.map(v => X(v[0]) + ',' + Y(v[1])).join(' ') + 'z'])); } catch (e) { fill = ''; }
             shapes.push(`COPPERAREA~1~${cuL(L)}~${clean(net)}~${q.map(v => X(v[0]) + ' ' + Y(v[1])).join(' ')}~${u(cl)}~solid~${id()}~direct~none~${fill}~0`);
           }
         }

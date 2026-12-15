@@ -60,7 +60,7 @@ export async function projectFiles(ctx, inc) {
         files[`easyeda/${base}-easyeda.zip`] = await zip({ [`SCH_${base}.json`]: sch, [`PCB_${base}.json`]: pcb, [`RULES_${base}_EasyEDA-Pro.json`]: rules });
         // 4 layers: the inner planes are filled copper areas (EasyEDA refills them on Rebuild Copper Region)
         const pm = Pcb.rules().layers === 4 ? Pcb.planeMap() : null;
-        const planeNote = pm ? '4 layers: the inner planes (Inner1 ' + (pm.In1 || '-') + ', Inner2 ' + (pm.In2 || '-') + ') are filled copper areas, one per board, and show filled after the import. After edits in EasyEDA press Shift+B (Rebuild Copper Region) to refill them, then run DRC.' : '';
+        const planeNote = pm ? '4 layers: the inner planes (Inner1 ' + (pm.In1 || '-') + ', Inner2 ' + (pm.In2 || '-') + ') are filled copper areas, one per board. Import in EasyEDA Pro with File → Import → EasyEDA (Standard), then import the RULES_…_EasyEDA-Pro.json under Design → Design Rule and run DRC. Do not press Shift+B (Rebuild Copper Region): the planes are already filled to match the Gerbers, and a rebuild refills them with EasyEDA\'s own rules.' + (Pcb.boardRegions && Pcb.boardRegions().length > 1 ? ' This is a panel of ' + Pcb.boardRegions().length + ' boards: DRC then reports GND / ' + (pm.In2 || 'power') + ' as disconnected between the boards — expected, the boards are joined only by the break-off tab.' : '') : '';
         if (open && planeNote) files['easyeda/WHICH-PCB.txt'] += planeNote + '\n';
         const rn = Pcb.easyedaRuleNote ? Pcb.easyedaRuleNote() : ''; if (rn || planeNote) files['easyeda/EASYEDA-DRC-NOTE.txt'] = [rn, planeNote].filter(Boolean).join('\n') + '\n';
       } catch (e) { skipped.push('EasyEDA: ' + e.message); }

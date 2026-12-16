@@ -338,7 +338,7 @@ const Enclosure = (() => {
       // design shapes placed by hand (Design editor, Tinkercad style): applied on top of the script's parts
       if (k === 'shapes') { if (!Array.isArray(v)) throw new Error('shapes must be a list of {type, pos, size, …}'); cur.shapes = JSON.parse(JSON.stringify(v)); continue; }
       if (k === 'battery') { if (v) battery(v); cur.battery = !v ? '' : typeof v === 'object' ? v : battery(v).id === 'custom' ? v : battery(v).id; continue; }
-      if (k === 'process') { if (!['mjf', 'sls', 'sla', 'fdm'].includes(v)) throw new Error('process must be mjf, sls, sla or fdm'); cur.process = v; continue; }
+      if (k === 'process') { if (!['mjf', 'sls', 'sla', 'fdm', 'slm-316l', 'slm-ti', 'slm-al'].includes(v)) throw new Error('process must be mjf, sls, sla, fdm, slm-316l, slm-ti or slm-al'); cur.process = v; continue; }
       if (k === 'batteryPlace') { if (!['under', 'beside', 'above'].includes(v)) throw new Error('batteryPlace must be under, beside or above'); cur.batteryPlace = v; continue; }
       if (!(k in DEFAULTS)) throw new Error(`Unknown enclosure parameter "${k}". Known: mode, script, ${Object.keys(DEFAULTS).join(', ')}`);
       if (k === 'partBodies' || k === 'rules') { cur[k] = Object.assign({}, cur[k] || {}); for (const [r, h] of Object.entries(v || {})) { if (h == null || h === '') delete cur[k][r]; else cur[k][r] = h; } continue; }

@@ -293,6 +293,9 @@ const Pcb = (() => {
     }
     return [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(q => q.map(v => +v.toFixed(3)));
   }
+  // what a keep-out's layer means, in the words the tools use (all / inner / In1 / In2 were reported as "top")
+  const keepoutLayerName = l => ({ F: 'top', B: 'bottom', both: 'both', all: 'all', inner: 'inner', In1: 'In1', In2: 'In2' })[l || 'both'] || String(l);
+  const keepoutLayers = l => cuL(rules()).filter(L => koOn({ layer: l }, L));
   const koOn = (k, layer) => k.layer === 'both' && !/^In/.test(layer) || !k.layer && !/^In/.test(layer) || k.layer === 'all' || k.layer === layer || (k.layer === 'inner' && /^In/.test(layer));
   // distance from a point to the keep-out (0 inside)
   function koDist(k, x, y) {
@@ -340,7 +343,7 @@ const Pcb = (() => {
     S.pcb.keepouts = ((S.pcb && S.pcb.keepouts) || []).concat([k]);
     // what is inside already (the router avoids it from now on; DRC reports it)
     const inside = drc().violations.filter(v => v.type === 'keepout' && v.msg.includes(`"${k.name}"`)).map(v => v.msg).slice(0, 20);
-    return { index: S.pcb.keepouts.length - 1, keepout: k, already_inside: inside, note: inside.length ? 'Copper or parts are inside — re-route (route_pcb) or move them' : undefined };
+    return { index: S.pcb.keepouts.length - 1, keepout: Object.assign({}, k, { layer: keepoutLayerName(k.layer) }), layers_cleared: keepoutLayers(k.layer), already_inside: inside, note: inside.length ? 'Copper or parts are inside — re-route (route_pcb) or move them' : undefined };
   }
   function removeKeepout(o = {}) {
     const S = Model.S, K = (S.pcb && S.pcb.keepouts) || [], n = K.length;
@@ -1013,7 +1016,8 @@ const Pcb = (() => {
     S.sheets = S.sheets.map(x => Object.assign({}, x)); S.sheets.push(Object.assign({ name: String(B.name || 'Merged').slice(0, 40) }, pcbCount() > 1 ? { pcb: activePcb() } : {}));
     const sheet = S.sheets.length - 1, map = {};
     for (const c0 of B.comps) {
-      const c = JSON.parse(JSON.stringify(c0)), prefix = c0.ref.replace(/d+$/, '') || 'U';
+      // clash: the next free number of the same letters (R16 → R23; "R16-Fixed" → R24, never "R16-Fixe1")
+      const c = JSON.parse(JSON.stringify(c0)), prefix = (/^[A-Za-z]+/.exec(c0.ref) || ['U'])[0].toUpperCase();
       c.ref = Model.comp(c0.ref) ? Model.nextRef(prefix) : c0.ref; map[c0.ref] = c.ref; c.sheet = sheet;
       if (c.pcb) { const [x, y] = T([c.pcb.x, c.pcb.y]); c.pcb.x = x; c.pcb.y = y; }
       S.components.push(c);
@@ -2001,7 +2005,7 @@ const Pcb = (() => {
     if (u.preset) {   // a preset sets the sizes and fab minimums; settings that are not sizes stay
       if (!RULE_PRESETS[u.preset]) throw new Error(`Unknown preset "${u.preset}". Presets: ${Object.keys(RULE_PRESETS).join(', ')}`);
       if (u.preset === 'pcb_blank_cnc' && !Model.S.board.stock) throw new Error('Map this PCB to a factory blank before using its two-sided CNC rules.');
-      const keep = {}; for (const k of ['trackStyle', 'noViaInPad', 'viaInPad', 'warnUnderMetal', 'pourMinArea', 'routeTime', 'powerWider', 'epKeepout', 'pourUnderSmd', 'smdPadRelief']) if (base[k] != null) keep[k] = base[k];
+      const keep = {}; for (const k of ['trackStyle', 'noViaInPad', 'viaInPad', 'viaInPadRefs', 'warnUnderMetal', 'pourMinArea', 'routeTime', 'powerWider', 'epKeepout', 'pourUnderSmd', 'smdPadRelief']) if (base[k] != null) keep[k] = base[k];
       base = Object.assign({ preset: u.preset, netWidths: base.netWidths || {} }, keep);
     }
     const next = Object.assign({}, base);
@@ -2016,6 +2020,13 @@ const Pcb = (() => {
     if (u.powerWider != null) next.powerWider = !!u.powerWider;
     // allowing via-in-pad switches the strict rule off, and the other way round
     if (u.noViaInPad != null) next.noViaInPad = !!u.noViaInPad;
+    // via-in-pad for named parts only (fine-pitch BGA / aQFN escape: the inner pads have no other way out); every other
+    // part keeps the strict rule. The fab must fill and cap those vias (JLCPCB: via-in-pad / POFV option)
+    if (u.viaInPadRefs != null) {
+      const L = (Array.isArray(u.viaInPadRefs) ? u.viaInPadRefs : String(u.viaInPadRefs).split(/[\s,]+/)).map(r => String(r).trim()).filter(Boolean);
+      for (const r of L) if (!Model.comp(r)) throw new Error('viaInPadRefs: no part ' + r);
+      if (L.length) next.viaInPadRefs = L.map(r => Model.comp(r).ref); else delete next.viaInPadRefs;
+    }
     if (u.viaInPad != null) next.viaInPad = !!u.viaInPad;
     if (next.viaInPad && (next.noViaInPad ?? true)) { if (u.viaInPad === true && u.noViaInPad !== true) next.noViaInPad = false; else next.viaInPad = false; }   // the strict rule is on unless switched off
     if (u.warnUnderMetal != null) next.warnUnderMetal = !!u.warnUnderMetal;
@@ -2077,20 +2088,26 @@ const Pcb = (() => {
       const c = connectivity()[net]; if (!c) continue;
       const on = new Set(c.onPlane || []), todo = c.pads.filter(p => !p.drill && !on.has(p.key)), failed = [];
       let made = 0;
-      for (const p of todo) { try { viaNear({ near: p.key, net, max_distance: o.max_distance }, R); made++; } catch (e) { failed.push(p.key + ': ' + e.message.split(' — ')[0]); } }
+      for (const p of todo) { if (o.deadline != null && Date.now() >= o.deadline) { failed.push(p.key + ': time limit reached'); continue; } try { viaNear({ near: p.key, net, max_distance: o.max_distance }, R); made++; } catch (e) { failed.push(p.key + ': ' + e.message.split(' — ')[0]); } }
       out.push({ net, vias: made, failed });
     }
     return out;
   }
   function route(opt = {}) {
     const t0 = Date.now(), S = Model.S;
+    // ONE deadline for the whole call (time_limit_s, else the routeTime rule): every pass, fan-out and repair stops at it,
+    // and nets still open then are reported as failed (before, the first two passes ignored the budget)
+    if (opt.deadline == null) opt = Object.assign({}, opt, { deadline: t0 + 1000 * Math.max(1, +(opt.time_limit_s ?? opt.timeLimit ?? rules().routeTime ?? 90)) });
     const expired = () => opt.deadline != null && Date.now() >= opt.deadline;
     const fixed = t => t.manual || (opt.preserveFixed && (t.locked || t.thermal));
     stockCheck();
     // 4 layers: the plane pads' vias first, then the signals around them; pads still cut off get a wider search after
-    const fan = rules().layers === 4 && !opt.onlyNets ? planeFanout() : null;
-    let r = routeOnce(opt);
-    if (fan) { const again = planeFanout({ max_distance: 5 }); r.planes = fan.map((x, i) => Object.assign({}, x, { vias: x.vias + ((again[i] || {}).vias || 0), failed: (again[i] || {}).failed || [] })); }
+    const stage = {}, mark = k => { stage[k] = +((Date.now() - t0) / 1000).toFixed(1); };
+    // the plane fan-out gets at most 30 % of the budget (each via search is slow on a big board): the rest is for the tracks
+    const fanEnd = Math.min(opt.deadline, t0 + 0.3 * (opt.deadline - t0));
+    const fan = rules().layers === 4 && !opt.onlyNets ? planeFanout({ deadline: fanEnd }) : null; mark('fanout');
+    let r = routeOnce(opt); mark('route');
+    if (fan) { const again = expired() ? [] : planeFanout({ max_distance: 5, deadline: opt.deadline }); r.planes = fan.map((x, i) => Object.assign({}, x, { vias: x.vias + ((again[i] || {}).vias || 0), failed: (again[i] || {}).failed || [] })); }
     // Copper pours: pads joined through a pour before routing can be cut off once tracks split the pour into
     // islands. Re-check the poured nets and connect the pieces (tracks, or vias down to the other layer's pour).
     // Also a safety net for every net: the exact geometry decides what is connected, so anything the grid router
@@ -2121,6 +2138,7 @@ const Pcb = (() => {
         else { const st = status(); r = Object.assign({}, r, { routed: st.routed, failed: st.unrouted, vias: S.pcb.vias.length, clearance_repaired: nets }); }
       }
     }
+    mark('repairs'); r.stages_s = stage;
     if (r.via_in_pad && r.via_in_pad.length) r.note = 'Via on an SMD pin was needed for: ' + r.via_in_pad.join(', ') + ' (DRC warning). Adjust placement or give the router more room to avoid it.';
     // why each net that is still open failed
     if (r.failed && r.failed.length) {
@@ -2376,7 +2394,7 @@ const Pcb = (() => {
           // drill-to-drill spacing applies to our own through-hole pads too
           if (p.drill) { const nr = p.near, hole = R.viaDrill / 2 + R.minHoleToHole; for (let k = 0; k < nr.length; k += 3) if (nr[k + 2] < hole) blockV[nr[k]] = 1; }
           // (a net allowed via-in-pad as a last resort pays a heavy cost for it, so it is used only where unavoidable)
-          if (!p.drill && !R.viaInPad) {
+          if (!p.drill && !R.viaInPad && !(R.viaInPadRefs || []).includes(p.ref)) {
             const big = p.ep && !R.noViaInPad && Math.min(p.w, p.h) >= 2 * R.viaDiameter + 0.4, nr = p.near, last = vip.has(id);
             for (let k = 0; k < nr.length; k += 3) {
               const i = nr[k]; if (nr[k + 1] >= vr + 0.05) continue;
@@ -2752,6 +2770,7 @@ const Pcb = (() => {
     // locked copper, keep-outs, the board edge) and whether a via fits beside the pad at all
     const reasonFor = n => {
       const r = result[n], miss = (r && r.unreached) || [];
+      if (!r && Date.now() >= deadline) return `time limit (${(budget / 1000).toFixed(0)} s) reached before this net was tried — raise time_limit_s, or route it on its own (route_pcb {nets: ["${n}"]})`;
       const pads = allPads.filter(p => miss.includes(p.key)).slice(0, 3);
       const near = pads.map(p => {
         const out = [], reach = Math.max(p.w, p.h) / 2 + R.traceWidth + R.clearance + 0.25;
@@ -2778,6 +2797,9 @@ const Pcb = (() => {
           via = true;
         }
         if (!via && L > 1) out.push('no room for a via beside it');
+        // an inner pad of a dense chip (BGA / aQFN: pads all round it): only a via in the pad gets it out on 2 routing layers
+        const sib = allPads.filter(q => q.ref === p.ref && !q.drill);
+        if (!via && sib.length >= 24 && !(R.viaInPadRefs || []).includes(p.ref)) out.push(`inner pad of ${p.ref} — allow vias in its pads: set_design_rules {viaInPadRefs: ["${p.ref}"]} (filled + capped vias at the fab)`);
         return `${p.key}: ${out.length ? out.join(', ') : 'tracks of other nets'}`;
       });
       const head = hard.has(n) ? 'no path even with the other routed nets ignored' : 'no room left between the tracks of the other nets';
@@ -2911,6 +2933,10 @@ const Pcb = (() => {
       // via on an SMD pad of its own net: solder wicks into the hole (needs filled/capped vias at the fab)
       if (!R.viaInPad) for (const c of cs) for (const p of padsOf(c, idx)) {
         if (p.drill || p.net !== v.net || padDist(p, v.x, v.y) >= v.d / 2) continue;
+        if ((R.viaInPadRefs || []).includes(c.ref)) {   // allowed for this part: one note per part about filled vias
+          if (!costWarned.has('vip:' + c.ref)) { costWarned.add('vip:' + c.ref); add('via-in-pad-filled', `Vias in the pads of ${c.ref} (rule viaInPadRefs): order them filled and capped (JLCPCB: "via-in-pad" / POFV option), or solder wicks away from the pads`, v.x, v.y, 'warning'); }
+          continue;
+        }
         const big = p.ep && !R.noViaInPad && Math.min(p.w, p.h) >= 2 * v.d + 0.4, depth = Math.min(p.w / 2 - Math.abs(v.x - p.x), p.h / 2 - Math.abs(v.y - p.y));
         if (big && depth >= v.d / 2 + 0.15) continue; // thermal via well inside an exposed pad
         if (v.thermal && p.ep && depth >= v.d / 2 + 0.1) continue;   // placed by add_thermal_vias
@@ -3820,7 +3846,8 @@ const Pcb = (() => {
     });
     const mexp = Math.max(0, +rules().maskExpansion || 0);
     const mask = (layer, func) => file(func, (A, b) => { for (const p of pads) if (onLayer(p, layer)) { b.push(A(padAp(p, 2 * mexp)) + '*'); b.push(X(p.x, p.y) + 'D03*'); } strokeLines(A, b, X, layer + 'M'); });
-    const paste = (layer, func) => file(func, (A, b) => { for (const p of pads) if (!p.drill && (p.layer || 'F') === layer) { b.push(A(padAp(p)) + '*'); b.push(X(p.x, p.y) + 'D03*'); } });
+    const noPaste = p => { const c = Model.comp(p.ref), np = c && c.pcb && c.pcb.noPaste; return !!np && (np === 'all' || np.includes(String(p.num))); };
+    const paste = (layer, func) => file(func, (A, b) => { for (const p of pads) if (!p.drill && (p.layer || 'F') === layer && !noPaste(p)) { b.push(A(padAp(p)) + '*'); b.push(X(p.x, p.y) + 'D03*'); } });
     const rectPath = (b, x0, y0, x1, y1) => { b.push(X(x0, y0) + 'D02*'); b.push(X(x1, y0) + 'D01*'); b.push(X(x1, y1) + 'D01*'); b.push(X(x0, y1) + 'D01*'); b.push(X(x0, y0) + 'D01*'); };
     const silk = side => (A, b) => {
       b.push(A('C,0.150000') + '*'); for (const c of cs) if ((isBottom(c) ? 'B' : 'F') === side) { const bb = fpBox(c); rectPath(b, bb[0], bb[1], bb[2], bb[3]); }
@@ -4142,7 +4169,34 @@ const Pcb = (() => {
     const m = /^(?:CP-?)?([A-HJ-NP-Z2-9]{5})(?:-(\d+))?(?:\s*[-_ ]?\s*R(?:EV)?\s*(\d+))?$/i.exec(String(q || '').trim());
     return m ? { id: 'CP-' + m[1].toUpperCase(), pcb: m[2] ? +m[2] : null, rev: m[3] ? +m[3] : null } : null;
   }
-  return { stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
+  // Pads hidden under a part (bottom-terminated: module pads under the body, QFN paddles): what JLCPCB asks about before
+  // assembly. A pad is hidden when it lies inside the part's pad area, at least 0.8 mm from its edge.
+  function assemblyReport(refs) {
+    const idx = Model.pinIndex(), want = refs && refs.length ? new Set(refs.map(r => (Model.comp(r) || {}).ref || r)) : null, out = [];
+    for (const c of placed()) {
+      if (want && !want.has(c.ref)) continue;
+      const pads = padsOf(c, idx).filter(p => !p.drill); if (pads.length < 4) continue;
+      const x0 = Math.min(...pads.map(p => p.x - p.w / 2)), x1 = Math.max(...pads.map(p => p.x + p.w / 2)), y0 = Math.min(...pads.map(p => p.y - p.h / 2)), y1 = Math.max(...pads.map(p => p.y + p.h / 2)), m = 0.8;
+      const hid = pads.filter(p => p.x - p.w / 2 > x0 + m && p.x + p.w / 2 < x1 - m && p.y - p.h / 2 > y0 + m && p.y + p.h / 2 < y1 - m);
+      if (!hid.length) continue;
+      const np = c.pcb.noPaste, vias = S => (Model.S.pcb.vias || []).filter(v => padDist(S, v.x, v.y) < v.d / 2).length;
+      const rows = hid.map(p => ({ pad: p.key, name: p.name || undefined, net: p.net || null, size_mm: [+p.w.toFixed(2), +p.h.toFixed(2)], side: isBottom(c) ? 'bottom' : 'top', paste: !(np && (np === 'all' || np.includes(String(p.num)))), via_in_pad: vias(p) || undefined }));
+      const used = rows.filter(r => r.net), unused = rows.filter(r => !r.net);
+      out.push({ ref: c.ref, value: c.value, hidden_pads: rows,
+        answer: `${c.ref} (${c.value}) has ${rows.length} pad(s) under the part: ${used.length ? used.map(r => `${r.name || r.pad} (${r.net}) ${r.paste ? 'pasted, soldered' : 'NO paste'}`).join('; ') : ''}${used.length && unused.length ? '; ' : ''}${unused.length ? unused.map(r => `${r.name || r.pad} unused, ${r.paste ? 'pasted' : 'no paste'}`).join('; ') : ''}.` });
+    }
+    return out;
+  }
+  function setPadPaste(ref, pins, on) {
+    const c = Model.comp(ref); if (!c || !c.pcb) throw new Error(`${ref} is not on the PCB`);
+    const nums = pins === 'all' || pins == null ? 'all' : (Array.isArray(pins) ? pins : [pins]).map(x => { const k = String(x).split('.').pop(); const p = padsOf(c).find(q => String(q.num) === k || q.name === k); if (!p) throw new Error(`${c.ref} has no pad ${x}`); return String(p.num); });
+    let cur = c.pcb.noPaste === 'all' ? padsOf(c).map(p => String(p.num)) : (c.pcb.noPaste || []).slice();
+    const list = nums === 'all' ? padsOf(c).map(p => String(p.num)) : nums;
+    cur = on ? cur.filter(n => !list.includes(n)) : [...new Set(cur.concat(list))];
+    if (cur.length) c.pcb.noPaste = cur; else delete c.pcb.noPaste;
+    return { ref: c.ref, no_paste: c.pcb.noPaste || [] };
+  }
+  return { assemblyReport, setPadPaste, keepoutLayerName, keepoutLayers, stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
 })();
 
 // Minimal ZIP (store, no compression) writer.

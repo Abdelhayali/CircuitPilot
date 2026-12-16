@@ -319,7 +319,13 @@ const Model = (() => {
       const pruned = u.footprint === c.footprint || pruneCopper(c.ref);   // only the tracks on this part's old pads
       if (c.type !== 'part' && c.pinMap && !/^(LCSC|LIB):/.test(u.footprint)) detachDb(c, u.footprint);
       else if (c.type !== 'part' && c.dbfp && u.footprint === 'LCSC:' + c.dbfp && !c.pinMap && S.lib[c.dbfp]) attachDb(c, S.lib[c.dbfp]);
-      else { c.footprint = u.footprint; if (c.type !== 'part' && c.lcscPart && u.footprint !== 'LCSC:' + c.lcscPart) delete c.lcscPart; } // part number is re-matched for the new package
+      else {
+        const changed = u.footprint !== c.footprint; c.footprint = u.footprint;
+        // a new package needs a new part number (re-matched by update_component); a database part's own LCSC number is
+        // for its old package too, so it is no longer used either (lcscOf)
+        if (changed && c.lcscPart && u.footprint !== 'LCSC:' + c.lcscPart) delete c.lcscPart;
+        if (changed && c.type === 'part' && u.footprint !== 'LCSC:' + c.lcsc) c.lcscCleared = true;
+      }
       if (!pruned) invalidate(netsOfComp(c.ref));
     }
     if (u.new_ref && u.new_ref !== c.ref) {
@@ -362,6 +368,7 @@ const Model = (() => {
   function lcscOf(c) {
     if (c.type !== 'part') return c.lcscPart || '';
     if (/^C\d+$/.test(c.lcscPart || '')) return c.lcscPart;   // set for this part (match_jlcpcb_parts, or by hand)
+    if (c.lcscCleared && c.footprint !== 'LCSC:' + c.lcsc) return '';   // footprint changed: the library number is for the old package
     const l = S.lib[c.lcsc], n = l && l.lcsc;
     return /^C\d+$/.test(n || '') ? n : /^C\d+$/.test(c.lcsc || '') ? c.lcsc : '';
   }

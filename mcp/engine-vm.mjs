@@ -32,7 +32,7 @@ export function loadEngine(root, log = () => { }) {
 export async function projectFiles(ctx, inc) {
   const { Model, Pcb, Exports: X } = ctx, S = Model.S, base = X.slug(S.name), hasPcb = !!(S.board.w && Pcb.placed().length);
   const files = {}, skipped = [], zip = async f => new Uint8Array(await ctx.makeZip(f).arrayBuffer());
-  let drc = null;
+  let drc = null, bomCheck = null;
   if (inc.has('project')) files[base + '.circuit.json'] = X.project();
   if (inc.has('bom')) files[base + '-bom.csv'] = X.bom();
   if (inc.has('firmware')) for (const [n, d] of Object.entries(ctx.Firmware.files())) files[`firmware/${base}/${n}`] = d;
@@ -43,7 +43,13 @@ export async function projectFiles(ctx, inc) {
       const g = Pcb.gerbers(); for (const [n, t] of Object.entries(g)) files['gerbers/' + n] = t;
       files[base + '-gerbers.zip'] = await zip(g);
     }
-    if (inc.has('jlcpcb')) { files[`jlcpcb/${base}-BOM-JLCPCB.csv`] = X.bomJlc(); files[`jlcpcb/${base}-CPL-JLCPCB.csv`] = X.cpl(); }
+    if (inc.has('jlcpcb')) {
+      files[`jlcpcb/${base}-BOM-JLCPCB.csv`] = X.bomJlc(); files[`jlcpcb/${base}-CPL-JLCPCB.csv`] = X.cpl();
+      // value / package / stock / one-number-per-part check: warnings only, at most ~10 s online (offline: "not checked")
+      try { bomCheck = await ctx.Engine.bomCheck({ timeout_s: 10 }); files['jlcpcb/BOM-CHECK.txt'] = ctx.Engine.bomCheckText(bomCheck); }
+      catch (e) { bomCheck = { warnings: [], note: 'BOM check skipped: ' + e.message }; }
+      try { const ar = Pcb.assemblyReport(); if (ar.length) files['jlcpcb/HIDDEN-PADS.txt'] = 'Pads under parts (for JLCPCB\'s assembly questions)\n\n' + ar.map(r => '- ' + r.answer).join('\n') + '\n'; } catch (e) { }
+    }
     if (inc.has('enclosure')) {
       try {
         const { files: e } = ctx.Engine.enclosureFiles({ service: 'all' }); for (const [n, d] of Object.entries(e)) files['enclosure/' + n] = d;
@@ -66,5 +72,5 @@ export async function projectFiles(ctx, inc) {
       } catch (e) { skipped.push('EasyEDA: ' + e.message); }
     }
   } else for (const k of ['gerbers', 'jlcpcb', 'enclosure', 'easyeda']) if (inc.has(k)) skipped.push(k + ': no PCB yet (generate_pcb)');
-  return { files, skipped, drc, vias: hasPcb ? Pcb.viaSummary() : null, base, name: S.name || 'Untitled', hasPcb, sheets: Math.max(1, (S.sheets || []).length), parts: S.components.length };
+  return { files, skipped, drc, bom_check: bomCheck, vias: hasPcb ? Pcb.viaSummary() : null, base, name: S.name || 'Untitled', hasPcb, sheets: Math.max(1, (S.sheets || []).length), parts: S.components.length };
 }

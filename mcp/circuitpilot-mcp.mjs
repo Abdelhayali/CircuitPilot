@@ -49,8 +49,11 @@ let ctx = loadEngine(ROOT, log);
 let { Engine, Model, Pcb, Cnc } = ctx;
 // where the app keeps its projects: the Windows app's data folder (also used when this server starts server.py itself),
 // and where this MCP server remembers the current project between restarts
-const DATA_DIR = process.env.CP_DATA_DIR || (process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'CircuitPilot') : path.join(os.homedir(), '.circuitpilot'));
-const STATE_FILE = path.join(DATA_DIR, 'mcp-state.json');
+// Same default as store.py: a projects.db next to server.py (a source checkout) wins, so a server started from here and one
+// started by hand (python server.py) always open the SAME database; else the Windows app's folder.
+const APP_DATA_DIR = process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'CircuitPilot') : path.join(os.homedir(), '.circuitpilot');
+const DATA_DIR = process.env.CP_DATA_DIR || (fs.existsSync(path.join(ROOT, 'projects.db')) && fs.existsSync(path.join(ROOT, 'server.py')) ? ROOT : APP_DATA_DIR);
+const STATE_FILE = path.join(APP_DATA_DIR, 'mcp-state.json');   // never inside the source folder
 // X-CircuitPilot-Job: this server's saves pass the project lock it takes while a job runs (the app's are refused then)
 const headers = Object.assign({ 'X-CircuitPilot-Job': '1' }, PASSWORD ? { authorization: 'Bearer ' + PASSWORD } : {});
 let myLib = [];
@@ -377,13 +380,15 @@ async function exportJob(job, project, input) {
     if (has(/jlc3dp\//).length) lines.push('## Printed enclosure parts — JLC3DP (jlc3dp.com)', ...has(/jlc3dp\/.*\.stl$/).map(f => `- \`${f}\` (STEP next to it)`), '- Settings: `enclosure/jlc3dp/README-JLC3DP.txt`.', '');
     if (has(/jlccnc\//).length) lines.push('## Sheet-metal parts — JLCCNC (jlccnc.com)', ...has(/jlccnc\/.*\.step$/).map(f => `- \`${f}\` + the DXF with the same name`), '- Settings: `enclosure/jlccnc/README-JLCCNC.txt`.', '');
     if (has(/adhesive\//).length) lines.push('## Skin adhesive', ...has(/adhesive\/.*\.(pdf|dxf)$/).map(f => `- \`${f}\``), '- Print the PDF at 100 % and check the 50 mm line.', '');
+    const bc = X.bom_check;
+    if (bc && (bc.warnings.length || bc.note)) lines.push('## BOM check (warnings)', ...bc.warnings.map(w => '- ' + w.msg), ...(bc.note ? ['- ' + bc.note] : []), '');
     if (skipped.length) lines.push('## Not exported', ...skipped.map(s => '- ' + s), '');
     fs.writeFileSync(path.join(dir, 'ORDER-README.md'), lines.filter(l => l !== null).join('\n')); written.push('ORDER-README.md');
   }
   fs.writeFileSync(path.join(dir, 'README.txt'), `${X.name} — exported by CircuitPilot ${new Date().toISOString().slice(0, 16).replace('T', ' ')}\n\n` +
     written.map(f => '  ' + f).join('\n') + (skipped.length ? '\n\nNot exported:\n' + skipped.map(f => '  ' + f).join('\n') : '') +
     '\n\nJLCPCB order: upload ' + X.base + '-gerbers.zip, then for assembly the BOM and CPL files in jlcpcb/.\n' + (X.vias ? X.vias + '\n' : ''));
-  return { folder: dir, files: written, skipped, drc: X.drc, vias: X.vias };
+  return { folder: dir, files: written, skipped, drc: X.drc, vias: X.vias, bom_warnings: X.bom_check && X.bom_check.warnings.length ? X.bom_check.warnings.map(w => w.msg) : undefined, bom_note: X.bom_check ? X.bom_check.note : undefined };
 }
 
 // ---------- extra tools (projects & exports) ----------
@@ -396,6 +401,7 @@ const EXTRA = [
   { name: 'rename_project', description: 'Rename the current project.', input_schema: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } } },
   { name: 'export_gerbers', description: 'Run DRC, then write Gerber (copper, mask, paste, silkscreen, outline) + Excellon drill files and a .zip for the fab into a folder on this machine. Refuses when DRC has errors unless force is true.', input_schema: { type: 'object', required: ['out_dir'], properties: { out_dir: { type: 'string', description: 'Absolute folder path (created if missing)' }, force: { type: 'boolean', description: 'export even with DRC errors' } } } },
   { name: 'export_enclosure', description: 'Write the enclosure files for ordering into a folder on this machine (+ a .zip). Box mode → base + lid STL and STEP, OpenSCAD .scad, notes. Custom 3D mode → printed parts as STL + STEP (folder jlc3dp/), sheet-metal parts such as electrode plates as DXF (cut lines only) + STEP with the same name plus one panel of all plates with break-off bridges (folder jlccnc/), a README per service with the order settings and warnings, the OpenSCAD source and the 3D script. for: jlc3dp | jlccnc writes only the files of that service.', input_schema: { type: 'object', required: ['out_dir'], properties: { out_dir: { type: 'string', description: 'Absolute folder path (created if missing)' }, for: { type: 'string', enum: ['all', 'jlc3dp', 'jlccnc'], description: 'default all' } } } },
+  { name: 'export_pcb_3d', description: 'Write the bare PCB as an STL (board outline x board thickness, mounting holes, no parts) for a printed fit test of the enclosure before the boards arrive. shrink: mm smaller per side (e.g. 0.1 for a printed dummy); board: one board of a panel (A, B …).', input_schema: { type: 'object', required: ['out_dir'], properties: { out_dir: { type: 'string' }, shrink: { type: 'number' }, board: { type: 'string' } } } },
   { name: 'get_bom', description: 'Bill of materials of the current project as CSV text (qty, refs, type, value, footprint, LCSC part).', input_schema: { type: 'object', properties: {} } },
   { name: 'add_to_report', description: 'Add the current project to a report file: kind "design" writes a summary entry (name, board, layers, parts, nets, routing, vias, DRC, datasheet title / description, project notes) — updated in place when the project is already there; kind "finding" adds a note (title, text, severity). JSON file {designs: [], findings: []} (default Documents/CircuitPilot exports/report.json), or Markdown when the path ends with .md.', input_schema: { type: 'object', properties: { path: { type: 'string' }, kind: { type: 'string', enum: ['design', 'finding'] }, title: { type: 'string' }, text: { type: 'string' }, severity: { type: 'string', enum: ['info', 'warning', 'error'] }, extra: { type: 'object', description: 'more fields for the entry' } } } },
   { name: 'import_folder', description: 'Add every project found in a folder and all its subfolders: CircuitPilot project files (.json / .circuit.json) and EasyEDA PCB files (.json, imported with tracks). Each becomes a new project; files that match a project already in CircuitPilot (same name and part count) are skipped unless skip_existing: false. dry_run: true only lists what would be imported. The first imported project becomes current.', input_schema: { type: 'object', required: ['path'], properties: { path: { type: 'string', description: 'folder on this PC' }, recursive: { type: 'boolean', description: 'default true' }, dry_run: { type: 'boolean' }, skip_existing: { type: 'boolean', description: 'default true' } } } },
@@ -442,13 +448,22 @@ function reloadEngine() {
   } catch (e) { log('engine reload failed, keeping the loaded one:', e); engineAt = now; return false; }
 }
 const outdated = () => CODE_FILES.some((f, i) => mtime(f) > CODE_AT_START[i] + 1000);
+// which projects.db the running server uses, and the other one a project may be in (two databases on this PC)
+async function dbInUse() { try { const v = await api('GET', '/api/version'); return v.data_dir ? path.join(v.data_dir, 'projects.db') : 'the server\'s database'; } catch { return 'the server\'s database'; } }
+async function otherDbHint() {
+  try {
+    const v = await api('GET', '/api/version'), cur = path.resolve(v.data_dir || '').toLowerCase();
+    const other = [ROOT, APP_DATA_DIR].find(d => path.resolve(d).toLowerCase() !== cur && fs.existsSync(path.join(d, 'projects.db')));
+    return other ? ` There is another database at ${path.join(other, 'projects.db')}: if the project is there, the server is on the wrong one — restart it with CP_DATA_DIR=${other}.` : '';
+  } catch { return ''; }
+}
 async function callTool(name, input = {}) {
   if (input.project != null && input.project !== '' && !NO_PROJECT_ARG.has(name)) {
     const ref = input.project; input = Object.assign({}, input); delete input.project;
     const p = await resolveProject(ref);
     if (p) { if (p.id !== currentId) { setCurrent(p.id); await showProject(p.id); } }
     else if (name === 'restore_project_version' && /^[\w.-]{4,80}$/.test(String(ref))) setCurrent(String(ref));   // a deleted project
-    else throw new Error(`No project "${ref}" — list_projects shows the projects (ids and names)`);
+    else throw new Error(`No project "${ref}" in ${await dbInUse()} — list_projects shows the projects (ids and names).${await otherDbHint()}`);
   }
   if (isLong(name, input)) { const j = await startJob(name, input); return awaitJob(j, JOB_WAIT); }
   switch (name) {
@@ -654,7 +669,13 @@ async function callTool(name, input = {}) {
       Model.load(await api('GET', '/api/projects/' + src.id));
       if (input.from_pcb != null) Pcb.selectPcb(input.from_pcb);
       const B = Pcb.boardForMerge();
-      return withProject(() => Object.assign(Model.mutate(() => Pcb.mergeBoard(B, input)), { drc: Pcb.drc().summary }), true, 'merge_pcb');
+      return withProject(async () => {
+        const r = Object.assign(Model.mutate(() => Pcb.mergeBoard(B, input)), { drc: Pcb.drc().summary });
+        // one LCSC number per part across the boards (offline check: instant)
+        const bc = await Engine.bomCheck({ online: false }), lw = bc.warnings.filter(w => w.type === 'lcsc_mismatch' || w.type === 'odd_ref').map(w => w.msg);
+        if (lw.length) r.bom_warnings = lw;
+        return r;
+      }, true, 'merge_pcb');
     }
     case 'start_here': {
       const ps = await api('GET', '/api/projects'), id = await ensureProject().catch(() => null), cur = ps.find(p => p.id === id);
@@ -739,11 +760,14 @@ async function callTool(name, input = {}) {
       fs.writeFileSync(zipPath, Buffer.from(await ctx.makeZip(files).arrayBuffer()));
       return { folder: dir, files: Object.keys(files), zip: zipPath, mode: info.mode || 'box', outer_mm: info.outer_mm, parts: info.parts, collisions: info.collisions, cutouts: (info.cutouts || []).length, warnings: info.warnings, note: 'Order: the README-*.txt next to the files has the settings for each service (JLC3DP prints, JLCCNC sheet parts).' };
     });
-    case 'get_bom': return withProject(() => {
-      const g = {};
-      for (const c of Model.S.components) { const k = [c.type, c.value, c.footprint, c.lcsc || ''].join('|'); (g[k] = g[k] || []).push(c.ref); }
-      return 'Qty,References,Type,Value,Footprint,LCSC\n' + Object.entries(g).map(([k, r]) => { const [t, v, f, l] = k.split('|'); return `${r.length},"${r.join(' ')}",${t},"${v}",${f},${/^C\d+$/.test(l) ? l : ''}`; }).join('\n');
-    });
+    case 'export_pcb_3d': return withProject(async () => {
+      await ctx.kernelReady;
+      const dir = path.resolve(String(input.out_dir || '')), r = ctx.Engine.pcbStl(input);
+      const f = path.join(dir, (Model.S.name || 'board').replace(/[^\w.-]+/g, '_') + (input.board != null ? '-' + input.board : '') + '-bare-pcb.stl');
+      fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(f, r.stl instanceof Uint8Array ? Buffer.from(r.stl) : r.stl);
+      return { file: f, size_mm: r.size_mm, thickness_mm: r.thickness_mm, shrink_mm: r.shrink_mm, note: 'Board outline x thickness with the mounting holes, no parts: print it to test the case fit before the boards arrive' };
+    }, false);
+    case 'get_bom': return withProject(() => ctx.Exports.bom());   // same rows as the exported BOM (LCSC from lcscOf: matched / set numbers too)
   }
   if (!Engine.TOOLS.some(t => t.name === name)) throw new Error('Unknown tool ' + name);
   await ctx.kernelReady;   // the fast 3D kernel (enclosure scripts) is loaded before any tool runs

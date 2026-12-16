@@ -478,10 +478,17 @@ const Shape3D = (() => {
   // globals as locals: inside Node's vm (the MCP server) every global lookup in a hot loop is slow
   const MathL = Math, INF = Infinity, nowL = () => Date.now();
   const PROCESSES = {
-    mjf: { name: 'MJF nylon (PA12 / PA11)', wall: 1.0, hole: 1.0, gap: 0.5, fit: 0.3, minBox: [2, 2, 10] },   // JLC3DP refuses smaller parts
-    sls: { name: 'SLS nylon (PA12)', wall: 1.0, hole: 1.0, gap: 0.5, fit: 0.3, minBox: [2, 2, 10] },
-    sla: { name: 'SLA resin', wall: 0.8, hole: 0.6, gap: 0.3, fit: 0.2 },
-    fdm: { name: 'FDM (PLA / PETG)', wall: 1.2, hole: 1.5, gap: 0.4, fit: 0.3 },
+    // flag: below this the print service's own file check flags the wall (JLC3DP: "< 0.8 mm wall thickness"), whatever its size —
+    // small tabs and edge strips are reported against it even where the general wall rule skips edge zones
+    // lugFit: how much smaller than the strap a spring-bar lug gap is made (the print grows / the bar must be held)
+    mjf: { name: 'MJF nylon (PA12 / PA11)', wall: 1.0, flag: 0.8, hole: 1.0, gap: 0.5, fit: 0.3, lugFit: 0.2, minBox: [2, 2, 10] },   // JLC3DP refuses smaller parts
+    sls: { name: 'SLS nylon (PA12)', wall: 1.0, flag: 0.8, hole: 1.0, gap: 0.5, fit: 0.3, lugFit: 0.2, minBox: [2, 2, 10] },
+    sla: { name: 'SLA resin', wall: 0.8, flag: 0.6, hole: 0.6, gap: 0.3, fit: 0.2, lugFit: 0.1 },
+    fdm: { name: 'FDM (PLA / PETG)', wall: 1.2, flag: 0.8, hole: 1.5, gap: 0.4, fit: 0.3, lugFit: 0.2 },
+    // metal laser melting (JLC3DP SLM): typical limits — check the service's current table before ordering
+    'slm-316l': { name: 'SLM stainless steel 316L', metal: true, wall: 0.8, flag: 0.6, hole: 1.0, gap: 0.5, fit: 0.2, lugFit: 0.1 },
+    'slm-ti': { name: 'SLM titanium TC4 (Ti-6Al-4V)', metal: true, wall: 0.8, flag: 0.6, hole: 1.0, gap: 0.5, fit: 0.2, lugFit: 0.1 },
+    'slm-al': { name: 'SLM aluminium AlSi10Mg', metal: true, wall: 1.0, flag: 0.8, hole: 1.0, gap: 0.5, fit: 0.2, lugFit: 0.1 },
   };
   // bounding-volume tree over flat triangle data (9 numbers per triangle), in typed arrays: node k has its box at
   // box[6k…6k+5]; inner nodes: left child k+1, right child right[k]; leaves: triangles ids[start[k] … start[k]+count[k])
@@ -669,6 +676,11 @@ const Shape3D = (() => {
     });
     // lips: strips along an edge (≥ 2 mm² together); a lone corner sample is not one
     res.edge_lips = clusters(lips, 1.5).filter(c => c.area >= 2).sort((a, b) => a.min - b.min).map(c => ({ part: c.part, min_mm: +c.min.toFixed(2), area_mm2: +c.area.toFixed(1), at: c.at.map(v => +v.toFixed(2)) }));
+    // small features (a ledge tab, a fillet band): all their samples are near an edge, so they are neither walls nor 2 mm²
+    // lips — but the print service still flags them below its own limit (P.flag)
+    if (P.flag) for (const c of clusters(lips, 1.5)) if (c.area < 2 && c.area >= 0.2 && c.min < P.flag && c.min >= 0.1)
+      res.thin.push({ part: c.part, min_mm: +c.min.toFixed(2), area_mm2: +c.area.toFixed(1), at: c.at, size: c.size, feature: 'small feature near an edge (tab / fillet / rim)', fix: `make it at least ${P.flag} mm thick (the print service flags < ${P.flag} mm), or remove it` });
+    res.thin.sort((a, b) => a.min_mm - b.min_mm);
     res.narrow_gaps = clusters(gaps, 1.5).filter(c => c.area > 0.05).map(c => ({ part: c.part, gap_mm: +c.min.toFixed(2), area_mm2: +c.area.toFixed(1), at: c.at }));
     // F8: the service's smallest printable part (sorted sizes against the process box)
     res.too_small = [];
@@ -1262,6 +1274,11 @@ const Shape3D = (() => {
     const warn = [];
     if (radio) warn.push('No metallic paint, metal plating or carbon-filled material over the antenna end of the radio module — it detunes the antenna and cuts the range.');
     if (worn && (o.process === 'sla')) warn.push('Standard SLA resin is not meant for long skin contact: print parts worn on the skin in MJF PA12 / PA11 instead.');
+    if (P.metal) {
+      if (radio) warn.push(`${P.name}: a metal case around a radio module is a Faraday cage — the BLE / Wi-Fi antenna will hardly work. Leave a plastic window (or a printed nylon lid) over the antenna end, or put the antenna outside.`);
+      if (worn || metal.length) warn.push(`${P.name}: the metal case conducts — it shorts skin electrodes (ECG / HBC) to each other and to the body where it touches them or the skin near them. Insulate the electrode seats (nylon insert, coating) and keep the case off the electrode nets.`);
+      warn.push(`${P.name}: keep the case off the PCB copper and the battery (liner, standoffs or insulating tape) — it shorts whatever it touches.`);
+    }
     if (metal.length) warn.push('Electrode plates: no powder coat, anodizing, paint or lacquer — they insulate the skin contact. Stainless 304 / 316 (or gold-plated brass); not aluminium (its oxide layer insulates and it corrodes in sweat).');
     const d = r.report && r.report.dfm;
     if (d && d.thin.length) warn.push(`The manufacturability check found ${d.thin.length} area(s) thinner than ${P.wall} mm (thinnest ${d.thin[0].min_mm} mm) — the print service may reject or flag the part.`);
@@ -1371,7 +1388,7 @@ ENCLOSURE KIT (use these — the board then always fits):
       subtract cut from the body; the plate becomes a 'metal' part (DXF + STEP, all plates as one part joined by 5 mm bars + a snip guide, or gold PCB electrodes);
       plates on the same face closer than minGap are reported (sweat bridges them). The wire joins the back of the plate over the hole (no lanced tab: JLCCNC refuses it)
     wireChannel(a, b, d=1.2) → a round channel to cut; radialEnds(shape, {axisZ, angle=30, along:'y', y0}) → end faces square to a wrist curve (no knife-edge tails)
-    strapLugs({…, barHole: 1.3 (spring-bar tip hole), contact: true (wire channel from a bar hole into the case: strap as ground)})
+    strapLugs({…, barHole: 1.3 (spring-bar tip hole), contact: true (wire channel from a bar hole into the case: strap as ground), lugGap (default strap − 0.2), lugW 3.2, barOffset 5, fit 0.2})
     splitLid(shell, e, zSplit, {fit, lipW, lipH, inner, joint: 'rabbet' (stepped joint, flush inside), region: shape2d (lid only inside it)})
     makeLid(shell, e, zSplit, {style: 'lip' | 'rabbet' | 'skirt' (needs outer) | 'inset' (flat plate on a ledge; needs inner; lidT, ledge), fit, pads: [{at:[x,y], w, l | d, h}] (hold the battery / board)}) → [base, lid]
     draftWalls(out, z0, z1, {angle=10 | flare, rTop, rBot}) → sloped "pebble" sides; softSolid(…, {flare}); hollow(out, e, t, roundTop, r, {flare, z0, z1}) follows it
@@ -1485,7 +1502,8 @@ part('lid', union(intersection(shell, cube([400, 400, 200]).translate([-200, -20
     L.push(`const wrist = ${o.curve || 0};             // concave underside radius (0 = flat)`);
     L.push(`const minW = ${o.minW || 0}, minL = ${o.minL || 0};   // minimum outer size (e.g. electrode spacing)`);
     L.push(`const strapAxis = '${o.axis || 'y'}';         // direction the strap / body curve runs (x | y)`);
-    if (o.lugs) L.push(`const strap = ${o.strap || 22}, lugStyle = '${o.lugs}';   // strap width, slot | pins | bar`);
+    if (o.lugs) L.push(`const strap = ${o.strap || 22}, lugStyle = '${o.lugs}';   // strap width, slot | pins | bar`,
+      `const lugGap = ${o.lugGap != null ? +o.lugGap : `strap - ${(PROCESSES[o.process] || PROCESSES.mjf).lugFit ?? 0.2}`}, lugW = ${o.lugW || 3.2};   // gap between the lugs (a little under the strap: the bar holds it), lug width`);
     L.push(`const e = envelope({ gap: 0.5, headroom: ${o.headroom ?? 0.8}${o.battery ? `, battery: '${o.battery}', batteryPlace: '${o.batteryPlace || 'under'}'` : ''} });${o.battery ? '   // loose battery (list: battery ids in enclosure_script_help)' : ''}`);
     L.push(`const extra = Math.max(t + ${o.margin ?? 1}, (minW - e.w) / 2, (minL - e.l) / 2);`);
     L.push(`const out = outlineAround(shape, e, extra, corner);`);
@@ -1501,7 +1519,7 @@ part('lid', union(intersection(shell, cube([400, 400, 200]).translate([-200, -20
     L.push(`// curved back: end faces square to the wrist (no thin tail where the curve meets the body ends)`);
     L.push(`if (wrist) { const span = strapAxis === 'x' ? BW : BL; body = radialEnds(body, { axisZ: zLow + sag - wrist, angle: Math.asin(Math.min(0.99, (span / 2 - 0.4) / wrist)) * 180 / Math.PI, along: strapAxis, y0: e.cy, x0: e.cx }); }`);
     if (o.flange) L.push(`adds.push(extrude(out.offset(${o.flange}), 1.5).translate([0, 0, zLow - 0.3]));   // adhesive flange (0.3 below the body: no coplanar faces)`);
-    if (o.lugs) L.push(`{ const g = strapLugs({ W: strapAxis === 'x' ? BL : BW, L: strapAxis === 'x' ? BW : BL, z: zLow + ${o.lugs === 'pins' ? '3' : '2.4'}, strap, style: lugStyle, t: ${o.lugT || 4.5}, cx: 0, cy: 0, outline: strapAxis === 'x' ? out.translate([-e.cx, -e.cy]).rotate(-90) : out.translate([-e.cx, -e.cy]) });`,
+    if (o.lugs) L.push(`{ const g = strapLugs({ W: strapAxis === 'x' ? BL : BW, L: strapAxis === 'x' ? BW : BL, z: zLow + ${o.lugs === 'pins' ? '3' : '2.4'}, strap, lugGap, lugW, style: lugStyle, t: ${o.lugT || 4.5}, cx: 0, cy: 0, outline: strapAxis === 'x' ? out.translate([-e.cx, -e.cy]).rotate(-90) : out.translate([-e.cx, -e.cy]) });`,
       `  const place = s => strapAxis === 'x' ? s.rotate([0, 0, 90]).translate([e.cx, e.cy, 0]) : s.translate([e.cx, e.cy, 0]); adds.push(place(g.add)); cuts.push(place(g.cut)); }`);
     if (o.electrodes) {
       L.push(`// snap-electrode studs (Ø3.9–4 mm studs → Ø4.2 holes) on the ${o.studsTop ? 'top (lead wires snap on)' : 'skin side'}`);
@@ -1571,7 +1589,7 @@ part('lid', union(intersection(shell, cube([400, 400, 200]).translate([-200, -20
   // a template with some of its settings changed (the AI sends {template, params} instead of a whole script)
   const PARAMS = {
     shape: ['rect', 'oval', 'circle', 'pill', 'hex', 'octagon', 'squircle'], wall: 'mm (1.2-3)', r: 'corner radius mm (rect)', rTop: 'top edge rounding mm', rBot: 'bottom edge rounding mm',
-    curve: 'concave underside radius mm (wrist 30-40, ankle 45, arm 50, head 80; 0 = flat)', axis: ['x', 'y'], lugs: ['slot', 'pins', 'bar', 'none'], strap: 'strap width mm', lugT: 'lug thickness mm',
+    curve: 'concave underside radius mm (wrist 30-40, ankle 45, arm 50, head 80; 0 = flat)', axis: ['x', 'y'], lugs: ['slot', 'pins', 'bar', 'none'], strap: 'strap width mm', lugGap: 'gap between the spring-bar lugs mm (default strap − the process fit: 19.8 for a 20 mm strap in MJF)', lugW: 'lug width mm (3.2)', lugT: 'lug thickness mm',
     electrodes: ['none', '3lead', '2bar', '5lead', '4square', 'tri'], studsTop: 'bool: snap studs on top (lead wires)', minW: 'min outer width mm', minL: 'min outer length mm', flange: 'adhesive flange width mm (0 = none)',
     clip: 'bool: belt clip', loop: 'bool: lanyard loop', ears: 'bool: screw ears', vents: 'number of vent slots (0 = none)', headroom: 'mm above the tallest part', margin: 'extra mm around the board', lipH: 'lid lip height mm',
     battery: 'battery id (list_batteries) or none', batteryPlace: ['under', 'above', 'beside'], label: 'text engraved on top (A-Z 0-9 - . /)', labelSize: 'text height mm', res: 'segments per circle (16-64)', c1: 'base colour', c2: 'lid colour',
@@ -1699,7 +1717,7 @@ part('lid', union(intersection(shell, cube([400, 400, 200]).translate([-200, -20
   // hole (cuts instead of adding), target ('new' = its own part, 'all' = every printed part, or a part name), color,
   // mirror: [bx, by, bz], scale (groups), r (corner / edge radius), sides, top (cone top / bottom ratio), wall (tube), text, n (slots),
   // cell (honeycomb), array: {n: [nx, ny, nz], step: [dx, dy, dz]}, children (group: solids united, holes cut out), hidden}
-  const DENSITY = { mjf: 1.01, sls: 0.95, sla: 1.18, fdm: 1.24 };
+  const DENSITY = { mjf: 1.01, sls: 0.95, sla: 1.18, fdm: 1.24, 'slm-316l': 7.98, 'slm-ti': 4.43, 'slm-al': 2.67 };
   const DESIGN = {
     types: {
       box: { name: 'Box', size: [20, 20, 10] }, roundbox: { name: 'Rounded box', size: [20, 20, 10], r: 2 },
@@ -2213,17 +2231,20 @@ part('lid', union(intersection(shell, cube([400, 400, 200]).translate([-200, -20
     // With o.outline (the body outline in the same local frame) each lug reaches into the body, so it is one solid with it.
     K2.strapLugs = (o) => {
       const { W, L, z, strap = 22, style = 'slot', t = 4.5, cx = 0, cy = 0, outline = null, barHole = 1.3, contact = false } = o, add = [], cut = [];
+      // pins: the gap between the two lugs (where the strap end sits) is a little under the strap width so the spring
+      // bar holds it (21.0 mm for a 20 mm strap printed loose): lugGap, or strap − fit (fit: the process allowance, 0.2)
+      const lugW = +(o.lugW ?? 3.2), fit = +(o.fit ?? 0.2), lugGap = +(o.lugGap ?? strap - fit), barOffset = +(o.barOffset ?? 5);
       const reach = (x, s) => { const e = outline ? K2.edgeAt(outline, x, s) : null; return e == null ? cy : e - s * 1.5; };   // 1.5 mm into the body
       for (const s of [-1, 1]) {
         const yE = cy + s * L / 2;
         if (style === 'pins') {
           for (const sx of [-1, 1]) {
-            const x = cx + sx * (strap / 2 + 1.6), y0 = Math.min(s * reach(x - 1.6, s), s * reach(x + 1.6, s), s * (yE - s * 1)) * s, y1 = yE + s * 7;
-            add.push(roundedBox([3.2, Math.abs(y1 - y0), t], 1.2).translate([x, (y0 + y1) / 2, z]));
+            const hw = lugW / 2, x = cx + sx * (lugGap / 2 + hw), y0 = Math.min(s * reach(x - hw, s), s * reach(x + hw, s), s * (yE - s * 1)) * s, y1 = yE + s * (barOffset + 2);
+            add.push(roundedBox([lugW, Math.abs(y1 - y0), t], Math.min(1.2, hw - 0.05)).translate([x, (y0 + y1) / 2, z]));
           }
-          cut.push(cylinder({ d: barHole, h: strap + 12, center: true, fn: 16 }).rotate([0, 90, 0]).translate([cx, yE + s * 5, z]));
+          cut.push(cylinder({ d: barHole, h: lugGap + 2 * lugW + 4, center: true, fn: 16 }).rotate([0, 90, 0]).translate([cx, yE + s * barOffset, z]));
           // strap-as-ground: a wire channel from one lug's bar hole, inside the lug and the wall, into the case
-          if (contact && s > 0) cut.push(K2.wireChannel([cx + strap / 2 + 1.6, yE + s * 5, z], [cx + strap / 2 + 1.6, yE - s * 4, z + 0.5], o.contactD ?? 1.0));
+          if (contact && s > 0) cut.push(K2.wireChannel([cx + lugGap / 2 + lugW / 2, yE + s * barOffset, z], [cx + lugGap / 2 + lugW / 2, yE - s * 4, z + 0.5], o.contactD ?? 1.0));
         } else {
           const depth = style === 'bar' ? 5 : 7, hw = strap / 2 + 3;
           const y0 = Math.min(s * reach(cx - hw, s), s * reach(cx + hw, s), s * reach(cx, s), s * (yE - s * 1)) * s, y1 = yE + s * (depth - 1);
@@ -2573,6 +2594,7 @@ part('lid', union(intersection(shell, cube([400, 400, 200]).translate([-200, -20
       try {
         const fts = features.map(ft => { let box = null; try { box = MK ? mBounds(evalM(ft.node)) : bboxOf(evalNode(ft.node)); } catch (e) { } return Object.assign({}, ft, { node: undefined, box }); });
         const d = report.dfm = dfmCheck(parts, { process: opts.process, rules, features: fts, pcb, expected: expected.concat(intended), cap: opts.dfmCap || 8000, openPts: opts.dfmOpenPts || 2500, spacing: opts.dfmSpacing, timeMs: Math.min(8000, Math.max(1500, budget - Date.now() - 500)) }), R = d.rules, f = v => v.map(x => (+x).toFixed(1)).join(', ');
+        if (d.note) report.warnings.push(`Manufacturability check: ${d.note} — run check_enclosure for the full check before ordering`);
         if (d.thin.length) report.warnings.push(`${R.name}: ${d.thin.length} area${d.thin.length > 1 ? 's' : ''} thinner than ${R.wall} mm — thinnest ${d.thin[0].min_mm} mm in "${d.thin[0].part}" at (${f(d.thin[0].at)})${d.thin[0].feature ? ` under ${d.thin[0].feature}: ${d.thin[0].fix}` : ''}`);
         for (const x of d.too_small) report.warnings.push(`part "${x.part}" is ${x.size_mm.join(' × ')} mm — smaller than the ${R.name} minimum ${x.min_mm.join(' × ')} mm (JLC3DP refuses it): make it at least ${x.min_mm[0]} mm thick, or print it in SLA`);
         if ((d.edge_lips || []).length) report.warnings.push(`${d.edge_lips.length} edge lip${d.edge_lips.length > 1 ? 's' : ''} (thin strips along an open edge — print services flag them as thin walls) — thinnest ${d.edge_lips[0].min_mm} mm, ${d.edge_lips[0].area_mm2} mm² in "${d.edge_lips[0].part}" at (${d.edge_lips[0].at.join(', ')}): round or thicken that edge`);

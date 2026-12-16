@@ -152,7 +152,7 @@ const Welcome = (() => {
       <div class="wel-side">
         <div class="row-h"><h2 id="welTitle">Welcome to CircuitPilot</h2><button id="welClose" title="Close">✕</button></div>
         <p class="small" style="margin:4px 0 8px">Describe a circuit and the AI copilot picks real parts, draws the schematic, lays out and routes the PCB, designs the enclosure and orders it from JLCPCB — you can edit everything by hand.</p>
-        <div class="seg wel-tabs"><button data-t="start" class="on">Get started</button><button data-t="new">What's new <span class="badge basic">v${VERSION}</span></button></div>
+        <div class="seg wel-tabs"><button data-t="start" class="on">Get started</button><button data-t="why">Why CircuitPilot</button><button data-t="new">What's new <span class="badge basic">v${VERSION}</span></button></div>
         <div id="welBody" class="wel-body"></div>
         <div class="row wel-act"><button id="welTour" class="primary">▶ Take the tour (1 min)</button><button id="welSkip">Skip</button><button id="welFb" title="Ideas, bugs, questions">💬 Feedback</button><a class="wel-gh" href="https://github.com/Abdelhayali/CircuitPilot" target="_blank" rel="noopener" title="Source code, releases, Windows app and issues on GitHub"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg> GitHub</a></div>
       </div></div>`;
@@ -166,7 +166,7 @@ const Welcome = (() => {
   function tab(t) {
     el.querySelectorAll('.wel-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
     const seen = store.get('cp.seenVersion');
-    $('#welBody').innerHTML = t === 'new'
+    $('#welBody').innerHTML = t === 'why' ? whyHtml() : t === 'new'
       ? '<div style="text-align:right;margin-bottom:6px"><button class="small" onclick="window.CPUpdate && CPUpdate.check()">⬆ Check for updates</button></div>' + CHANGELOG.map((c, i) => `<div class="wel-ver${i === 0 ? ' cur' : ''}"><b>v${esc(c.v)}</b> <span class="muted small">${esc(c.date)}</span>${i === 0 ? ' <span class="badge basic">latest</span>' : seen && c.v > seen ? ' <span class="badge basic">new for you</span>' : ''}<ul>${c.items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('')
       : `<ol class="wel-steps">
           <li><b>Connect an AI</b> — CircuitPilot's free AI (sign in with GitHub, no key) or your own key: Gemini, Claude, OpenAI, Ollama …</li>
@@ -176,6 +176,33 @@ const Welcome = (() => {
           <li><b>Order</b> the board at JLCPCB and the case at JLC3DP — or export Gerbers, EasyEDA, KiCad-style files</li>
           <li><b>Save</b>: projects stay in this browser; save them to your GitHub (⌥ GitHub) to have them on every PC</li></ol>
          <p class="muted small">You can open this again any time with 🎬 What's new, and the full guide with 📖 Guide.</p>`;
+  }
+  // "Why not just ChatGPT / Claude / Gemini?" — token estimate for one PCB. The per-read numbers are measured
+  // (docs/paper/bench/tokstats.json: largest design 29.5k tokens as raw JSON, 1.9k through get_pcb_layout; the tool list
+  // 17.4k once). The totals are an estimate for a ~30-part 2-layer board with 10 look-and-fix rounds:
+  //   with CircuitPilot: 17.4k tool list + 10 x 1.9k board reads + ~20k part lookups and edits     = ~57k
+  //   chat AI alone:     10 x 29.5k full design re-reads + ~30k writing coordinates / tracks
+  //                      + ~50k writing Gerber, drill and BOM files as text                        = ~375k
+  function whyHtml() {
+    const bars = (rows, max) => rows.map(([label, v, c, note]) => `<div style="display:flex;align-items:center;gap:8px;margin:5px 0">
+        <div style="width:150px;flex:none" class="small">${label}</div>
+        <div style="flex:1;background:var(--panel2);border-radius:4px;height:20px;position:relative">
+          <div style="width:${Math.max(2, v / max * 100).toFixed(1)}%;height:100%;border-radius:4px;background:${c}"></div></div>
+        <div style="width:64px;flex:none;text-align:right" class="small"><b>${note}</b></div></div>`).join('');
+    return `<h3 style="margin:2px 0 4px">Why not just ChatGPT, Claude or Gemini?</h3>
+      <p class="small" style="margin:0 0 6px">A chat AI on its own can only write text: it has to keep the whole board in its head, compute every
+        coordinate and track itself, and cannot check its work. CircuitPilot gives the same AI real PCB tools, so it spends far fewer tokens and gets a board that is checked.</p>
+      <div class="small" style="margin:8px 0 2px"><b>Tokens for one PCB</b> <span class="muted">(estimate, ~30 parts, 2 layers)</span></div>
+      ${bars([['AI + CircuitPilot', 57, 'var(--good)', '≈ 60k'], ['AI alone (chat only)', 375, 'var(--bad)', '≈ 380k']], 375)}
+      <div class="small" style="margin:10px 0 2px"><b>Tokens to read the board once</b> <span class="muted">(measured, largest test design)</span></div>
+      ${bars([['get_pcb_layout', 1.9, 'var(--good)', '1.9k'], ['Whole design as text', 29.5, 'var(--bad)', '29.5k']], 29.5)}
+      <p class="muted small" style="margin:4px 0 8px">About 6× fewer tokens per board, 15× fewer each time the AI looks at it. The estimate assumes 10 look-and-fix rounds; real numbers depend on the board and the AI.</p>
+      <ul class="wel-steps" style="padding-left:18px">
+        <li><b>Fast PCB engine</b>: placement, autorouter, copper pours, DRC and ERC run in the app, not in the AI's reasoning</li>
+        <li><b>Real parts</b>: JLCPCB / LCSC footprints, pinouts, live stock and price — no invented part numbers</li>
+        <li><b>Checked results</b>: every change is checked against JLCPCB rules, and the AI sees the problems with a ready fix</li>
+        <li><b>Files you can order</b>: Gerbers, drill, BOM, pick-and-place, EasyEDA, KiCad-style files and the 3D-printed enclosure</li>
+        <li><b>Any AI</b>: the same tools work with Claude, Gemini, OpenAI or a local model</li></ul>`;
   }
   function open(t = 'start', title) {
     if (!el) build();

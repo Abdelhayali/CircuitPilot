@@ -267,7 +267,8 @@ const Welcome = (() => {
       // camera on the model's bounding box
       const box = new T.Box3().setFromObject(root), c = box.getCenter(new T.Vector3()), size = box.getSize(new T.Vector3()).length();
       const o = { th: -0.9, ph: 1.05, r: size * 1.55 };
-      const fit = () => { const w = stage.clientWidth || 400, h = stage.clientHeight || 300; r.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); o.r = size * 2.4 / Math.min(1, cam.aspect); };
+      const fit = () => { const w = Math.round(stage.clientWidth) || 400, h = Math.round(stage.clientHeight) || 300; r.setSize(w, h, false);   // false: the canvas never sizes the stage (no grow loop)
+        cam.aspect = w / h; cam.updateProjectionMatrix(); o.r = size * 2.4 / Math.min(1, cam.aspect); };
       fit(); new ResizeObserver(fit).observe(stage);
       // drag to turn
       let drag = null; r.domElement.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY }; demo.manual = performance.now(); r.domElement.setPointerCapture(e.pointerId); });

@@ -1355,6 +1355,8 @@ const App = (() => {
     if (hasPcb) {
       for (const [n, t] of Object.entries(Pcb.gerbers())) add('gerbers/' + n, t);
       add('jlcpcb/' + base + '-BOM-JLCPCB.csv', Exports.bomJlc()); add('jlcpcb/' + base + '-CPL-JLCPCB.csv', Exports.cpl());
+      // BOM check (value / package / stock): warnings only, 6 s at most; offline → offline checks only
+      if (!opts.light) try { const bc = await Engine.bomCheck({ timeout_s: 6, online: navigator.onLine !== false }); add('jlcpcb/BOM-CHECK.txt', Engine.bomCheckText(bc)); if (bc.warnings.length) toast(`BOM check: ${bc.warnings.length} warning${bc.warnings.length > 1 ? 's' : ''} — see jlcpcb/BOM-CHECK.txt`, 8000); } catch (e) { }
       add(base + '-pcb.svg', Pcb.exportSVG());
       if (!opts.light) try { const e = await EncView.exportFiles(); for (const [n, d] of Object.entries(e)) add('enclosure/' + n, d); } catch (e) { skipped.push('enclosure: ' + e.message); }
     } else skipped.push('PCB files (no PCB yet)');
@@ -2478,7 +2480,12 @@ const App = (() => {
     // only where CircuitPilot's own server runs (not pcbgo.site); start the model by itself when it is the selected AI
     if (LA_SITE) $('#chLocal').classList.remove('hidden');   // the website: the panel says how to get the engine when it is not running
     $('#laRetry').onclick = () => refreshLocal(true);
-    localApi('status').then(s => {
+    // pcbgo.site: asking 127.0.0.1 makes Chrome show its "access other apps and services on this device" (local network)
+    // prompt — so the website asks only when the local model is the selected AI, never on a phone or tablet (no desktop
+    // app there). Opening the Local AI panel (Retry) still asks on demand.
+    const siteNeedsLocal = () => (AI.settings.providers || []).some(p => OLD_LOCAL.test(p.name || '') && String(AI.settings.model || '').startsWith(p.id + '::'))
+      && !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+    if (!LA_SITE || siteNeedsLocal()) localApi('status').then(s => {
       $('#chLocal').classList.remove('hidden');
       const p = (AI.settings.providers || []).find(p => OLD_LOCAL.test(p.name || '')), m = s.models.find(x => x.id === s.active);
       if (p && String(AI.settings.model || '').startsWith(p.id + '::') && m && m.present && !s.server.running) localApi('start', {}).then(() => refreshLocal()).catch(() => { });

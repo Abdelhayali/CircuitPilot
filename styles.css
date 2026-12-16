@@ -198,8 +198,8 @@ button.copy:hover { color: var(--fg, inherit); border-color: var(--muted); }
 /* welcome: 3D demo + get started / what's new; guided tour; feedback */
 .dlg.wel-dlg { display: flex; gap: 16px; width: min(1040px, 96vw); max-height: 92vh; padding: 14px; }
 .wel-3d { flex: 1.25; min-width: 0; display: flex; flex-direction: column; background: var(--view3d, #12161c); border-radius: 10px; padding: 8px; }
-.wel-stage { flex: 1; min-height: 340px; position: relative; cursor: grab; }
-.wel-stage canvas { display: block; width: 100% !important; height: 100% !important; }
+.wel-stage { flex: 1; min-height: 340px; position: relative; cursor: grab; overflow: hidden; }
+.wel-stage canvas { position: absolute; inset: 0; display: block; width: 100% !important; height: 100% !important; }   /* out of the flow: the 3D canvas must not grow the stage (resize loop on phones) */
 .wel-load { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .wel-ctl { display: flex; align-items: center; gap: 8px; justify-content: center; padding: 6px 0 2px; color: #ccd; }
 .wel-ctl small { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; opacity: .8; }

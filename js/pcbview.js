@@ -830,7 +830,8 @@ const PcbView = (() => {
     const R0 = Pcb.rules(), bpoly = Pcb.boardPoly(), bpath = 'M' + bpoly.map(q => q.join(' ')).join('L') + 'Z';
     out.push(`<defs><clipPath id="bclip"><path d="${bpath}"/></clipPath>${['KOT', 'KOB'].map(id => `<pattern id="hatch${id}" width="0.8" height="0.8" patternUnits="userSpaceOnUse" patternTransform="rotate(${id === 'KOT' ? 45 : -45})"><line x1="0" y1="0" x2="0" y2="0.8" stroke="${col(id)}" stroke-width="0.12"/></pattern>`).join('')}</defs>`);
     // 4 layers: inner layers without a plane net are signal layers (imported KiCad boards): drawn under the outer ones
-    const pm0 = R0.layers === 4 ? Pcb.planeMap() : {}, inner = R0.layers === 4 ? ['In2', 'In1'].filter(L => !pm0[L]) : [];
+    // (also plane layers that carry tracks: rule innerSignals — the plane itself is drawn further down)
+    const pm0 = R0.layers === 4 ? Pcb.planeMap() : {}, sig0 = Pcb.signalLayers ? Pcb.signalLayers(R0) : [], inner = R0.layers === 4 ? ['In2', 'In1'].filter(L => !pm0[L] || sig0.includes(L)) : [];
     const order = inner.concat(ui.active === 'F' ? ['B', 'F'] : ['F', 'B']);
     for (const L of order) {
       if (!vis(L)) continue;
@@ -866,7 +867,7 @@ const PcbView = (() => {
         out.push(`<g pointer-events="none" fill="none" stroke="${col('MU')}" stroke-width="0.08" opacity="0.6"><circle cx="${+p.x}" cy="${+p.y}" r="${p.d / 2}" stroke-dasharray="0.2 0.15"/><circle cx="${+p.x}" cy="${+p.y}" r="${p.drill / 2}"/></g>`);
       }
       for (const p of cache.pads) if (p.drill) out.push(padEl(p, col('MU'), `class="pad${hl && p.net === hl ? ' hl' : ''}" data-pref="${esc(p.ref)}" data-net="${esc(p.net || '')}"`).replace('/>', `><title>${esc(p.key)}${p.net ? ' · ' + esc(p.net) : ''}</title></${p.shape === 'round' ? 'circle' : 'rect'}>`));
-      S.pcb.vias.forEach((v, i) => out.push(`<circle data-k="v" data-i="${i}" class="via${hl && v.net === hl ? ' hl' : ''}" cx="${v.x}" cy="${v.y}" r="${v.d / 2}" fill="${col('MU')}"><title>via ${esc(v.net || '(no net)')} · ${v.d}/${v.drill} mm</title></circle>`));
+      S.pcb.vias.forEach((v, i) => out.push(`<circle data-k="v" data-i="${i}" class="via${hl && v.net === hl ? ' hl' : ''}" cx="${v.x}" cy="${v.y}" r="${v.d / 2}" fill="${col('MU')}"><title>${v.span ? 'blind via ' + v.span.join('–') : 'via'} ${esc(v.net || '(no net)')} · ${v.d}/${v.drill} mm</title></circle>`));
     }
     (S.pcb.holes || []).forEach((h, i) => {
       if (!vis('HO') && !vis('MU')) return;

@@ -81,6 +81,8 @@ const Engine = (() => {
     { name: 'assembly_report', ro: true, description: 'Pads hidden under parts (module pads under the body such as XIAO BAT+ / BAT- / SWD, QFN paddles): per pad its net, size, side and whether it gets solder paste, plus a ready answer for JLCPCB\'s assembly questions. set_pad_paste switches paste off / on per pad.', input_schema: { type: 'object', properties: { refs: { type: 'array', items: { type: 'string' } } } } },
     { name: 'set_pad_paste', description: 'Solder paste on / off for pads of a part (e.g. unused module pads under its body: paste false). pins: pad numbers / names, or "all". The paste Gerber follows it.', input_schema: { type: 'object', required: ['ref', 'paste'], properties: { ref: { type: 'string' }, pins: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'string' }] }, paste: { type: 'boolean' } } } },
     { name: 'bom_check', ro: true, description: 'Check the assembly BOM before ordering (warnings only, never blocks): each LCSC number against the part value (R / C / L value), the part number in the value ("100 nH LQW18ANR10G00D" vs the LCSC part) and the package (0402 / 0603 …); stock (0 in stock = JLCPCB leaves the part off; low stock for `boards`); the same value + package with different LCSC numbers (e.g. two boards of a panel); references with extra text that end up on the silkscreen. Online lookups stop after timeout_s (default 10): parts not checked are listed, nothing waits longer. export_project runs it too.', input_schema: { type: 'object', properties: { refs: { type: 'array', items: { type: 'string' }, description: 'only these parts (default all)' }, boards: { type: 'number', description: 'boards to build, for the stock check (default 5)' }, timeout_s: { type: 'number', description: 'max seconds for the online lookups (default 10)' }, online: { type: 'boolean', description: 'false: only the offline checks' } } } },
+    { name: 'order_check', ro: true, description: 'Ready to order? Runs every check before an order in one call: ERC, DRC + unrouted nets (blockers), BOM value / package / stock with in-stock drop-in replacements, pads hidden under parts (answers for JLCPCB\'s assembly questions), blind vias / via-in-pad notes, the enclosure check (if any) and the live JLCPCB price. Verdict: ready | ready_with_warnings | not_ready. Stock is a warning, never a blocker. Each online step has a time limit; offline it lists what was NOT checked. full: true adds a markdown checklist. To write the order folder too use ready_to_order.', input_schema: { type: 'object', properties: { project: { type: 'string' }, boards: { type: 'number' }, quote: { type: 'boolean', description: 'live board price (default true)' }, enclosure: { type: 'boolean' }, online: { type: 'boolean' }, timeout_s: { type: 'number', description: 'BOM lookups, default 12' }, quote_timeout_s: { type: 'number', description: 'price, default 25' }, full: { type: 'boolean' } } } },
+    { name: 'find_replacements', description: 'Drop-in replacements for parts that are out of stock (or low) at JLCPCB: same package, same value for R / C / L, same part family for other parts, with enough stock for the boards. Without refs it takes every part bom_check flags for stock. apply: true sets the best one (LCSC number only; footprint and schematic stay). Online lookups stop after timeout_s; offline nothing changes.', input_schema: { type: 'object', properties: { project: { type: 'string' }, refs: { type: 'array', items: { type: 'string' } }, boards: { type: 'number', description: 'boards to build (stock needed), default 5' }, apply: { type: 'boolean' }, timeout_s: { type: 'number' } } } },
     { name: 'match_jlcpcb_parts', description: 'Find JLCPCB/LCSC part numbers for every component value (e.g. 4.7k 0603, 22uF 0805) for an assembly BOM; prefers in-stock Basic parts with the same package.', input_schema: { type: 'object', properties: { overwrite: { type: 'boolean' } } } },
     { name: 'get_enclosure', ro: true, description: 'The 3D-printable enclosure fitted to the PCB: outer size, heights, standoffs, every cutout (automatic ones for edge connectors / LEDs / buttons and custom ones), estimated part heights, the battery and all parameters. Custom 3D mode: the build result with the fit and manufacturability reports, and the script (script: false leaves it out).', input_schema: { type: 'object', properties: { script: { type: 'boolean', description: 'custom mode: include the script text (default true)' } } } },
     { name: 'jlc3dp_quote', ro: true, description: 'Before ordering 3D-printed enclosure parts at JLC3DP: what their site will say about each printed part, checked with the limits of the MATERIAL you will pick there (resin warns under 0.8 mm, MJF nylon under 1.2 mm and refuses under 1.0 mm …) — size against the process minimum (MJF / SLS 2 × 2 × 10 mm) and maximum, thin walls and edge lips (where, and the setting that fixes it) in JLC\'s own wording, knife edges, volume, and whether it will go to a manual quote. CircuitPilot\'s JLC API access covers PCBs only, so the price comes from the JLC3DP website (upload the STLs from export_enclosure).', input_schema: { type: 'object', properties: { material: { type: 'string', enum: ['pa12', 'pa11', 'sls-nylon', 'resin-9600', 'ledo-6060', 'black-resin', 'tpu', 'pla', '316l', 'ti', 'al'], description: 'the material you will choose on JLC3DP (default: from the print process)' }, process: { type: 'string', enum: ['mjf', 'sls', 'sla', 'fdm', 'slm-316l', 'slm-ti', 'slm-al'] } } } },
@@ -611,6 +613,8 @@ const Engine = (() => {
       case 'use_database_parts': return useDatabaseParts(input.refs);
       case 'match_jlcpcb_parts': return matchJlcpcb(!!input.overwrite);
       case 'bom_check': return bomCheck(input);
+      case 'find_replacements': return findReplacements(input);
+      case 'order_check': { const r = await orderCheck(input); if (!input.full) delete r.checklist; return r; }
       case 'assembly_report': { const r = Pcb.assemblyReport(input.refs); return { parts: r, note: r.length ? undefined : 'No pads hidden under a part' }; }
       case 'set_pad_paste': return Model.mutate(() => Pcb.setPadPaste(input.ref, input.pins, !!input.paste));
       case 'renumber_refs': return Model.mutate(() => {
@@ -1276,6 +1280,116 @@ const Engine = (() => {
     return { ok: !warnings.length, warnings, stock_checked: checked, not_checked: notChecked.length ? notChecked : undefined,
       note: o.online === false ? 'Stock and part data NOT checked (offline)' : notChecked.length ? `${notChecked.length} part(s) NOT checked online (${(errors[0] || '').replace(/^C\d+: /, '')})` : undefined };
   }
+  // ---------- replacements for parts out of (or low in) stock ----------
+  // Drop-in = same package, and for R / C / L the same value; for other parts the same part family (the part number shares
+  // its first characters). o: { refs (default: every part bomCheck flags for stock), boards, apply (set the best drop-in),
+  // timeout_s }. Online lookups have a hard time limit; offline it says so and changes nothing.
+  async function findReplacements(o = {}) {
+    const S = Model.S, boards = Math.max(1, +o.boards || 5), deadline = Date.now() + 1000 * Math.max(3, Math.min(90, +(o.timeout_s ?? 20)));
+    let refs = o.refs && o.refs.length ? o.refs.map(r => { const c = Model.comp(r); if (!c) throw new Error('No part ' + r); return c.ref; }) : null, flagged = null;
+    if (!refs) {
+      flagged = await bomCheck({ boards, timeout_s: Math.min(15, Math.max(3, (deadline - Date.now()) / 1000 / 2)) });
+      if (!flagged.stock_checked) return { ok: false, note: 'Stock could NOT be checked (' + (flagged.note || 'offline') + ') — nothing changed', parts: [] };
+      refs = [...new Set(flagged.warnings.filter(w => w.type === 'stock' || w.type === 'low_stock').flatMap(w => w.refs))];
+      if (!refs.length) return { ok: true, note: 'Every part with an LCSC number has enough stock for ' + boards + ' boards', parts: [] };
+    }
+    const byCode = {}; for (const r of refs) { const c = Model.comp(r), k = Model.lcscOf(c); (byCode[k || '-' + r] = byCode[k || '-' + r] || []).push(c); }
+    const search = async q => { const left = deadline - Date.now(); if (left < 300) throw new Error('time limit reached'); const j = await withTimeout(partsApi('search?q=' + encodeURIComponent(q) + '&limit=30'), left, 'parts search'); return j.results || []; };
+    const out = [];
+    for (const [code, cs] of Object.entries(byCode)) {
+      const c = cs[0], need = cs.length * boards, row = { refs: cs.map(x => x.ref), lcsc: code.startsWith('-') ? null : code, value: c.value, candidates: [] };
+      try {
+        const info = row.lcsc ? (await lcscInfo([row.lcsc], deadline)).info[row.lcsc] : null;
+        row.part = info ? info.mfr_part : undefined; row.stock = info ? info.stock : undefined;
+        const pkg = pkgOfComp(c) || (info && (PKG_RE.exec(String(info.package || '').toUpperCase()) || [])[1]) || '', fullPkg = squashP(info && info.package);
+        const kind = passiveKind(c, info && info.description), want = kind ? passiveValue(kind, c.value) : null;
+        const unit = kind === 'inductor' ? 'H' : kind === 'capacitor' ? 'F' : 'Ω';
+        const qs = kind && want ? [`${fmtSI(want, unit).replace(' ', '')} ${pkg}`.trim()] : [info && info.mfr_part ? info.mfr_part.replace(/[-#/].*$/, '').slice(0, Math.max(6, info.mfr_part.replace(/[-#/].*$/, '').length - 2)) : null, c.value].filter(x => x && squashP(x).length >= 3);
+        const seen = new Set(), cands = [];
+        for (const q of qs) for (const r of await search(q)) {
+          if (seen.has(r.lcsc) || String(r.lcsc).toUpperCase() === row.lcsc || !(+r.stock >= need)) continue; seen.add(r.lcsc);
+          const rp = squashP(r.package), samePkg = fullPkg ? rp === fullPkg || (pkg && rp.includes(pkg)) : pkg ? rp.includes(pkg) : false;
+          if (!samePkg) continue;
+          let why, score;
+          if (kind && want) { const got = passiveValue(kind, r.description, true); if (!got || Math.abs(got - want) / want > 0.011) continue; why = `${fmtSI(got, unit)} ${pkg}`; score = 1000; }
+          else { const a = squashP(info && info.mfr_part), b = squashP(r.mfr_part); let k = 0; while (k < a.length && a[k] === b[k]) k++; if (k < Math.min(6, a.length - 1)) continue; why = `same family (${r.mfr_part} vs ${info.mfr_part}), same package`; score = 100 * k; }
+          cands.push({ lcsc: r.lcsc, part: r.mfr_part, package: r.package, stock: +r.stock, basic: !!r.basic, price: r.price, why, score: score + (r.basic ? 50 : 0) + Math.min(40, Math.log10(1 + +r.stock) * 5) });
+        }
+        cands.sort((a, b) => b.score - a.score); row.candidates = cands.slice(0, 5).map(({ score, ...x }) => x);
+        if (!cands.length) row.note = 'no drop-in replacement with enough stock — pick one by hand (search_parts), supply the part yourself, or change the footprint';
+        if (o.apply && cands.length) { const best = cands[0]; Model.mutate(() => { for (const x of cs) Model.comp(x.ref).lcscPart = best.lcsc; }); row.applied = best.lcsc; }
+      } catch (e) { row.note = 'NOT checked: ' + e.message; }
+      out.push(row);
+    }
+    const applied = out.filter(r => r.applied);
+    return { ok: true, parts: out, applied: applied.length ? applied.map(r => `${r.refs.join(', ')}: ${r.lcsc || '-'} → ${r.applied}`) : undefined,
+      note: o.apply ? (applied.length ? `${applied.length} part(s) switched to an in-stock drop-in — run bom_check again` : 'nothing switched') : 'Nothing changed — apply: true sets the first candidate of each part (or update_component {lcsc_part})' };
+  }
+  // One LCSC number per (value, package) across a panel / design: every group with several numbers takes the one most of its
+  // parts use (offline, instant). Database parts with their own footprint keep theirs unless the value matches exactly.
+  function alignLcsc(o = {}) {
+    const S = Model.S, groups = {};
+    for (const c of S.components) { const code = Model.lcscOf(c); if (!code || c.dnp) continue; const k = squashP(c.value) + '|' + (pkgOfComp(c) || c.footprint); ((groups[k] = groups[k] || {})[code] = groups[k][code] || []).push(c.ref); }
+    const changes = [];
+    for (const g of Object.values(groups)) {
+      const codes = Object.entries(g); if (codes.length < 2) continue;
+      codes.sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+      const [keep] = codes[0];
+      for (const [code, refs] of codes.slice(1)) { changes.push({ refs, from: code, to: keep }); if (o.apply !== false) for (const r of refs) Model.comp(r).lcscPart = keep; }
+    }
+    return { changed: changes.length, changes, note: changes.length ? (o.apply !== false ? 'Each value + package now has one LCSC number' : 'apply: true makes them one number') : 'Already one LCSC number per value + package' };
+  }
+  // ---------- ready to order: every check before an order, one verdict ----------
+  // Blockers: ERC errors, DRC errors, unrouted nets. Everything else (stock, BOM, hidden pads, special vias, enclosure,
+  // price) is a warning. Every online step has its own time limit; offline the result says what was NOT checked.
+  async function orderCheck(o = {}) {
+    const S = Model.S, t0 = Date.now(), boards = Math.max(1, +o.boards || 5), blockers = [], warnings = [], info = [], notChecked = [];
+    const step = async (what, ms, fn) => { try { return await withTimeout(Promise.resolve().then(fn), ms, what); } catch (e) { notChecked.push(`${what}: ${e.message}`); return null; } };
+    const erc = Model.erc(), ercErr = erc.filter(i => i.level === 'error');
+    if (ercErr.length) blockers.push(`ERC: ${ercErr.length} error(s) — ${ercErr.slice(0, 3).map(i => i.msg).join('; ')}`);
+    const hasPcb = !!(S.board.w && Pcb.placed().length);
+    if (!hasPcb) blockers.push('No PCB yet (generate_pcb)');
+    let drc = null, vias = null;
+    if (hasPcb) {
+      drc = Pcb.drc(); const v = drc.violations.filter(x => x.severity !== 'warning'), un = v.filter(x => x.type === 'unrouted'), other = v.filter(x => x.type !== 'unrouted');
+      if (un.length) blockers.push(`${un.length} net(s) not routed — ${un.slice(0, 4).map(x => x.msg.replace(/^Net /, '').split(' ')[0]).join(', ')}`);
+      if (other.length) blockers.push(`DRC: ${other.length} error(s) — ${other.slice(0, 3).map(x => x.msg).join('; ')}`);
+      const dw = drc.violations.filter(x => x.severity === 'warning'); if (dw.length) warnings.push(`DRC: ${dw.length} warning(s) (run_drc)`);
+      vias = Pcb.viaSummary ? Pcb.viaSummary() : null;
+      const R = Pcb.rules(), spans = [...new Set(S.pcb.vias.filter(x => x.span).map(x => x.span.join('-')))];
+      if (spans.length) warnings.push(`Blind vias (${spans.join(', ')}): order HDI / blind-via boards — not the standard JLCPCB 4-layer process; check the price`);
+      if ((R.viaInPadRefs || []).length && S.pcb.vias.length) warnings.push(`Vias in the pads of ${R.viaInPadRefs.join(', ')}: choose "via-in-pad" (filled + capped, POFV) when ordering`);
+      const hp = Pcb.assemblyReport(); if (hp.length) info.push(...hp.map(r => 'Hidden pads: ' + r.answer));
+    }
+    // BOM: value / package / stock (warnings), then drop-in suggestions for what is out of stock
+    const bc = await step('BOM check', 1000 * Math.max(4, +o.timeout_s || 12) + 2000, () => bomCheck({ boards, timeout_s: Math.max(4, +o.timeout_s || 12), online: o.online }));
+    let repl = null;
+    if (bc) {
+      for (const w of bc.warnings) warnings.push(w.msg);
+      if (bc.note) notChecked.push(bc.note);
+      const st = bc.warnings.filter(w => w.type === 'stock' || w.type === 'low_stock').flatMap(w => w.refs);
+      if (st.length && bc.stock_checked) repl = await step('replacements', 25000, () => findReplacements({ refs: st, boards, timeout_s: 20 }));
+    }
+    // enclosure (only when there is one): the quick manufacturability view of jlc3dp_quote
+    let enc = null;
+    if (o.enclosure !== false && S.enclosure && (Enclosure.mode() !== 'custom' || Enclosure.script())) enc = await step('enclosure check', 60000, () => exec('jlc3dp_quote', {}, 'agent'));
+    // live board price (uploads the Gerbers to JLCPCB); offline or slow: not priced
+    let quote = null;
+    if (hasPcb && o.quote !== false && o.online !== false) quote = await step('JLCPCB price', 1000 * Math.max(5, +o.quote_timeout_s || 25), () => exec('jlcpcb_quote', { qty: boards }, 'agent'));
+    const verdict = blockers.length ? 'not_ready' : warnings.length || notChecked.length ? 'ready_with_warnings' : 'ready';
+    const md = [`# Ready to order? ${verdict === 'ready' ? 'YES' : verdict === 'ready_with_warnings' ? 'YES, with warnings' : 'NO'} — ${S.name || 'board'}`, '',
+      `Checked by CircuitPilot ${new Date().toISOString().slice(0, 16).replace('T', ' ')} for ${boards} boards (${((Date.now() - t0) / 1000).toFixed(0)} s).`, '',
+      ...(blockers.length ? ['## Fix before ordering', ...blockers.map(x => '- ' + x), ''] : []),
+      ...(warnings.length ? ['## Warnings (the order can go ahead)', ...warnings.map(x => '- ' + x), ''] : []),
+      ...(repl && repl.parts.some(p => p.candidates.length) ? ['## In-stock drop-in replacements', ...repl.parts.filter(p => p.candidates.length).map(p => `- ${p.refs.join(', ')} ${p.lcsc || ''} ${p.part || ''} → ${p.candidates.slice(0, 3).map(c => `${c.lcsc} ${c.part} (${c.stock} in stock${c.basic ? ', basic' : ''})`).join(' · ')}`), '  (find_replacements {apply: true} switches to the first one)', ''] : []),
+      ...(info.length ? ['## Answers for JLCPCB\'s assembly questions', ...info.map(x => '- ' + x), ''] : []),
+      ...(quote ? ['## JLCPCB board price', `- ${quote.board || ''}`, `- ${quote.qty} boards: $${quote.pcb_price_usd} without shipping${quote.special_offer ? ' (special offer)' : ''}`, ...(quote.shipping || []).slice(0, 2).map(x => '- shipping ' + x), ...(quote.build_time || []).slice(0, 3).map(x => '- build: ' + x), ''] : []),
+      ...(enc ? ['## Enclosure (JLC3DP)', '- ' + JSON.stringify(enc).slice(0, 600), ''] : []),
+      ...(notChecked.length ? ['## NOT checked', ...notChecked.map(x => '- ' + x), ''] : []),
+      '## Order', '- PCB + assembly: export_project (or the app\'s Export) writes the Gerber zip, BOM, CPL; the user orders with "Order at JLCPCB".', ''].join('\n');
+    return { verdict, blockers, warnings, assembly_answers: info.length ? info : undefined, replacements: repl ? repl.parts.filter(p => p.candidates.length) : undefined,
+      quote: quote || undefined, enclosure: enc || undefined, not_checked: notChecked.length ? notChecked : undefined, drc: drc ? drc.summary : undefined, vias: vias || undefined, checklist: md };
+  }
   const bomCheckText = r => ['BOM check (CircuitPilot) — warnings only, the files are written either way', '',
     ...(r.warnings.length ? r.warnings.map(w => '- ' + w.msg) : ['No problems found.']), ...(r.note ? ['', r.note] : [])].join('\n') + '\n';
 
@@ -1353,6 +1467,6 @@ part('pcb', s);`;
     .map(t=>({...t,description:short(t.description,230),input_schema:shortSchema(t.input_schema)}));
   const LITE = { names: LITE_NAMES, system: LITE_SYSTEM, mode: LITE_MODE, tools: liteTools, enclosureSketchTools };
 
-  return { LITE, env, TOOLS, exec, enclosureFiles, plates, electrodeFiles, useDatabaseParts, matchJlcpcb, bomCheck, bomCheckText, pcbStl, loadPart, partsApi, api, designContext, knowledgeDigest, newKey };
+  return { LITE, env, TOOLS, exec, enclosureFiles, plates, electrodeFiles, useDatabaseParts, matchJlcpcb, bomCheck, bomCheckText, pcbStl, findReplacements, orderCheck, alignLcsc, loadPart, partsApi, api, designContext, knowledgeDigest, newKey };
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

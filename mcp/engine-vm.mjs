@@ -68,7 +68,7 @@ export async function projectFiles(ctx, inc) {
         const pm = Pcb.rules().layers === 4 ? Pcb.planeMap() : null;
         const planeNote = pm ? '4 layers: the inner planes (Inner1 ' + (pm.In1 || '-') + ', Inner2 ' + (pm.In2 || '-') + ') are filled copper areas, one per board. Import in EasyEDA Pro with File → Import → EasyEDA (Standard), then import the RULES_…_EasyEDA-Pro.json under Design → Design Rule and run DRC. Do not press Shift+B (Rebuild Copper Region): the planes are already filled to match the Gerbers, and a rebuild refills them with EasyEDA\'s own rules.' + (Pcb.boardRegions && Pcb.boardRegions().length > 1 ? ' This is a panel of ' + Pcb.boardRegions().length + ' boards: DRC then reports GND / ' + (pm.In2 || 'power') + ' as disconnected between the boards — expected, the boards are joined only by the break-off tab.' : '') : '';
         if (open && planeNote) files['easyeda/WHICH-PCB.txt'] += planeNote + '\n';
-        const rn = Pcb.easyedaRuleNote ? Pcb.easyedaRuleNote() : ''; if (rn || planeNote) files['easyeda/EASYEDA-DRC-NOTE.txt'] = [rn, planeNote].filter(Boolean).join('\n') + '\n';
+        const bl = S.pcb.vias.filter(v => v.span).length, rn = [Pcb.easyedaRuleNote ? Pcb.easyedaRuleNote() : '', bl ? `${bl} blind via(s) arrive in EasyEDA as through vias (EasyEDA Standard has no blind vias): order from the CircuitPilot Gerbers, which have one drill file per layer pair` : ''].filter(Boolean).join('\n'); if (rn || planeNote) files['easyeda/EASYEDA-DRC-NOTE.txt'] = [rn, planeNote].filter(Boolean).join('\n') + '\n';
       } catch (e) { skipped.push('EasyEDA: ' + e.message); }
     }
   } else for (const k of ['gerbers', 'jlcpcb', 'enclosure', 'easyeda']) if (inc.has(k)) skipped.push(k + ': no PCB yet (generate_pcb)');

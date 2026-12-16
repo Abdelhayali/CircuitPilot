@@ -814,3 +814,15 @@ Stock problems are **warnings only** (the owner's rule), never a blocked export.
 | 16 | Unchanged (gaps listed above) | — |
 
 **Still open:** inner-layer signal routing / blind vias (item 3 option 3, needed for chest v10); EasyEDA import of inner copper (16); `route_pcb`'s final DRC time on big 4-layer boards.
+
+## 2026-12-17: five big features
+
+| Feature | Tools / rules | Tested on |
+|---|---|---|
+| **Inner-layer routing, blind vias, fan-out** | `set_design_rules {innerSignals: ["In1"] \| true, blindVias: true}` (4 layers). The router uses up to 4 layers; a plane layer with tracks is cleared around them in its Gerber. Blind vias top↔In1 and In2↔bottom (one drill file per layer pair, `board-F_Cu-In1_Cu-1-2.drl`); plane fan-out uses them too. `fanout_part {ref}` puts a via in every inner pad of a dense chip (blind where possible, never on an antenna feed) and adds the part to `viaInPadRefs`; vias in such pads may overhang the pad | Chest v10: 26 blind vias top→In1, no short to the skin electrode E2 under U1, DRC adds no new errors; 47 → 53 of 70 nets routed. The rest of v10 is limited by placement (C36/C42 0.1 mm apart, crowded GND pads), not layers |
+| **Out-of-stock replacements** | `find_replacements {refs?, boards, apply}`: same package + same value (R / C / L) or same part family, enough stock for the boards; `apply` sets the LCSC number. Offline: nothing changes | Stubbed catalogue: 150 nH 0603 out of stock → in-stock 150 nH 0603 picked; 100 nH and 0402 parts rejected |
+| **Ready to order** | `order_check` (engine, app + MCP): ERC, DRC, unrouted (blockers); BOM, stock + replacements, hidden pads, blind / via-in-pad notes, enclosure, live price (warnings). `ready_to_order` (MCP): the check, then `export_project` with `ORDER-CHECKLIST.md`, skipped when there are blockers unless `force` | Band v17: network that never answers → verdict in 8 s with a "NOT checked" list; offline 1.6 s |
+| **Design families** | Shared block library in `%LOCALAPPDATA%\CircuitPilot\blocks`: `save_block` (tags member parts, revision per save), `list_blocks`, `insert_block`, `sync_block {name, apply}` (value, footprint, LCSC, DNP; wiring differences listed), `compare_designs {a, b}` (parts, moves, pin connections, renames, board, copper, enclosure) | Band v17 LTC6905 block: rev 2 value + LCSC applied, a broken connection inside the block reported; inserted copy into chest v10 keeps the tags |
+| **Panel builder** | `build_panel {name, boards: [project \| {project, pcb, copies}], side, gap, tab, coupon, align_parts}` → a NEW project (sources untouched), break-off tabs, optional test coupon (track widths + via chain), one LCSC number per value + package, combined BOM | 2 × band v17 + coupon: 128 × 36 mm, R24/R36/R52 aligned to one number, DRC adds nothing |
+
+Not done: EasyEDA export keeps blind vias as through vias (noted in `EASYEDA-DRC-NOTE.txt`); buried In1↔In2 vias; electrode / body checks (dropped from this round).

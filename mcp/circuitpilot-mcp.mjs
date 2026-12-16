@@ -51,7 +51,10 @@ let { Engine, Model, Pcb, Cnc } = ctx;
 // and where this MCP server remembers the current project between restarts
 // Same default as store.py: a projects.db next to server.py (a source checkout) wins, so a server started from here and one
 // started by hand (python server.py) always open the SAME database; else the Windows app's folder.
+const blockFile = n => path.join(BLOCK_DIR, n.replace(/[^\w.+-]+/g, '_') + '.json');
+const readBlock = n => { try { return JSON.parse(fs.readFileSync(blockFile(String(n || '').trim()), 'utf8')); } catch { return null; } };
 const APP_DATA_DIR = process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'CircuitPilot') : path.join(os.homedir(), '.circuitpilot');
+const BLOCK_DIR = path.join(APP_DATA_DIR, "blocks");
 const DATA_DIR = process.env.CP_DATA_DIR || (fs.existsSync(path.join(ROOT, 'projects.db')) && fs.existsSync(path.join(ROOT, 'server.py')) ? ROOT : APP_DATA_DIR);
 const STATE_FILE = path.join(APP_DATA_DIR, 'mcp-state.json');   // never inside the source folder
 // X-CircuitPilot-Job: this server's saves pass the project lock it takes while a job runs (the app's are refused then)
@@ -401,6 +404,13 @@ const EXTRA = [
   { name: 'rename_project', description: 'Rename the current project.', input_schema: { type: 'object', required: ['name'], properties: { name: { type: 'string' } } } },
   { name: 'export_gerbers', description: 'Run DRC, then write Gerber (copper, mask, paste, silkscreen, outline) + Excellon drill files and a .zip for the fab into a folder on this machine. Refuses when DRC has errors unless force is true.', input_schema: { type: 'object', required: ['out_dir'], properties: { out_dir: { type: 'string', description: 'Absolute folder path (created if missing)' }, force: { type: 'boolean', description: 'export even with DRC errors' } } } },
   { name: 'export_enclosure', description: 'Write the enclosure files for ordering into a folder on this machine (+ a .zip). Box mode → base + lid STL and STEP, OpenSCAD .scad, notes. Custom 3D mode → printed parts as STL + STEP (folder jlc3dp/), sheet-metal parts such as electrode plates as DXF (cut lines only) + STEP with the same name plus one panel of all plates with break-off bridges (folder jlccnc/), a README per service with the order settings and warnings, the OpenSCAD source and the 3D script. for: jlc3dp | jlccnc writes only the files of that service.', input_schema: { type: 'object', required: ['out_dir'], properties: { out_dir: { type: 'string', description: 'Absolute folder path (created if missing)' }, for: { type: 'string', enum: ['all', 'jlc3dp', 'jlccnc'], description: 'default all' } } } },
+  { name: 'save_block', description: 'Design families: save a circuit block (parts, their wiring, PCB placement and tracks inside the block) to the shared block library on this PC, so several versions / boards use one master. The parts get tagged as members of the block. Saving again with the same name makes a new revision; then sync_block brings every project that uses it up to date.', input_schema: { type: 'object', required: ['name', 'refs'], properties: { project: { type: 'string' }, name: { type: 'string' }, refs: { type: 'array', items: { type: 'string' } }, description: { type: 'string' } } } },
+  { name: 'list_blocks', description: 'The shared block library: name, revision, parts, description, which project it was saved from.', input_schema: { type: 'object', properties: {} } },
+  { name: 'insert_block', description: 'Insert a block from the shared library into the current project (new references, wiring inside the block, PCB placement in a free area; power nets stay connected). Its parts stay tagged, so sync_block can update them later.', input_schema: { type: 'object', required: ['name'], properties: { project: { type: 'string' }, name: { type: 'string' }, place: { type: 'string', enum: ['free', 'none'] }, keep_nets: { type: 'array', items: { type: 'string' } }, sheet: { type: 'number' } } } },
+  { name: 'sync_block', description: 'Bring projects that use a library block up to its latest revision: value, footprint, LCSC number and DNP of each member part, and lists wiring inside the block that differs (connect it) or members that are missing. Without apply it only reports. projects: ids / names; match: part of the names; default every project that uses the block.', input_schema: { type: 'object', required: ['name'], properties: { name: { type: 'string' }, projects: { type: 'array', items: { type: 'string' } }, match: { type: 'string' }, apply: { type: 'boolean' } } } },
+  { name: 'compare_designs', description: 'What changed between two designs (e.g. chest v9 and v10, or band v16 and v17): parts added / removed / changed (value, footprint, LCSC), parts moved on the board, pin connections that changed (net renames listed apart), board size / layers / rules, copper totals and the enclosure. a and b: project ids or names (b default: the current project).', input_schema: { type: 'object', required: ['a'], properties: { a: { type: 'string' }, b: { type: 'string' } } } },
+  { name: 'build_panel', description: 'Panel builder: several projects (or copies of one) on ONE board to order at JLCPCB, as a NEW project — the source projects stay as they are. Boards in a row (side: right) or a column (below), joined by break-off tabs; each board keeps its own nets (suffix) and its tracks. Optional test coupon (track widths + via chain). align_parts (default true): one LCSC number per value + package across all boards. Returns the combined BOM (one line per LCSC number, with quantity) and DRC.', input_schema: { type: 'object', required: ['name', 'boards'], properties: { name: { type: 'string', description: 'name of the new panel project' }, boards: { type: 'array', description: 'in panel order: project ids / names, or {project, pcb, copies}', items: {} }, side: { type: 'string', enum: ['right', 'below'] }, gap: { type: 'number' }, tab: { type: 'number' }, coupon: { type: 'boolean' }, align_parts: { type: 'boolean' }, open: { type: 'boolean', description: 'make the panel the current project (default true)' } } } },
+  { name: 'ready_to_order', description: 'One step before an order: order_check (ERC, DRC, unrouted nets, BOM + stock with drop-in replacements, hidden pads, via notes, enclosure, live price), then — unless there are blockers (force: true exports anyway) — export_project into one order folder with ORDER-CHECKLIST.md (go / no-go, what to fix, answers for JLCPCB\'s assembly questions). Stock problems are warnings only. Online steps have time limits; offline it says what was not checked.', input_schema: { type: 'object', properties: { project: { type: 'string' }, out_dir: { type: 'string' }, boards: { type: 'number' }, quote: { type: 'boolean' }, force: { type: 'boolean' }, dated: { type: 'boolean' } } } },
   { name: 'export_pcb_3d', description: 'Write the bare PCB as an STL (board outline x board thickness, mounting holes, no parts) for a printed fit test of the enclosure before the boards arrive. shrink: mm smaller per side (e.g. 0.1 for a printed dummy); board: one board of a panel (A, B …).', input_schema: { type: 'object', required: ['out_dir'], properties: { out_dir: { type: 'string' }, shrink: { type: 'number' }, board: { type: 'string' } } } },
   { name: 'get_bom', description: 'Bill of materials of the current project as CSV text (qty, refs, type, value, footprint, LCSC part).', input_schema: { type: 'object', properties: {} } },
   { name: 'add_to_report', description: 'Add the current project to a report file: kind "design" writes a summary entry (name, board, layers, parts, nets, routing, vias, DRC, datasheet title / description, project notes) — updated in place when the project is already there; kind "finding" adds a note (title, text, severity). JSON file {designs: [], findings: []} (default Documents/CircuitPilot exports/report.json), or Markdown when the path ends with .md.', input_schema: { type: 'object', properties: { path: { type: 'string' }, kind: { type: 'string', enum: ['design', 'finding'] }, title: { type: 'string' }, text: { type: 'string' }, severity: { type: 'string', enum: ['info', 'warning', 'error'] }, extra: { type: 'object', description: 'more fields for the entry' } } } },
@@ -760,6 +770,90 @@ async function callTool(name, input = {}) {
       fs.writeFileSync(zipPath, Buffer.from(await ctx.makeZip(files).arrayBuffer()));
       return { folder: dir, files: Object.keys(files), zip: zipPath, mode: info.mode || 'box', outer_mm: info.outer_mm, parts: info.parts, collisions: info.collisions, cutouts: (info.cutouts || []).length, warnings: info.warnings, note: 'Order: the README-*.txt next to the files has the settings for each service (JLC3DP prints, JLCCNC sheet parts).' };
     });
+    case 'save_block': {
+      const name = String(input.name || '').trim(); if (!/^[\w .+-]{1,60}$/.test(name)) throw new Error('name: letters, digits, space . + - _ (up to 60)');
+      const old = readBlock(name);
+      return withProject(() => {
+        const refs = input.refs.map(r => { const c = Model.comp(r); if (!c) throw new Error('No part ' + r); return c.ref; }), rev = old ? (old.rev || 1) + 1 : 1;
+        Model.mutate(() => ctx.Blocks.tag(refs, name, rev));
+        const B = Object.assign(ctx.Blocks.extract(refs), { name, rev, description: input.description || (old && old.description) || '', from: Model.S.name || '', saved: new Date().toISOString().slice(0, 19) });
+        fs.mkdirSync(BLOCK_DIR, { recursive: true }); fs.writeFileSync(blockFile(name), JSON.stringify(B));
+        return { name, rev, parts: refs, nets: B.nets.length, tracks: B.traces.length, file: blockFile(name), next: rev > 1 ? `sync_block {name: "${name}"} shows which projects are behind` : 'insert_block puts it into another project' };
+      }, true, 'save_block');
+    }
+    case 'list_blocks': {
+      if (!fs.existsSync(BLOCK_DIR)) return { blocks: [], note: 'No blocks yet — save_block' };
+      return { blocks: fs.readdirSync(BLOCK_DIR).filter(f => f.endsWith('.json')).map(f => { try { const B = JSON.parse(fs.readFileSync(path.join(BLOCK_DIR, f), 'utf8')); return { name: B.name, rev: B.rev, parts: B.comps.map(c => `${c.ref} ${c.value || c.type}`), description: B.description, from: B.from, saved: B.saved }; } catch { return { file: f, error: 'unreadable' }; } }), folder: BLOCK_DIR };
+    }
+    case 'insert_block': {
+      const B = readBlock(input.name); if (!B) throw new Error(`No block "${input.name}" (list_blocks)`);
+      return withProject(() => Object.assign({ block: B.name, rev: B.rev }, Model.mutate(() => ctx.Blocks.insert(B, { place: input.place || 'free', keep_nets: input.keep_nets, sheet: input.sheet, sch_offset: [0, 0] }))), true, 'insert_block');
+    }
+    case 'sync_block': {
+      const B = readBlock(input.name); if (!B) throw new Error(`No block "${input.name}" (list_blocks)`);
+      let list = [];
+      if (input.projects && input.projects.length) for (const r of input.projects) { const p = await resolveProject(r); if (!p) throw new Error(`No project "${r}"`); list.push(p); }
+      else { const all = await api('GET', '/api/projects'); const q = input.match ? String(input.match).toLowerCase() : null; list = all.filter(p => !q || (p.name || '').toLowerCase().includes(q)); }
+      const out = [], cur = currentId;
+      for (const p of list.slice(0, 80)) {
+        if (input.apply) assertIdle(p.id, 'sync_block');
+        Model.load(await api('GET', '/api/projects/' + p.id));
+        if (!Model.S.components.some(c => c.block && c.block.name === B.name)) continue;
+        const r = input.apply ? Model.mutate(() => ctx.Blocks.sync(B, { apply: true })) : ctx.Blocks.sync(B, {});
+        if (input.apply && r.applied) await api('PUT', '/api/projects/' + p.id, JSON.parse(Model.snapshot()));
+        out.push(Object.assign({ project: p.id, name: p.name }, r));
+      }
+      if (input.apply && cur && out.some(o => o.project === cur && o.applied)) await showProject(cur).catch(() => { });
+      return { block: B.name, rev: B.rev, projects: out, note: out.length ? (input.apply ? 'Updated (value / footprint / LCSC / DNP); wiring differences are listed under manual' : 'Report only — apply: true updates them') : 'No project uses this block' };
+    }
+    case 'compare_designs': {
+      const a = await resolveProject(input.a); if (!a) throw new Error(`No project "${input.a}"`);
+      const b = input.b ? await resolveProject(input.b) : { id: currentId || await ensureProject() }; if (!b || !b.id) throw new Error(`No project "${input.b}"`);
+      Model.load(await api('GET', '/api/projects/' + a.id)); const A = ctx.Blocks.summary();
+      Model.load(await api('GET', '/api/projects/' + b.id)); const Bs = ctx.Blocks.summary();
+      return ctx.Blocks.diff(A, Bs);
+    }
+    case 'build_panel': {
+      const list = [];
+      for (const b of input.boards || []) { const o = typeof b === 'string' ? { project: b } : b || {}, p = await resolveProject(o.project); if (!p) throw new Error(`No project "${o.project}"`); for (let k = 0; k < Math.max(1, Math.min(20, +o.copies || 1)); k++) list.push({ p, pcb: o.pcb }); }
+      if (list.length + (input.coupon ? 1 : 0) < 2) throw new Error('A panel needs at least 2 boards (or 1 board + coupon: true) — boards: ["chest v10", "band v17"] or [{project, copies: 4}]');
+      const opt = { side: input.side, gap: input.gap, tab: input.tab }, steps = [];
+      // the first board is the base of the new project (its schematic, rules, enclosure); the rest are merged beside it
+      const first = await api('GET', '/api/projects/' + list[0].p.id);
+      Model.load(first); if (list[0].pcb != null) Pcb.selectPcb(list[0].pcb);
+      if (!Model.S.board.w || !Pcb.placed().length) throw new Error(`${list[0].p.name} has no PCB with parts`);
+      let panel = Model.snapshot();
+      for (const [i, it] of list.slice(1).entries()) {
+        Model.load(await api('GET', '/api/projects/' + it.p.id)); if (it.pcb != null) Pcb.selectPcb(it.pcb);
+        const B = Pcb.boardForMerge(); if (list.filter(x => x.p.id === it.p.id).length > 1) B.name = B.name + ' ' + (i + 2);
+        Model.load(JSON.parse(panel)); const r = Model.mutate(() => Pcb.mergeBoard(B, opt)); panel = Model.snapshot();
+        steps.push({ board: it.p.name, parts: r.parts, offset_mm: r.offset_mm, rule_differences: r.rule_differences });
+      }
+      Model.load(JSON.parse(panel));
+      if (input.coupon) { const r = Model.mutate(() => Pcb.mergeBoard(Pcb.couponBoard(), Object.assign({}, opt, { tab: Math.min(+(input.tab || 3), 3) }))); steps.push({ board: 'test coupon', offset_mm: r.offset_mm }); }
+      const align = Model.mutate(() => Engine.alignLcsc({ apply: input.align_parts !== false }));
+      Model.mutate(() => { Model.S.name = String(input.name); delete Model.S.fab; });
+      const bc = await Engine.bomCheck({ online: false }), drc = Pcb.drc().summary;
+      const bom = {}; for (const c of Model.S.components) { if (c.dnp || !ctx.Lib.footprint(c.footprint)) continue; const k = Model.lcscOf(c) || `(no LCSC) ${c.value} ${c.footprint}`; (bom[k] = bom[k] || { lcsc: Model.lcscOf(c) || null, value: c.value, refs: [] }).refs.push(c.ref); }
+      const d = JSON.parse(Model.snapshot()); delete d.id;
+      const r = await api('PUT', '/api/projects/', d);
+      if (input.open !== false) { setCurrent(r.id); await showProject(r.id).catch(() => { }); }
+      return { panel: input.name, id: r.id, boards: [list[0].p.name, ...steps.map(s => s.board)], steps, board_mm: [Model.S.board.w, Model.S.board.h], parts: Model.S.components.length,
+        aligned_lcsc: align.changes.length ? align.changes.map(c => `${c.refs.join(', ')}: ${c.from} → ${c.to}`) : undefined,
+        bom: Object.values(bom).map(b => ({ lcsc: b.lcsc, value: b.value, qty: b.refs.length, refs: b.refs.join(' ') })).sort((a, b) => b.qty - a.qty), bom_lines: Object.keys(bom).length,
+        bom_warnings: bc.warnings.length ? bc.warnings.map(w => w.msg) : undefined, drc,
+        next: 'ready_to_order checks it (stock, price) and writes the order folder' };
+    }
+    case 'ready_to_order': {
+      const chk = await withProject(async () => { await ctx.kernelReady; return Engine.exec('order_check', Object.assign({}, input, { full: true }), 'agent'); }, false, 'order_check');
+      const head = { verdict: chk.verdict, blockers: chk.blockers, warnings: chk.warnings, not_checked: chk.not_checked, replacements: chk.replacements, quote: chk.quote };
+      if (chk.verdict === 'not_ready' && !input.force) return Object.assign(head, { folder: null, checklist: chk.checklist, note: 'Not exported: fix the blockers first (or ready_to_order {force: true})' });
+      const j = await startJob('export_project', { out_dir: input.out_dir, dated: input.dated });
+      // the checklist goes into the export folder when the export is done
+      j.promise.then(r => { try { if (r && r.folder) { fs.writeFileSync(path.join(r.folder, 'ORDER-CHECKLIST.md'), chk.checklist); r.files.push('ORDER-CHECKLIST.md'); } } catch (e) { log('ORDER-CHECKLIST.md:', e.message); } }, () => { });
+      const r = await awaitJob(j, JOB_WAIT);
+      return Object.assign(head, r, { checklist_file: r && r.folder ? path.join(r.folder, 'ORDER-CHECKLIST.md') : 'written into the export folder when job ' + j.id + ' is done' });
+    }
     case 'export_pcb_3d': return withProject(async () => {
       await ctx.kernelReady;
       const dir = path.resolve(String(input.out_dir || '')), r = ctx.Engine.pcbStl(input);

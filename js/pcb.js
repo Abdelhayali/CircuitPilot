@@ -980,6 +980,18 @@ const Pcb = (() => {
     for (const pr of P.pours || []) if (pr.whole || !pr.pts) { pr.pts = poly.map(q => q.slice()); delete pr.whole; }
     return { name: S.name, comps, lib, nets, poly, pcb: { traces: P.traces || [], vias: P.vias || [], pours: P.pours || [], holes: P.holes || [], keepouts: (P.keepouts || []).filter(k => !k.ref), texts: P.texts || [], lines: P.lines || [] }, rules: rules() };
   }
+  // A test coupon for a panel: a small board with tracks at this board's trace widths (and the narrowest the fab allows)
+  // and a via daisy chain — the fab's cross-section / continuity test piece, and a check of etching on the delivered panel.
+  function couponBoard(R = rules()) {
+    const w = 14, h = 7, poly = [[0, 0], [w, 0], [w, h], [0, h]], traces = [], vias = [];
+    const widths = [...new Set([R.minTraceWidth, R.traceWidth, R.powerTraceWidth].map(x => +(+x).toFixed(3)))].sort((a, b) => a - b);
+    widths.forEach((tw, i) => traces.push({ net: 'COUPON', layer: 'F', w: tw, pts: [[1.5, 1.2 + i * 1.0], [w - 1.5, 1.2 + i * 1.0]], coupon: true }));
+    const y = h - 1.5, n = 6, x0 = 2, dx = (w - 4) / (n - 1);
+    for (let i = 0; i < n; i++) vias.push({ net: 'COUPON', x: +(x0 + i * dx).toFixed(3), y, d: R.viaDiameter, drill: R.viaDrill, coupon: true });
+    for (let i = 0; i + 1 < n; i++) traces.push({ net: 'COUPON', layer: i % 2 ? 'B' : 'F', w: R.traceWidth, pts: [[vias[i].x, y], [vias[i + 1].x, y]], coupon: true });
+    const texts = [{ text: 'COUPON ' + widths.join('/'), x: w / 2, y: h - 0.5, h: 0.8, side: 'F', coupon: true }];
+    return { name: 'Coupon', comps: [], lib: {}, nets: {}, poly, pcb: { traces, vias, pours: [], holes: [], keepouts: [], texts, lines: [] }, rules: R };
+  }
   // o: side 'right' | 'below', gap (cut, mm, default 2), tab (width, default 3), suffix (net suffix, default the source
   //    name's initials), keep_net_names (no renaming: the boards then share nets, DRC sees them as not joined)
   function mergeBoard(B, o = {}) {
@@ -1967,6 +1979,22 @@ const Pcb = (() => {
     return P;
   }
   const planeNets = (R = rules()) => new Set(Object.values(planeMap(R)).filter(Boolean));
+  // copper layers that carry tracks: top + bottom, and on 4 layers an inner layer with no plane on it, or one listed in rule
+  // innerSignals (a plane layer then gets tracks too: its plane is cleared around them)
+  function signalLayers(R = rules()) {
+    if (+R.layers === 1) return ['F']; if (+R.layers !== 4) return ['F', 'B'];
+    const pm = planeMap(R), extra = R.innerSignals === true ? ['In1', 'In2'] : Array.isArray(R.innerSignals) ? R.innerSignals : [];
+    return ['F', 'B'].concat(['In1', 'In2'].filter(l => !pm[l] || extra.includes(l)));
+  }
+  // the copper layers a via joins, in stack order: a through via all of them, a blind via (span [from, to]) only those between
+  const STACK4 = ['F', 'In1', 'In2', 'B'];
+  function viaLayers(v, L2) {
+    if (!v || !v.span) return L2;
+    const st = L2.length === 4 ? STACK4 : ['F', 'B'], a = st.indexOf(v.span[0]), b = st.indexOf(v.span[1]);
+    if (a < 0 || b < 0) return L2;
+    return st.slice(Math.min(a, b), Math.max(a, b) + 1).filter(l => L2.includes(l));
+  }
+  const viaKind = v => v && v.span ? (STACK4.indexOf(v.span[0]) === 0 || STACK4.indexOf(v.span[1]) === 3 ? 'blind' : 'buried') : 'through';
   const padCl = R => Math.max(R.clearance, +R.padClearance || 0), viaCl = R => Math.max(R.clearance, +R.viaClearance || 0);
   const pourCl = (R, pr) => (pr && pr.clearance) || Math.max(R.clearance, +R.pourClearance || 0);
   const viaGap = (R, d = R.viaDiameter, drill = R.viaDrill) => Math.max(viaCl(R), (+R.minHoleToTrack || 0) - (d - drill) / 2);
@@ -2005,7 +2033,7 @@ const Pcb = (() => {
     if (u.preset) {   // a preset sets the sizes and fab minimums; settings that are not sizes stay
       if (!RULE_PRESETS[u.preset]) throw new Error(`Unknown preset "${u.preset}". Presets: ${Object.keys(RULE_PRESETS).join(', ')}`);
       if (u.preset === 'pcb_blank_cnc' && !Model.S.board.stock) throw new Error('Map this PCB to a factory blank before using its two-sided CNC rules.');
-      const keep = {}; for (const k of ['trackStyle', 'noViaInPad', 'viaInPad', 'viaInPadRefs', 'warnUnderMetal', 'pourMinArea', 'routeTime', 'powerWider', 'epKeepout', 'pourUnderSmd', 'smdPadRelief']) if (base[k] != null) keep[k] = base[k];
+      const keep = {}; for (const k of ['trackStyle', 'noViaInPad', 'viaInPad', 'viaInPadRefs', 'innerSignals', 'blindVias', 'warnUnderMetal', 'pourMinArea', 'routeTime', 'powerWider', 'epKeepout', 'pourUnderSmd', 'smdPadRelief']) if (base[k] != null) keep[k] = base[k];
       base = Object.assign({ preset: u.preset, netWidths: base.netWidths || {} }, keep);
     }
     const next = Object.assign({}, base);
@@ -2028,6 +2056,14 @@ const Pcb = (() => {
       if (L.length) next.viaInPadRefs = L.map(r => Model.comp(r).ref); else delete next.viaInPadRefs;
     }
     if (u.viaInPad != null) next.viaInPad = !!u.viaInPad;
+    // 4 layers: tracks on the inner layers (true = both, or ["In2"]) and blind vias top↔In1 / In2↔bottom
+    if (u.innerSignals != null) {
+      const v = u.innerSignals, L = v === true || v === 'true' || v === 'both' ? true : v === false || v === 'false' || v === '' || (Array.isArray(v) && !v.length) ? false : (Array.isArray(v) ? v : String(v).split(/[\s,]+/)).map(x => String(x).trim()).filter(Boolean);
+      if (Array.isArray(L)) for (const l of L) if (!['In1', 'In2'].includes(l)) throw new Error('innerSignals: In1, In2, true or false');
+      if (L === false) delete next.innerSignals; else next.innerSignals = L;
+    }
+    if (u.blindVias != null) { if (u.blindVias) next.blindVias = true; else delete next.blindVias; }
+    if ((u.innerSignals || u.blindVias) && +(next.layers ?? ((RULE_PRESETS[next.preset] || RULE_PRESETS[DEFAULT_PRESET]).values || {}).layers ?? 2) !== 4) throw new Error('innerSignals / blindVias need a 4-layer board (set_design_rules {layers: 4})');
     if (next.viaInPad && (next.noViaInPad ?? true)) { if (u.viaInPad === true && u.noViaInPad !== true) next.noViaInPad = false; else next.viaInPad = false; }   // the strict rule is on unless switched off
     if (u.warnUnderMetal != null) next.warnUnderMetal = !!u.warnUnderMetal;
     if (u.pourUnderSmd != null) next.pourUnderSmd = !!u.pourUnderSmd;
@@ -2082,13 +2118,49 @@ const Pcb = (() => {
   // Route with vias kept off SMD pins. Nets that cannot be finished that way are retried on their own,
   // allowing a via on their own pin as a last resort (reported, and flagged by DRC as a warning).
   // 4 layers: every pad group of a plane net that does not reach its plane yet gets the closest legal via (with a short track)
+  // Fan-out of a dense chip (aQFN / BGA): a via in every inner pad (pins with other pins on all four sides), so the
+  // router only has to take them on from an inner layer. Blind vias (rule blindVias) where the pad's side allows; the part
+  // is added to viaInPadRefs (the fab fills and caps those vias). The vias are kept by later routing (manual).
+  function fanoutPart(o = {}) {
+    const S = Model.S, c = Model.comp(o.ref); if (!c || !c.pcb) throw new Error('fanout: no placed part ' + o.ref);
+    let R = rules(); const pm = planeMap(R), ps = padsOf(c, Model.pinIndex()).filter(p => !p.drill && p.net);
+    if (ps.length < 8) throw new Error(`${c.ref} has ${ps.length} pads on nets: fan-out is for dense chips`);
+    if (!(R.viaInPadRefs || []).includes(c.ref)) { setRules({ viaInPadRefs: (R.viaInPadRefs || []).concat(c.ref) }); R = rules(); }
+    // inner = not on the outer ring: farther than ~0.7 pitch from the edge of the pad field (works for staggered aQFN rows too)
+    let pitch = Infinity; for (const p of ps) for (const q of ps) if (p !== q) pitch = Math.min(pitch, Math.hypot(p.x - q.x, p.y - q.y));
+    const bx0 = Math.min(...ps.map(p => p.x)), bx1 = Math.max(...ps.map(p => p.x)), by0 = Math.min(...ps.map(p => p.y)), by1 = Math.max(...ps.map(p => p.y));
+    const inner = p => Math.min(p.x - bx0, bx1 - p.x, p.y - by0, by1 - p.y) > 0.7 * pitch;
+    const want = o.all ? ps : ps.filter(inner), skip = new Set(o.skip_nets || ps.map(p => p.net).filter(n => /ANT|RF/i.test(n)));   // no via on an antenna feed
+    const spanOf = p => {
+      if (!R.blindVias || +R.layers !== 4) return null;
+      const side = p.layer || 'F', pl = Object.keys(pm).find(k => pm[k] === p.net);
+      if (pl) return side === 'F' && pl === 'In1' ? ['F', 'In1'] : side === 'B' && pl === 'In2' ? ['In2', 'B'] : null;
+      const sig = signalLayers(R); return side === 'F' && sig.includes('In1') ? ['F', 'In1'] : side === 'B' && sig.includes('In2') ? ['In2', 'B'] : null;
+    };
+    const d = +(o.diameter || R.viaDiameter), drill = +(o.drill || R.viaDrill), made = [], failed = [];
+    for (const p of want) {
+      if (skip.has(p.net)) continue;
+      if (S.pcb.vias.some(v => v.net === p.net && padDist(p, v.x, v.y) < v.d / 2)) continue;   // has one already
+      const span = spanOf(p), obs = viaObstacles(p.net, [p.x - 3, p.y - 3, p.x + 3, p.y + 3]);
+      const b = viaSpotProblem(p.x, p.y, p.net, obs, R, d, drill, span);
+      if (b) { failed.push(`${p.key} (${p.net}): ${b.what}`); continue; }
+      const v = Object.assign({ net: p.net, x: +p.x.toFixed(4), y: +p.y.toFixed(4), d, drill, manual: true, fanout: c.ref }, span ? { span } : {});
+      S.pcb.vias.push(v); made.push({ pad: p.key, net: p.net, kind: span ? span.join('-') : 'through' });
+    }
+    return { ref: c.ref, inner_pads: want.length, vias: made.length, made, failed: failed.slice(0, 20), failed_count: failed.length,
+      note: made.length ? `${made.length} vias in the pads of ${c.ref}${made.some(m => m.kind !== 'through') ? ' (blind ones too: order HDI / blind vias)' : ''} — order them filled and capped. Now route_pcb: the router takes these nets on from the inner layers.` : 'no via fitted' };
+  }
   function planeFanout(o = {}) {
-    const R = rules(), out = [];
+    const R = rules(), out = [], pm = planeMap(R);
     for (const net of planeNets(R)) {
       const c = connectivity()[net]; if (!c) continue;
       const on = new Set(c.onPlane || []), todo = c.pads.filter(p => !p.drill && !on.has(p.key)), failed = [];
       let made = 0;
-      for (const p of todo) { if (o.deadline != null && Date.now() >= o.deadline) { failed.push(p.key + ': time limit reached'); continue; } try { viaNear({ near: p.key, net, max_distance: o.max_distance }, R); made++; } catch (e) { failed.push(p.key + ': ' + e.message.split(' — ')[0]); } }
+      const pl = Object.keys(pm).find(k => pm[k] === net);
+      // blind vias (rule blindVias): top pads reach In1 with a top-In1 via, bottom pads In2 with an In2-bottom via — the via
+      // then never touches the copper on the other side (a skin electrode under a chip, for one)
+      const spanFor = p => !R.blindVias ? null : pl === 'In1' && (p.layer || 'F') === 'F' ? ['F', 'In1'] : pl === 'In2' && p.layer === 'B' ? ['In2', 'B'] : null;
+      for (const p of todo) { if (o.deadline != null && Date.now() >= o.deadline) { failed.push(p.key + ': time limit reached'); continue; } try { viaNear({ near: p.key, net, max_distance: o.max_distance, span: spanFor(p) }, R); made++; } catch (e) { failed.push(p.key + ': ' + e.message.split(' — ')[0]); } }
       out.push({ net, vias: made, failed });
     }
     return out;
@@ -2156,7 +2228,15 @@ const Pcb = (() => {
     const R = blank ? {...configured,viaDiameter:Math.max(configured.viaDiameter,...blank.sites.map(s=>s.d)),
       viaDrill:Math.max(configured.viaDrill,...blank.sites.map(s=>s.drill))} : configured;
     if (!cs.length || !S.board.w) throw new Error('Place the components first (generate_pcb / Auto-place)');
-    const L = R.layers === 1 ? 1 : 2;
+    // router layers: 0 = top, 1 = bottom, 2 = In1, 3 = In2 (inner layers only when they carry signals: no plane on them, or
+    // rule innerSignals lists them; a plane layer that carries tracks is cleared around them in its Gerber)
+    const SIG = signalLayers(R), L = R.layers === 1 ? 1 : SIG.length > 2 ? 4 : 2;
+    const LNAME = ['F', 'B', 'In1', 'In2'], LIDX = { F: 0, B: 1, In1: 2, In2: 3 }, lay = s => (s / N) | 0;
+    const ALLL = [...Array(L).keys()], LPEN = [0, 0.15, 0.4, 0.4];
+    // via types: through (every layer); with blindVias top↔In1 and In2↔bottom. VT[a*4+b] = spans that join a and b, smallest first
+    const STACK = L === 4 ? [0, 2, 3, 1] : [0, 1], posOf = l => STACK.indexOf(l);
+    const SPANS = [STACK].concat(L === 4 && R.blindVias ? [[0, 2], [3, 1]] : []);
+    const VT = []; for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) VT[a * 4 + b] = a === b || a >= L || b >= L ? [] : SPANS.filter(sp => sp.includes(a) && sp.includes(b)).sort((x, y) => x.length - y.length);
     const minFeature = Math.min(R.traceWidth, R.clearance, ...Object.values(R.netWidths).map(Number).filter(v => v > 0));
     let g = blank ? .125 : Math.min(0.25, Math.max(0.05, Math.floor(minFeature / 2 / 0.025) * 0.025));
     let W = Math.floor(S.board.w / g) + 1, H = Math.floor(S.board.h / g) + 1;
@@ -2206,7 +2286,7 @@ const Pcb = (() => {
       const x0 = Math.max(0, Math.floor((b[0] - reach) / g)), x1 = Math.min(W - 1, Math.ceil((b[2] + reach) / g)), y0 = Math.max(0, Math.floor((b[1] - reach) / g)), y1 = Math.min(H - 1, Math.ceil((b[3] + reach) / g));
       for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
         const i = y * W + x, d = koDist(k, x * g, y * g);
-        if (k.tracks) for (let l = 0; l < L; l++) if (koOn(k, l ? 'B' : 'F') && d < koT[l * N + i]) koT[l * N + i] = d;
+        if (k.tracks) for (let l = 0; l < L; l++) if (koOn(k, LNAME[l]) && d < koT[l * N + i]) koT[l * N + i] = d;
         if (k.vias && d < koV[i]) koV[i] = d;   // a via goes through both layers
       }
     }
@@ -2216,7 +2296,7 @@ const Pcb = (() => {
     let orphan = -2;
     for (const c of cs) for (const p of padsOf(c, idx)) {
       p.id = p.net ? netId[p.net] : orphan--;
-      p.layers = L === 1 ? [0] : (p.drill ? [0, 1] : [p.layer === 'B' ? 1 : 0]);
+      p.layers = L === 1 ? [0] : (p.drill ? ALLL : [p.layer === 'B' ? 1 : 0]);
       p.cells = [];
       const x0 = Math.max(0, Math.floor((p.x - p.w / 2) / g)), x1 = Math.min(W - 1, Math.ceil((p.x + p.w / 2) / g));
       const y0 = Math.max(0, Math.floor((p.y - p.h / 2) / g)), y1 = Math.min(H - 1, Math.ceil((p.y + p.h / 2) / g));
@@ -2238,8 +2318,8 @@ const Pcb = (() => {
     const preT = [], preV = [];
     let orphanT = -100000;
     for (const t of oldTraces) {
-      const id = t.net && netId[t.net] ? netId[t.net] : orphanT--, l = t.layer === 'B' ? 1 : 0;
-      if (l >= L) continue;
+      const id = t.net && netId[t.net] ? netId[t.net] : orphanT--, l = LIDX[t.layer] ?? 0;
+      if (l >= L || (l > 1 && !SIG.includes(t.layer))) continue;
       const cells = new Set();
       for (let i = 1; i < t.pts.length; i++) {
         const [ax, ay] = t.pts[i - 1], [bx, by] = t.pts[i], n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (g / 2)));
@@ -2247,8 +2327,8 @@ const Pcb = (() => {
       }
       preT.push({ id, l, w: t.w, cells: [...cells], net: t.net });
     }
-    for (const v of oldVias) preV.push({ id: v.net && netId[v.net] ? netId[v.net] : orphanT--, x: Math.round(v.x / g), y: Math.round(v.y / g), d: v.d, net: v.net });
-    for (const h of S.pcb.holes || []) preV.push({ id: orphanT--, x: Math.round(h.x / g), y: Math.round(h.y / g), d: h.d + 0.2, net: null, hole: true });
+    for (const v of oldVias) preV.push({ id: v.net && netId[v.net] ? netId[v.net] : orphanT--, x: Math.round(v.x / g), y: Math.round(v.y / g), d: v.d, net: v.net, ls: viaLayers(v, LNAME.slice(0, L)).map(n => LIDX[n]) });
+    for (const h of S.pcb.holes || []) preV.push({ id: orphanT--, x: Math.round(h.x / g), y: Math.round(h.y / g), d: h.d + 0.2, net: null, hole: true, ls: ALLL });
     const jobs = netNames.map(n => {
       const pads = allPads.filter(p => p.net === n);
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -2264,7 +2344,7 @@ const Pcb = (() => {
     if (opt.onlyNets) for (const j of jobs) {
       const prs = (S.pcb.pours || []).filter(p => p.net === j.net); if (!prs.length || j.islands.length < 2) continue;
       j.islands.sort((a, b) => b.length - a.length);
-      const main = j.islands[0], ras = prs.map(pr => ({ pr, r: pourRaster(pr), l: pr.layer === 'B' ? 1 : 0 })).filter(q => q.l < L);
+      const main = j.islands[0], ras = prs.map(pr => ({ pr, r: pourRaster(pr), l: LIDX[pr.layer] ?? 0 })).filter(q => q.l < L);
       const live = ras.map(q => new Set(main.filter(p => p.drill || (p.layer || 'F') === q.pr.layer).map(p => q.r.at(p.x, p.y)).filter(Boolean)));
       // one hop through the net's vias: a via in a live island of one layer makes its island on the other layer live
       for (let pass = 0; pass < 2; pass++) for (const v of S.pcb.vias) if (v.net === j.net) {
@@ -2298,9 +2378,18 @@ const Pcb = (() => {
       return (diskCache[k] = out);
     };
     const g2 = new Float64Array(L * N), came = new Int32Array(L * N), closed = new Uint8Array(L * N), tmask = new Uint8Array(L * N);
-    const blockT = new Uint8Array(L * N), blockV = new Uint8Array(N), own = new Float32Array(L * N), stamp = new Int32Array(L * N);
+    const blockT = new Uint8Array(L * N), blockV = new Uint8Array(L * N), own = new Float32Array(L * N), stamp = new Int32Array(L * N);
     // soft mode (blocker discovery): copper of other routed nets is passable at a cost; softT/softV hold its owner id
-    const softT = new Int32Array(L * N), softV = new Int32Array(N);
+    const softT = new Int32Array(L * N), softV = new Int32Array(L * N);
+    // a via of span sp fits at cell i when no layer it passes through is blocked there
+    const vfree = (i, sp) => { for (const l of sp) if (blockV[l * N + i]) return false; return true; };
+    const ownMax = i => { let m = 0; for (let l = 0; l < L; l++) if (own[l * N + i] > m) m = own[l * N + i]; return m; };
+    // parts allowed vias in their pads (rule viaInPadRefs): a via may sit on such a pad even when it is wider than the pad
+    // (fine-pitch aQFN / BGA: the via ring overhangs the pad; the clearance maps still keep it off the other pins)
+    const vipRefs = new Set(R.viaInPadRefs || []);
+    const padAt = i => { for (let l = 0; l < L; l++) if (padOf[l * N + i]) return allPads[padOf[l * N + i] - 1]; return null; };
+    // the via type that joins layers a and b at cell i (smallest free span), or null
+    const spanAt = (i, a, b) => { for (const sp of VT[a * 4 + b]) if (vfree(i, sp)) return sp; return null; };
     let soft = false, useHist = true;
     const hist = new Float32Array(L * N);   // negotiated congestion: corridors that stuck nets need get costlier for everyone else
     const SOFT = 3;
@@ -2330,24 +2419,23 @@ const Pcb = (() => {
       for (let k = 0; k < nr.length; k += 3) {
         const i = nr[k], d = nr[k + 1];
         if (d < rT) for (const l of p.layers) MT[l * N + i] += sgn;
-        if (d < rV || nr[k + 2] < hole) MV[i] += sgn;
+        if (nr[k + 2] < hole) { for (let l = 0; l < L; l++) MV[l * N + i] += sgn; } else if (d < rV) for (const l of p.layers) MV[l * N + i] += sgn;
       }
     }
     function cuAdd(MT, MV, t, w, sgn) {
       const r1 = w / 2 + t.w / 2 + R.clearance + slack, r2 = vr + t.w / 2 + viaGap(R) + slack;
-      for (const c of t.cells) { const x = c % W, y = (c / W) | 0; diskAdd(MT, t.l * N, x, y, r1, sgn); diskAdd(MV, 0, x, y, r2, sgn); }
+      for (const c of t.cells) { const x = c % W, y = (c / W) | 0; diskAdd(MT, t.l * N, x, y, r1, sgn); diskAdd(MV, t.l * N, x, y, r2, sgn); }
     }
     function viaAdd(MT, MV, v, w, sgn) {
       // + a little extra: a 45° track between grid points can pass a few µm closer than the cell centres say, and next to a
       // via the hole rule (0.2 mm from the drill) leaves no slack
       const rt = w / 2 + v.d / 2 + (v.hole ? Math.max(R.clearance, +R.minHoleToTrack || 0) : viaGap(R, v.d, v.drill || R.viaDrill)) + safe + Math.max(0.015, g * 0.15), rv = Math.max(v.d / 2 + vr + viaCl(R), (v.hole ? v.d : R.viaDrill) / 2 + R.viaDrill / 2 + R.minHoleToHole);
-      for (let l = 0; l < L; l++) diskAdd(MT, l * N, v.x, v.y, rt, sgn);
-      diskAdd(MV, 0, v.x, v.y, rv, sgn);
+      for (const l of v.ls || ALLL) { diskAdd(MT, l * N, v.x, v.y, rt, sgn); diskAdd(MV, l * N, v.x, v.y, rv, sgn); }
     }
     function mapsFor(w) {
       const key = w.toFixed(4); let M = wcache.get(key);
       if (M) return M;
-      M = { w, pT: new Int32Array(L * N), pV: new Int32Array(N), fT: new Int32Array(L * N), fV: new Int32Array(N), rT: new Int32Array(L * N), rV: new Int32Array(N) };
+      M = { w, pT: new Int32Array(L * N), pV: new Int32Array(L * N), fT: new Int32Array(L * N), fV: new Int32Array(L * N), rT: new Int32Array(L * N), rV: new Int32Array(L * N) };
       for (const p of allPads) padAdd(M.pT, M.pV, p, w, 1);
       for (const t of st.tcells) if (t.fixed) cuAdd(M.fT, M.fV, t, w, 1); else cuAdd(M.rT, M.rV, t, w, 1);
       for (const v of st.gvias) if (v.fixed) viaAdd(M.fT, M.fV, v, w, 1); else viaAdd(M.rT, M.rV, v, w, 1);
@@ -2357,31 +2445,34 @@ const Pcb = (() => {
     // routed copper added to / removed from the board
     function track(ts, vs2, sgn) { const tt0 = Date.now(); trackI(ts, vs2, sgn); stats.tTrack = (stats.tTrack || 0) + Date.now() - tt0; }
     function trackI(ts, vs2, sgn) { for (const M of wcache.values()) { for (const t of ts) if (!t.fixed) cuAdd(M.rT, M.rV, t, M.w, sgn); for (const v of vs2) if (!v.fixed) viaAdd(M.rT, M.rV, v, M.w, sgn); } }
-    const tmpT = new Int32Array(L * N), tmpV = new Int32Array(N), vipCell = new Uint8Array(N);
+    const tmpT = new Int32Array(L * N), tmpV = new Int32Array(L * N), vipCell = new Uint8Array(N);
     // Build "where may this net's centreline / vias go" maps for width w.
     function buildMaps(id, w) {
       const tb0 = Date.now();
       const M = mapsFor(w);
       own.fill(0); vipCell.fill(0);
       for (let k = 0; k < L * N; k++) tmpT[k] = M.pT[k] + M.fT[k] + (soft ? 0 : M.rT[k]);
-      for (let k = 0; k < N; k++) tmpV[k] = M.pV[k] + M.fV[k] + (soft ? 0 : M.rV[k]);
+      for (let k = 0; k < L * N; k++) tmpV[k] = M.pV[k] + M.fV[k] + (soft ? 0 : M.rV[k]);
       for (const p of allPads) if (p.id === id) padAdd(tmpT, tmpV, p, w, -1);
       for (const t of st.tcells) if (t.id === id && (t.fixed || !soft)) cuAdd(tmpT, tmpV, t, w, -1);
       for (const v of st.gvias) if (v.id === id && (v.fixed || !soft)) viaAdd(tmpT, tmpV, v, w, -1);
       for (let k = 0; k < L * N; k++) blockT[k] = tmpT[k] > 0 ? 1 : 0;
-      for (let k = 0; k < N; k++) blockV[k] = tmpV[k] > 0 ? 1 : 0;
+      for (let k = 0; k < L * N; k++) blockV[k] = tmpV[k] > 0 ? 1 : 0;
+      // inner layers without signals (planes): no tracks there
+      for (let l = 2; l < L; l++) if (!SIG.includes(LNAME[l])) blockT.fill(1, l * N, (l + 1) * N);
+      const vAll = i => { for (let l = 0; l < L; l++) blockV[l * N + i] = 1; };
       // this net's own vias: a layer change on one reuses it (no second hole); next to it the hole-to-hole gap holds
       for (const v of st.gvias) if (v.id === id && !v.hole) {
         const rin = (v.d || R.viaDiameter) / 2, rout = R.viaDrill + R.minHoleToHole, n = Math.ceil(rout / g);
         for (let dy = -n; dy <= n; dy++) for (let dx = -n; dx <= n; dx++) {
           const x = v.x + dx, y = v.y + dy, dd = Math.hypot(dx, dy) * g; if (x < 0 || y < 0 || x >= W || y >= H) continue;
-          if (dd >= rin && dd < rout) blockV[y * W + x] = 1;
+          if (dd >= rin && dd < rout) for (const l of v.ls || ALLL) blockV[l * N + y * W + x] = 1;
         }
       }
-      if (soft) { for (let k = 0; k < L * N; k++) softT[k] = M.rT[k] > 0 ? 1 : 0; for (let k = 0; k < N; k++) softV[k] = M.rV[k] > 0 ? 1 : 0; }
+      if (soft) { for (let k = 0; k < L * N; k++) softT[k] = M.rT[k] > 0 ? 1 : 0; for (let k = 0; k < L * N; k++) softV[k] = M.rV[k] > 0 ? 1 : 0; }
       const eT = R.edgeClearance + w / 2, eV = R.edgeClearance + vr;
-      for (let i = 0; i < N; i++) { if (edge[i] < eT) { blockT[i] = 1; if (L > 1) blockT[N + i] = 1; } if (edge[i] < eV) blockV[i] = 1; }
-      if (keepouts().length) { const kT = w / 2 + safe, kV = vr + safe; for (let k = 0; k < L * N; k++) if (koT[k] < kT) blockT[k] = 1; for (let i = 0; i < N; i++) if (koV[i] < kV) blockV[i] = 1; }
+      for (let i = 0; i < N; i++) { if (edge[i] < eT) for (let l = 0; l < L; l++) blockT[l * N + i] = 1; if (edge[i] < eV) vAll(i); }
+      if (keepouts().length) { const kT = w / 2 + safe, kV = vr + safe; for (let k = 0; k < L * N; k++) if (koT[k] < kT) blockT[k] = 1; for (let i = 0; i < N; i++) if (koV[i] < kV) vAll(i); }
       for (const p of allPads) {
         if (p.id === id) {
           for (const c of p.cells) {
@@ -2392,20 +2483,20 @@ const Pcb = (() => {
           // no vias on SMD pins (solder wicks into the hole; JLCPCB needs paid filled vias for that):
           // keep vias off our own small pads, except well inside large exposed / thermal pads
           // drill-to-drill spacing applies to our own through-hole pads too
-          if (p.drill) { const nr = p.near, hole = R.viaDrill / 2 + R.minHoleToHole; for (let k = 0; k < nr.length; k += 3) if (nr[k + 2] < hole) blockV[nr[k]] = 1; }
+          if (p.drill) { const nr = p.near, hole = R.viaDrill / 2 + R.minHoleToHole; for (let k = 0; k < nr.length; k += 3) if (nr[k + 2] < hole) vAll(nr[k]); }
           // (a net allowed via-in-pad as a last resort pays a heavy cost for it, so it is used only where unavoidable)
           if (!p.drill && !R.viaInPad && !(R.viaInPadRefs || []).includes(p.ref)) {
             const big = p.ep && !R.noViaInPad && Math.min(p.w, p.h) >= 2 * R.viaDiameter + 0.4, nr = p.near, last = vip.has(id);
             for (let k = 0; k < nr.length; k += 3) {
               const i = nr[k]; if (nr[k + 1] >= vr + 0.05) continue;
-              if (big && Math.max(own[i], L > 1 ? own[N + i] : 0) >= R.viaDiameter + 0.3) continue;
-              if (last) vipCell[i] = 1; else blockV[i] = 1;
+              if (big && ownMax(i) >= R.viaDiameter + 0.3) continue;
+              if (last) vipCell[i] = 1; else vAll(i);
             }
           }
         }
       }
       for (const t of st.tcells) if (t.id === id) for (const c of t.cells) if (own[t.l * N + c] < t.w) own[t.l * N + c] = t.w;
-      for (const v of st.gvias) if (v.id === id) for (let l = 0; l < L; l++) markDisk(own, l * N, v.x, v.y, vr, v.d);
+      for (const v of st.gvias) if (v.id === id) for (const l of v.ls || ALLL) markDisk(own, l * N, v.x, v.y, vr, v.d);
       stats.tBuild = (stats.tBuild || 0) + Date.now() - tb0; stats.nBuild = (stats.nBuild || 0) + 1;
     }
     // which routed nets does a (soft) path run into? dilate the path by the clearance and look for their copper
@@ -2413,11 +2504,11 @@ const Pcb = (() => {
       const r = w / 2 + Math.max(R.traceWidth, R.powerTraceWidth, ...Object.values(R.netWidths).map(Number)) / 2 + R.clearance + slack + vr, hit = new Set(), out = new Set();
       const d = disk(r);
       for (const path of paths) for (const s of path) {
-        const l = s >= N ? 1 : 0, i = s - l * N, x = i % W, y = (i / W) | 0;
+        const l = lay(s), i = s - l * N, x = i % W, y = (i / W) | 0;
         for (let k = 0; k < d.length; k += 2) { const xx = x + d[k], yy = y + d[k + 1]; if (xx >= 0 && yy >= 0 && xx < W && yy < H) hit.add(l * N + yy * W + xx); }
       }
       for (const t of st.tcells) if (!t.fixed && t.id !== id && !out.has(t.id)) for (const c of t.cells) if (hit.has(t.l * N + c)) { out.add(t.id); break; }
-      for (const v of st.gvias) if (!v.fixed && v.id !== id && !out.has(v.id)) for (let l = 0; l < L; l++) if (hit.has(l * N + v.y * W + v.x)) { out.add(v.id); break; }
+      for (const v of st.gvias) if (!v.fixed && v.id !== id && !out.has(v.id)) for (const l of v.ls || ALLL) if (hit.has(l * N + v.y * W + v.x)) { out.add(v.id); break; }
       return out;
     }
     // A* over (layer, cell). own[] = widest trace that fits inside our own copper at that cell.
@@ -2436,17 +2527,18 @@ const Pcb = (() => {
       for (const t of target.cells) if (own[t] >= wt || !blockT[t]) { if (visB[t] === rid) return true; if (visA[t] !== rid) { visA[t] = rid; qA[ta++] = t; } }
       if (!ta || !tb) return false;
       const step = (q, h, t, mine, other) => {   // expand one cell; returns [newTail, met]
-        const s = q[h], l = s >= N ? 1 : 0, lo = l * N, i = s - lo, x = i % W, y = (i / W) | 0;
+        const s = q[h], l = lay(s), lo = l * N, i = s - lo, x = i % W, y = (i / W) | 0;
         for (let d = 0; d < 8; d++) {
           const nx = x + DX[d], ny = y + DY[d]; if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
           const ns = lo + ny * W + nx; if (mine[ns] === rid || !pass(ns)) continue;
           if (other[ns] === rid) return -1;
           mine[ns] = rid; q[t++] = ns;
         }
-        if (L > 1 && !blockV[i]) {
-          const pi = padOf[i] || padOf[N + i], pad = pi ? allPads[pi - 1] : null;
-          if (!pad || pad.drill || Math.max(own[i], own[N + i]) >= dvia) {
-            const os = (1 - l) * N + i;
+        if (L > 1 && !blockV[lo + i]) {
+          const pad = padAt(i);
+          if (!pad || pad.drill || ownMax(i) >= dvia || (vipRefs.has(pad.ref) && ownMax(i) > 0)) for (let l2 = 0; l2 < L; l2++) {
+            if (l2 === l || !spanAt(i, l, l2)) continue;
+            const os = l2 * N + i;
             if (mine[os] !== rid && pass(os)) { if (other[os] === rid) return -1; mine[os] = rid; q[t++] = os; }
           }
         }
@@ -2485,7 +2577,7 @@ const Pcb = (() => {
         const s = heap.pop(); if (closed[s]) continue; closed[s] = 1;
         if (tmask[s]) { stats.expanded += expanded; if (soft) stats.expSoft = (stats.expSoft || 0) + expanded; if (win[2] - win[0] === W - 1) stats.expFull = (stats.expFull || 0) + expanded; stats.big = Math.max(stats.big || 0, expanded); const path = []; for (let c = s; c !== -1; c = came[c]) path.push(c); return path.reverse(); }
         if (++expanded > limit || (opt.deadline != null && (expanded & 511) === 0 && Date.now() >= deadline)) { stats.expanded += expanded; stats.failed++; stats.maxed++; return null; }
-        const l = s >= N ? 1 : 0, lo = l * N, i = s - lo, x = i % W, y = (i / W) | 0, gs = g2[s] + (l ? 0.15 : 0);
+        const l = lay(s), lo = l * N, i = s - lo, x = i % W, y = (i / W) | 0, gs = g2[s] + LPEN[l];
         const ps = came[s], pi = ps >= 0 && ps - lo >= 0 && ps - lo < N ? ps - lo : -1, pdx = pi >= 0 ? x - pi % W : 0, pdy = pi >= 0 ? y - ((pi / W) | 0) : 0;
         for (let d = 0; d < ND; d++) {
           const nx = x + DX[d], ny = y + DY[d]; if (nx < wx0 || ny < wy0 || nx > wx1 || ny > wy1) continue;
@@ -2501,15 +2593,18 @@ const Pcb = (() => {
             heap.push(ng + HW * (ddx > ddy ? ddx + K * ddy : ddy + K * ddx), ns);
           }
         }
-        if (L > 1 && !blockV[i] && (!sites || sites.has(i))) {
-          const pi = padOf[i] || (L > 1 ? padOf[N + i] : 0), pad = pi ? allPads[pi - 1] : null; // via-in-pad only inside our own pad, where the via fits
-          if (!pad || pad.drill || Math.max(own[i], L > 1 ? own[N + i] : 0) >= dv) {
-            const os = (1 - l) * N + i;
+        // no second via on the cell we just came down a via to (stacked vias)
+        if (L > 1 && !blockV[lo + i] && (!sites || sites.has(i)) && !(ps >= 0 && ps % N === i)) {
+          const pad = padAt(i); // via-in-pad only inside our own pad, where the via fits
+          if (!pad || pad.drill || ownMax(i) >= dv || (vipRefs.has(pad.ref) && ownMax(i) > 0)) for (let l2 = 0; l2 < L; l2++) {
+            if (l2 === l) continue;
+            const sp = spanAt(i, l, l2); if (!sp) continue;
+            const os = l2 * N + i;
             if (stamp[os] !== sid) { stamp[os] = sid; g2[os] = Infinity; closed[os] = 0; tmask[os] = 0; }
-            if (!closed[os]) {
-              const ng = g2[s] + viaCost * (vipCell[i] ? 20 : 1) + (soft && softV[i] ? SOFT * 3 : 0);
-              if (ng < g2[os]) { g2[os] = ng; came[os] = s; const ddx = Math.abs(x - tx), ddy = Math.abs(y - ty); heap.push(ng + HW * (ddx > ddy ? ddx + K * ddy : ddy + K * ddx), os); }
-            }
+            if (closed[os]) continue;
+            let sv = 0; if (soft) for (const q of sp) if (softV[q * N + i]) { sv = SOFT * 3; break; }
+            const ng = g2[s] + viaCost * (vipCell[i] ? 20 : 1) * (sp.length < L ? 1.2 : 1) + sv;
+            if (ng < g2[os]) { g2[os] = ng; came[os] = s; const ddx = Math.abs(x - tx), ddy = Math.abs(y - ty); heap.push(ng + HW * (ddx > ddy ? ddx + K * ddy : ddy + K * ddx), os); }
           }
         }
       }
@@ -2551,7 +2646,7 @@ const Pcb = (() => {
         const small = [Math.max(0, Math.floor(bx0) - m), Math.max(0, Math.floor(by0) - m), Math.min(W - 1, Math.ceil(bx1) + m), Math.min(H - 1, Math.ceil(by1) + m)];
         const full = [0, 0, W - 1, H - 1];
         for (const w2 of widths) {
-          if (mapW !== w2) { buildMaps(id, w2); mapW = w2; for (const t of myT) for (const c of t.cells) if (own[t.l * N + c] < t.w) own[t.l * N + c] = t.w; for (const v of myV) for (let l2 = 0; l2 < L; l2++) markDisk(own, l2 * N, v.x, v.y, vr, v.d); }
+          if (mapW !== w2) { buildMaps(id, w2); mapW = w2; for (const t of myT) for (const c of t.cells) if (own[t.l * N + c] < t.w) own[t.l * N + c] = t.w; for (const v of myV) for (const l2 of v.ls) markDisk(own, l2 * N, v.x, v.y, vr, v.d); }
           path = astar(src, target, w2, small);
           if (!path && (small[0] > 0 || small[1] > 0 || small[2] < W - 1 || small[3] < H - 1) && w2 === widths[widths.length - 1]) path = astar(src, target, w2, full);
           if (path) { w = w2; break; }
@@ -2560,7 +2655,7 @@ const Pcb = (() => {
         if (w < job.w - 1e-9) necked = true;
         if (dry) dryPaths.push(path);
         // commit
-        let run = [], runL = path[0] >= N ? 1 : 0;
+        let run = [], runL = lay(path[0]);
         const pt = s => { const i = s % N; return [(i % W) * g, ((i / W) | 0) * g]; };
         const flush = endPad => {
           if (run.length) {
@@ -2608,7 +2703,7 @@ const Pcb = (() => {
               if (Math.hypot(c[0] - b[0], c[1] - b[1]) < 1e-6) continue;
               if (a && Math.abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) < 1e-9) out[out.length - 1] = c; else out.push(c);
             }
-            if (out.length >= 2) segs.push({ net: job.net, layer: runL ? 'B' : 'F', w: +w.toFixed(4), pts: out.map(q => [+q[0].toFixed(4), +q[1].toFixed(4)]) });
+            if (out.length >= 2) segs.push({ net: job.net, layer: LNAME[runL], w: +w.toFixed(4), pts: out.map(q => [+q[0].toFixed(4), +q[1].toFixed(4)]) });
             // the copper now follows the straightened track: re-rasterise it for clearance and for the net's tree
             const cells = new Set();
             for (let k = 1; k < out.length; k++) {
@@ -2622,18 +2717,19 @@ const Pcb = (() => {
           run = [];
         };
         for (let k = 0; k < path.length; k++) {
-          const s = path[k], l = s >= N ? 1 : 0;
+          const s = path[k], l = lay(s);
           if (l !== runL) {
             flush(null); const i = s % N, x = i % W, y = (i / W) | 0;
-            // on one of this net's vias already: the layer changes through it, no second via
-            const onVia = st.gvias.concat(myV).some(v => v.id === id && !v.hole && Math.hypot(v.x - x, v.y - y) * g < (v.d || R.viaDiameter) / 2);
+            // on one of this net's vias already (one that reaches both layers): the layer changes through it, no second via
+            const onVia = st.gvias.concat(myV).some(v => v.id === id && !v.hole && (v.ls || ALLL).includes(l) && (v.ls || ALLL).includes(runL) && Math.hypot(v.x - x, v.y - y) * g < (v.d || R.viaDiameter) / 2);
             if (onVia) { runL = l; run.push(s); tree.add(s); continue; }
-            const stock = sites?.get(i);
+            const stock = sites?.get(i), sp = spanAt(i, runL, l) || STACK;
+            const span = sp.length < L ? { span: [LNAME[sp[0]], LNAME[sp[sp.length - 1]]] } : {};
             vs.push(stock ? {net:job.net,x:stock.x,y:stock.y,d:stock.d,drill:stock.drill} :
-              { net: job.net, x: +(x * g).toFixed(4), y: +(y * g).toFixed(4), d: R.viaDiameter, drill: R.viaDrill });
-            myV.push({ id, x, y, d: stock?.d || R.viaDiameter });
-            for (let l2 = 0; l2 < L; l2++) markDisk(own, l2 * N, x, y, vr, R.viaDiameter);
-            const dd = disk(vr); for (let q = 0; q < dd.length; q += 2) { const xx = x + dd[q], yy = y + dd[q + 1]; if (xx >= 0 && yy >= 0 && xx < W && yy < H) for (let l2 = 0; l2 < L; l2++) tree.add(l2 * N + yy * W + xx); }
+              Object.assign({ net: job.net, x: +(x * g).toFixed(4), y: +(y * g).toFixed(4), d: R.viaDiameter, drill: R.viaDrill }, span));
+            myV.push({ id, x, y, d: stock?.d || R.viaDiameter, ls: sp.slice() });
+            for (const l2 of sp) markDisk(own, l2 * N, x, y, vr, R.viaDiameter);
+            const dd = disk(vr); for (let q = 0; q < dd.length; q += 2) { const xx = x + dd[q], yy = y + dd[q + 1]; if (xx >= 0 && yy >= 0 && xx < W && yy < H) for (const l2 of sp) tree.add(l2 * N + yy * W + xx); }
             runL = l;
           }
           run.push(s); tree.add(s);
@@ -2721,7 +2817,7 @@ const Pcb = (() => {
         if (probe.ok && probe.paths) {
           const halo = disk(F.w / 2 + R.traceWidth / 2 + R.clearance + slack);
           for (const path of probe.paths) for (const s of path) {
-            const l = s >= N ? 1 : 0, i = s - l * N, x = i % W, y = (i / W) | 0;
+            const l = lay(s), i = s - l * N, x = i % W, y = (i / W) | 0;
             for (let k = 0; k < halo.length; k += 2) { const xx = x + halo[k], yy = y + halo[k + 1]; if (xx >= 0 && yy >= 0 && xx < W && yy < H) { const c = l * N + yy * W + xx; if (hist[c] < 8) hist[c] += 0.4; } }
           }
         }
@@ -2925,7 +3021,7 @@ const Pcb = (() => {
       }
     }
     for (const v of S.pcb.vias) {
-      objs.push({ s: { k: 'circ', c: [v.x, v.y], r: v.d / 2 }, net: v.net || '~v' + S.pcb.vias.indexOf(v), layers: ['F', 'B'], what: `via ${v.net || '(no net)'}`, drill: v.drill, ring: (v.d - v.drill) / 2, x: v.x, y: v.y });
+      objs.push({ s: { k: 'circ', c: [v.x, v.y], r: v.d / 2 }, net: v.net || '~v' + S.pcb.vias.indexOf(v), layers: viaLayers(v, cuL(R)), what: `via ${v.net || '(no net)'}`, drill: v.drill, ring: (v.d - v.drill) / 2, x: v.x, y: v.y });
       if (v.d < R.minViaDiameter - 1e-6) add('via', `Via diameter ${v.d} < ${R.minViaDiameter} mm`, v.x, v.y);
       if (v.drill < R.minViaDrill - 1e-6) add('via', `Via drill ${v.drill} < ${R.minViaDrill} mm`, v.x, v.y);
       if ((v.d - v.drill) / 2 < R.minAnnularRing - 1e-6) add('via', `Via annular ring ${((v.d - v.drill) / 2).toFixed(3)} < ${R.minAnnularRing} mm`, v.x, v.y);
@@ -3103,7 +3199,7 @@ const Pcb = (() => {
     const nodes = [];
     for (const c of placed()) for (const p of padsOf(c, idx)) if (p.net) nodes.push({ k: 'pad', p, net: p.net, layers: padCu(p, L2), shapes: [padShape(p)] });
     S.pcb.traces.forEach((t, i) => { if (t.net) nodes.push({ k: 'trace', i, net: t.net, layers: [t.layer], shapes: t.pts.slice(1).map((q, j) => ({ k: 'seg', a: t.pts[j], b: q, r: t.w / 2 })) }); });
-    S.pcb.vias.forEach((v, i) => { if (v.net) nodes.push({ k: 'via', i, net: v.net, layers: L2, shapes: [{ k: 'circ', c: [v.x, v.y], r: v.d / 2 }] }); });
+    S.pcb.vias.forEach((v, i) => { if (v.net) nodes.push({ k: 'via', i, net: v.net, layers: viaLayers(v, L2), shapes: [{ k: 'circ', c: [v.x, v.y], r: v.d / 2 }] }); });
     // copper pours: each connected island of a pour is a node; same-net copper touching the island joins it
     const pourNodes = [];
     (S.pcb.pours || []).forEach((pr, pi) => {
@@ -3256,8 +3352,10 @@ const Pcb = (() => {
         if (padDist(p, v.x, v.y) < v.d / 2 + (p.net === v.net ? 0 : Math.max(padCl(R), viaCl(R))) || holeGap < R.minHoleToHole) on.push(p.key + ' (through-hole)');
         continue;
       }
+      if (v.span && !viaLayers(v, cuL(R)).includes(p.layer || 'F')) continue;   // a blind via does not reach this side
       const need = p.net === v.net ? 0 : Math.max(padCl(R), viaCl(R)), gap = padDist(p, v.x, v.y) - v.d / 2;
       if (gap >= need - 1e-6) continue;
+      if (p.net === v.net && (R.viaInPad || (R.viaInPadRefs || []).includes(p.ref))) continue;   // via-in-pad allowed for this part
       if ((!R.noViaInPad || v.thermal) && p.ep && p.net === v.net && Math.min(p.w / 2 - Math.abs(v.x - p.x), p.h / 2 - Math.abs(v.y - p.y)) >= v.d / 2 + (v.thermal ? 0.1 : 0.15)) continue;   // thermal via in an exposed pad (only when the strict rule is off)
       // the same copper gap the DRC checks (edge to edge), said the same way
       on.push(p.net === v.net ? `${p.key} (its own net: vias may not sit on an SMD pad — put it beside the pad)` : `${p.key} (${p.net || 'no net'}): ${Math.max(0, gap).toFixed(3)} mm copper gap, needs ${need} mm`);
@@ -3266,19 +3364,21 @@ const Pcb = (() => {
   }
   // copper, holes and the edge a new via / track must keep clear of (the 2D editor's live checks: pcbview obstacles)
   function viaObstacles(net, box) {
-    const S = Model.S, R = rules(), idx = Model.pinIndex(), out = [], L2 = R.layers === 1 ? ['F'] : ['F', 'B'];
+    const S = Model.S, R = rules(), idx = Model.pinIndex(), out = [], L2 = cuL(R);
     const inBox = b => !box || !(b[0] > box[2] || b[2] < box[0] || b[1] > box[3] || b[3] < box[1]);
     const push = o => { if (inBox(bboxOf(o.s))) out.push(o); };
     for (const c of placed()) for (const p of padsOf(c, idx)) push({ s: padShape(p), what: 'pad ' + p.key, net: p.net || null, kind: 'pad', layers: padCu(p, L2), drill: p.drill, ring: p.drill ? (Math.min(p.w, p.h) - p.drill) / 2 : 0, c: [p.x, p.y], p });
-    for (const v of S.pcb.vias) push({ s: { k: 'circ', c: [v.x, v.y], r: v.d / 2 }, what: `via (${v.x}, ${v.y})${v.net ? ' ' + v.net : ''}`, net: v.net || null, kind: 'via', layers: L2, drill: v.drill || R.viaDrill, ring: (v.d - (v.drill || R.viaDrill)) / 2, c: [v.x, v.y] });
-    for (const t of S.pcb.traces) for (let i = 1; i < t.pts.length; i++) push({ s: { k: 'seg', a: t.pts[i - 1], b: t.pts[i], r: t.w / 2 }, what: `${t.net || ''} track (${t.layer === 'B' ? 'bottom' : 'top'})`, net: t.net || null, kind: 'track', layers: [t.layer] });
+    for (const v of S.pcb.vias) push({ s: { k: 'circ', c: [v.x, v.y], r: v.d / 2 }, what: `via (${v.x}, ${v.y})${v.net ? ' ' + v.net : ''}`, net: v.net || null, kind: 'via', layers: viaLayers(v, L2), drill: v.drill || R.viaDrill, ring: (v.d - (v.drill || R.viaDrill)) / 2, c: [v.x, v.y] });
+    for (const t of S.pcb.traces) for (let i = 1; i < t.pts.length; i++) push({ s: { k: 'seg', a: t.pts[i - 1], b: t.pts[i], r: t.w / 2 }, what: `${t.net || ''} track (${t.layer === 'B' ? 'bottom' : t.layer === 'F' ? 'top' : t.layer})`, net: t.net || null, kind: 'track', layers: [t.layer] });
     (S.pcb.holes || []).forEach((h, i) => push({ s: { k: 'circ', c: [h.x, h.y], r: h.d / 2 }, what: 'mounting hole ' + (i + 1), net: null, kind: 'hole', layers: L2, drill: h.d, ring: 0, c: [h.x, h.y] }));
     const bp = boardPoly(); for (let i = 0; i < bp.length; i++) out.push({ s: { k: 'seg', a: bp[i], b: bp[(i + 1) % bp.length], r: 0 }, what: 'board edge', net: null, kind: 'edge', layers: L2 });
     return out;
   }
   const foreign = (o, net) => o.kind === 'edge' || o.kind === 'hole' || !net || o.net !== net;
   // what a via at (x, y) of `net` breaks (null when it fits): copper gaps on both layers, hole to track, hole to hole, edge, keep-outs, via in pad
-  function viaSpotProblem(x, y, net, obs, R = rules(), d = R.viaDiameter, drill = R.viaDrill) {
+  function viaSpotProblem(x, y, net, obs, R = rules(), d = R.viaDiameter, drill = R.viaDrill, span = null) {
+    // a blind via (span) only meets copper on the layers it joins
+    if (span) { const ls = viaLayers({ span }, cuL(R)); obs = obs.filter(o => !o.layers || o.kind === 'edge' || o.kind === 'hole' || o.layers.some(l => ls.includes(l))); }
     if (!inPoly(x, y, boardPoly())) return { what: 'outside the board', gap: -1, need: 0 };
     const vs = { k: 'circ', c: [x, y], r: d / 2 }, ring = (d - drill) / 2; let worst = null;
     const bad = (gap, need, what) => { if (gap < need - 1e-3 && (!worst || gap - need < worst.gap - worst.need)) worst = { gap: +gap.toFixed(3), need: +need.toFixed(3), what }; };
@@ -3290,7 +3390,7 @@ const Pcb = (() => {
       bad(shapeDist(vs, o.s), need, o.what);
     }
     for (const k of keepouts()) if (k.vias) bad(koDist(k, x, y) - d / 2, 0.05, `keep-out "${k.name}"`);
-    if (!worst && net) { const vp = viaPadProblem({ net, x, y, d, drill }, R); if (vp) worst = { gap: 0, need: 0, what: vp.replace(/^Via at \([^)]*\) touches /, '').replace(/ — .*$/, '') + ' (no via in pad)' }; }
+    if (!worst && net) { const vp = viaPadProblem(Object.assign({ net, x, y, d, drill }, span ? { span } : {}), R); if (vp) worst = { gap: 0, need: 0, what: vp.replace(/^Via at \([^)]*\) touches /, '').replace(/ — .*$/, '') + ' (no via in pad)' }; }
     return worst;
   }
   // Pins of fine-pitch chips with no room for a via within 1.6 mm (pads, holes, keep-outs and the edge only — tracks can
@@ -3415,7 +3515,7 @@ const Pcb = (() => {
     const blockers = {}, note = what => { blockers[what] = (blockers[what] || 0) + 1; }, legal = [];
     for (const [x, y, r] of cand) {
       if (nearPad && padDist(nearPad, x, y) < d / 2 + 0.1) continue;   // on (or right at the edge of) the pad itself: solder would wick in
-      const b = viaSpotProblem(x, y, net, obs, R, d, drill); if (b) { if (r < maxD * 0.6) note(b.what); continue; }
+      const b = viaSpotProblem(x, y, net, obs, R, d, drill, o.span); if (b) { if (r < maxD * 0.6) note(b.what); continue; }
       const tb = nearPad ? trackSpotProblem([nearPad.x, nearPad.y], [x, y], w, layer, net, obs, R, padObs) : null;
       if (tb) { if (r < maxD * 0.6) note('track to the via: ' + tb.what); continue; }
       legal.push([x, y, r, pours.length ? onPour(x, y) : 0]);
@@ -3423,7 +3523,7 @@ const Pcb = (() => {
     const top = Object.entries(blockers).sort((a, b) => b[1] - a[1]).slice(0, 3).map(e => e[0]), at = nearPad ? nearPad.key : `(${p0.join(', ')})`;
     if (!legal.length) throw new Error(`No legal via spot within ${maxD} mm of ${at}${net ? ` (${net})` : ''}: ${top.length ? 'blocked by ' + top.join('; ') : 'too close to the pad itself'}. Try max_distance ${Math.min(15, maxD + 2)}, move that copper (remove_tracks + route again / move a part), or draw add_track from ${at} to a spot you choose`);
     const place = (x, y) => {
-      const v = { net, x, y, d, drill, manual: true }, tr = nearPad ? { net, layer, w: +w.toFixed(4), pts: [[+nearPad.x.toFixed(4), +nearPad.y.toFixed(4)], [x, y]], manual: true } : null;
+      const v = Object.assign({ net, x, y, d, drill, manual: true }, o.span ? { span: o.span } : {}), tr = nearPad ? { net, layer, w: +w.toFixed(4), pts: [[+nearPad.x.toFixed(4), +nearPad.y.toFixed(4)], [x, y]], manual: true } : null;
       S.pcb.vias.push(v); if (tr) S.pcb.traces.push(tr);
       return { v, tr, undo: () => { S.pcb.vias.splice(S.pcb.vias.indexOf(v), 1); if (tr) S.pcb.traces.splice(S.pcb.traces.indexOf(tr), 1); } };
     };
@@ -3819,7 +3919,7 @@ const Pcb = (() => {
       for (const t of S.pcb.traces) if (t.layer === layer && (net === undefined || t.net !== net)) { b.push(A(`C,${f6(t.w + grow)}`) + '*'); b.push(X(...t.pts[0]) + 'D02*'); for (const q of t.pts.slice(1)) b.push(X(...q) + 'D01*'); }
       for (const p of pads) if (onLayer(p, layer) && (net === undefined || p.net !== net)) { b.push(A(padAp(p, grow)) + '*'); b.push(X(p.x, p.y) + 'D03*'); }
       // clearing a pour (net given): around other nets' vias at least the via-hole minimum from the drill, as for tracks
-      for (const v of S.pcb.vias) if (net === undefined || v.net !== net) { b.push(A(`C,${f6(net === undefined ? v.d + grow : Math.max(v.d + grow, (+v.drill || 0) + 2 * viaHoleGap(R)))}`) + '*'); b.push(X(v.x, v.y) + 'D03*'); }
+      for (const v of S.pcb.vias) if ((net === undefined || v.net !== net) && viaLayers(v, cuL(R)).includes(layer)) { b.push(A(`C,${f6(net === undefined ? v.d + grow : Math.max(v.d + grow, (+v.drill || 0) + 2 * viaHoleGap(R)))}`) + '*'); b.push(X(v.x, v.y) + 'D03*'); }
       if (net !== undefined) for (const p of pads) if (p.drill && p.net !== net && onLayer(p, layer)) { b.push(A(`C,${f6(p.drill + 2 * pthHoleGap(R))}`) + '*'); b.push(X(p.x, p.y) + 'D03*'); }
       if (net !== undefined) for (const h of S.pcb.holes || []) { b.push(A(`C,${f6(h.d + grow)}`) + '*'); b.push(X(h.x, h.y) + 'D03*'); }
       for (const l of S.pcb.lines || []) if (l.layer === layer && l.pts.length > 1) { b.push(A(`C,${f6(l.w + grow)}`) + '*'); b.push(X(...l.pts[0]) + 'D02*'); for (const q of l.pts.slice(1)) b.push(X(...q) + 'D01*'); }
@@ -3875,12 +3975,18 @@ const Pcb = (() => {
         b.push('G01*', 'G36*', X(...outline[0]) + 'D02*'); for (const q of outline.slice(1)) b.push(X(...q) + 'D01*'); b.push(X(...outline[0]) + 'D01*', 'G37*');
         b.push('%LPC*%', A(`C,${f6(2 * Math.max(R.edgeClearance, 0.3))}`) + '*', X(...outline[0]) + 'D02*'); for (const q of outline.slice(1)) b.push(X(...q) + 'D01*'); b.push(X(...outline[0]) + 'D01*');
         const vIn = Math.max(viaHoleGap(R), +R.minInnerViaToCopper || 0.2), pIn = Math.max(pthHoleGap(R), +R.minInnerPthToCopper || 0.3);
-        for (const v of S.pcb.vias) if (!net || v.net !== net) { b.push(A(`C,${f6(Math.max(v.d + 2 * cl, (+v.drill || 0) + 2 * vIn))}`) + '*'); b.push(X(v.x, v.y) + 'D03*'); }
+        for (const v of S.pcb.vias) if ((!net || v.net !== net) && viaLayers(v, cuL(R)).includes(layer)) { b.push(A(`C,${f6(Math.max(v.d + 2 * cl, (+v.drill || 0) + 2 * vIn))}`) + '*'); b.push(X(v.x, v.y) + 'D03*'); }
         for (const p of pads) if (p.drill && (!net || p.net !== net)) { b.push(A(`C,${f6(Math.max(Math.max(p.w, p.h) + 2 * cl, p.drill + 2 * pIn))}`) + '*'); b.push(X(p.x, p.y) + 'D03*'); }
         for (const h of S.pcb.holes || []) { b.push(A(`C,${f6(h.d + 2 * Math.max(cl, 0.3))}`) + '*'); b.push(X(h.x, h.y) + 'D03*'); }
         // keep-outs on this inner layer (layer In1 / In2 / inner / all, pours not allowed): no plane copper there
         for (const k of keepouts()) if (k.pours !== false && koOn(k, layer) && k.pts && k.pts.length > 2) { b.push('G36*', X(...k.pts[0]) + 'D02*'); for (const q of k.pts.slice(1)) b.push(X(...q) + 'D01*'); b.push(X(...k.pts[0]) + 'D01*', 'G37*'); }
+        // tracks on this plane layer (rule innerSignals): the plane is cleared around other nets' tracks, then every track and
+        // the ring of every other net's via on this layer is drawn
+        const tr = S.pcb.traces.filter(t => t.layer === layer && t.pts.length > 1);
+        for (const t of tr) if (t.net !== net) { b.push(A(`C,${f6(t.w + 2 * cl)}`) + '*', X(...t.pts[0]) + 'D02*'); for (const q of t.pts.slice(1)) b.push(X(...q) + 'D01*'); }
         b.push('%LPD*%');
+        for (const t of tr) { b.push(A(`C,${f6(t.w)}`) + '*', X(...t.pts[0]) + 'D02*'); for (const q of t.pts.slice(1)) b.push(X(...q) + 'D01*'); }
+        if (tr.length) for (const v of S.pcb.vias) if (v.net !== net && viaLayers(v, cuL(R)).includes(layer) && tr.some(t => t.net === v.net)) { b.push(A(`C,${f6(v.d)}`) + '*', X(v.x, v.y) + 'D03*'); }
       });
       files['board-In1_Cu.g2'] = pm.In1 ? plane('In1', pm.In1, 'Copper,L2,Inr,Plane') : copper('In1', 'Copper,L2,Inr,Signal');
       files['board-In2_Cu.g3'] = pm.In2 ? plane('In2', pm.In2, 'Copper,L3,Inr,Plane') : copper('In2', 'Copper,L3,Inr,Signal');
@@ -3896,7 +4002,15 @@ const Pcb = (() => {
       for (const f of ['board-B_Cu.gbl', 'board-B_Mask.gbs', 'board-B_Paste.gbp']) delete files[f];
       if (!placed().some(c => isBottom(c)) && !(S.pcb.texts || []).some(t => t.side === 'B') && !(S.pcb.lines || []).some(l => l.layer === 'BS')) delete files['board-B_Silkscreen.gbo'];
     }
-    const holes = [...pads.filter(p => p.drill).map(p => ({ x: p.x, y: p.y, d: p.drill })), ...S.pcb.vias.map(v => ({ x: v.x, y: v.y, d: v.drill }))];
+    const holes = [...pads.filter(p => p.drill).map(p => ({ x: p.x, y: p.y, d: p.drill })), ...S.pcb.vias.filter(v => !v.span).map(v => ({ x: v.x, y: v.y, d: v.drill }))];
+    // blind / buried vias: one drill file per layer pair (KiCad style names), each says which layers it joins
+    const spans = new Map(); for (const v of S.pcb.vias) if (v.span) { const k = v.span.join('-'); if (!spans.has(k)) spans.set(k, []); spans.get(k).push(v); }
+    for (const [k, vs] of spans) {
+      const [a, z] = k.split('-'), num = l => STACK4.indexOf(l) + 1, tl = [...new Set(vs.map(v => (+v.drill).toFixed(3)))];
+      let d = `M48\n; CircuitPilot ${viaKind(vs[0])} vias, ${a} to ${z} (copper layers ${num(a)}-${num(z)})\nMETRIC,TZ\n` + tl.map((x, i) => `T${i + 1}C${x}`).join('\n') + '\n%\nG90\nG05\n';
+      tl.forEach((x, i) => { d += `T${i + 1}\n`; for (const v of vs.filter(v => (+v.drill).toFixed(3) === x)) d += `X${v.x.toFixed(3)}Y${(Hb - v.y).toFixed(3)}\n`; });
+      files[`board-${a}_Cu-${z}_Cu-${num(a)}-${num(z)}.drl`] = d + 'M30\n';
+    }
     const tools = [...new Set(holes.map(h => h.d.toFixed(3)))];
     let drl = 'M48\n; CircuitPilot drill file\nMETRIC,TZ\n' + tools.map((d, i) => `T${i + 1}C${d}`).join('\n') + '\n%\nG90\nG05\n';
     tools.forEach((d, i) => { drl += `T${i + 1}\n`; for (const h of holes.filter(h => h.d.toFixed(3) === d)) drl += `X${h.x.toFixed(3)}Y${(Hb - h.y).toFixed(3)}\n`; });
@@ -4196,7 +4310,7 @@ const Pcb = (() => {
     if (cur.length) c.pcb.noPaste = cur; else delete c.pcb.noPaste;
     return { ref: c.ref, no_paste: c.pcb.noPaste || [] };
   }
-  return { assemblyReport, setPadPaste, keepoutLayerName, keepoutLayers, stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
+  return { couponBoard, fanoutPart, signalLayers, viaLayers, viaKind, assemblyReport, setPadPaste, keepoutLayerName, keepoutLayers, stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
 })();
 
 // Minimal ZIP (store, no compression) writer.

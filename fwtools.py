@@ -29,11 +29,41 @@ PACKAGES = ["fastapi", "uvicorn", "python-multipart", "websockets", "pyserial", 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _lock = threading.Lock()
-_state = {"installing": False, "log": "", "error": "", "proc": None, "port": 0}
+_state = {"installing": False, "log": "", "error": "", "proc": None, "port": 0, "check": []}
 
 
 def _log(s):
     _state["log"] = (_state["log"] + s)[-6000:]
+
+
+class _clean_spawn:
+    """Start a child Python from the packaged app as if from a normal shell. The app (PyInstaller) points the
+    DLL search path of the process at its own folder, and a child would load the app's Python DLLs instead of
+    its own; its environment variables are private to the app too."""
+
+    def __enter__(self):
+        if FROZEN and os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
+        return self
+
+    def __exit__(self, *a):
+        if FROZEN and os.name == "nt":
+            import ctypes
+            ctypes.windll.kernel32.SetDllDirectoryW(getattr(sys, "_MEIPASS", None))
+
+
+def _cwd():
+    """Not the app's folder: Python puts the current folder on its module path, and the app's folder holds
+    extension modules built for the app's own Python version."""
+    os.makedirs(TOOLS, exist_ok=True)
+    return TOOLS
+
+
+def _env(**extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEI")) and k not in ("PYTHONHOME", "PYTHONPATH")}
+    env.update(extra)
+    return env
 
 
 def _python():
@@ -46,9 +76,14 @@ def _python():
 
 def _has_packages(py):
     try:
-        return subprocess.run([py, "-c", "import fastapi, uvicorn, multipart, serial, platformio"], capture_output=True,
-                              timeout=60, creationflags=NO_WINDOW).returncode == 0
-    except Exception:
+        with _clean_spawn():
+            r = subprocess.run([py, "-c", "import fastapi, uvicorn, multipart, serial, platformio"], capture_output=True,
+                               timeout=180, creationflags=NO_WINDOW, env=_env(), cwd=_cwd())
+        if r.returncode:
+            _state["check"] = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-1:]
+        return r.returncode == 0
+    except Exception as e:
+        _state["check"] = [str(e)]
         return False
 
 
@@ -75,8 +110,9 @@ def status():
 
 
 def _run(args, **kw):
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                         creationflags=NO_WINDOW, **kw)
+    with _clean_spawn():
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                             creationflags=NO_WINDOW, env=_env(), cwd=_cwd(), **kw)
     for line in p.stdout:
         _log(line)
     if p.wait():
@@ -105,7 +141,9 @@ def _private_python():
 def _install():
     try:
         py = _private_python() if FROZEN or os.environ.get("CP_FW_PYTHON_DIR") else sys.executable
-        if subprocess.run([py, "-m", "pip", "--version"], capture_output=True, creationflags=NO_WINDOW).returncode:
+        with _clean_spawn():
+            no_pip = subprocess.run([py, "-m", "pip", "--version"], capture_output=True, creationflags=NO_WINDOW, env=_env(), cwd=_cwd()).returncode
+        if no_pip:
             _log("Getting pip...\n")
             boot = os.path.join(TOOLS, "get-pip.py")
             os.makedirs(TOOLS, exist_ok=True)
@@ -115,7 +153,7 @@ def _install():
         _log("Installing FastAPI and PlatformIO (about 60 MB)...\n")
         _run([py, "-m", "pip", "install", "--no-warn-script-location", "--disable-pip-version-check", *PACKAGES])
         if not installed(refresh=True):
-            raise RuntimeError("The packages did not install correctly.")
+            raise RuntimeError("The packages did not install correctly: " + " ".join(_state.get("check") or ["import failed"]))
         _log("Firmware tools installed.\n")
     except Exception as e:
         _state["error"] = str(e)
@@ -151,11 +189,12 @@ def start():
         if not installed(refresh=True):
             return {**status(), "need_install": True}
         port = _free_port()
-        env = dict(os.environ, PORT=str(port), FIRMWAREPILOT_WORK=os.path.join(DATA, "firmware-projects"), PYTHONIOENCODING="utf-8")
+        env = _env(PORT=str(port), FIRMWAREPILOT_WORK=os.path.join(DATA, "firmware-projects"), PYTHONIOENCODING="utf-8")
         os.makedirs(DATA, exist_ok=True)
         log = open(os.path.join(DATA, "firmwarepilot.log"), "ab")
-        _state["proc"] = subprocess.Popen([_python(), os.path.join(FP_DIR, "server.py")], cwd=FP_DIR, env=env, stdout=log,
-                                          stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+        with _clean_spawn():
+            _state["proc"] = subprocess.Popen([_python(), os.path.join(FP_DIR, "server.py")], cwd=FP_DIR, env=env, stdout=log,
+                                              stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
         _state["port"] = port
     for _ in range(100):                       # wait until it answers (about 2 s)
         if not _alive():

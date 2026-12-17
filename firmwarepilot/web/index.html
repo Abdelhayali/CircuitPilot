@@ -187,7 +187,7 @@ $('go').onclick = async () => {
     let rest = '';
     const t = await followTask(j.task, log => {
       rest += log; const lines = rest.split('\n'); rest = lines.pop();
-      for (const l of lines) { try { const e = JSON.parse(l); steps[e.step] = e; } catch (_) {} }
+      for (const l of lines) { try { const e = JSON.parse(l); steps[e.step + (e.step === 'build' ? e.detail.split(/[,:]/)[0] : '')] = e; } catch (_) {} }   // one row per program built
       $('steps').innerHTML = Object.values(steps).map(e => `<li><span class="s">${e.step}</span><span class="${e.status}">${e.status}</span><span>${esc(e.detail)}</span></li>`).join('');
     });
     const r = t.result || {};
@@ -218,6 +218,8 @@ async function openProject(id) {
   $('env').innerHTML = p.envs.map(e => `<option>${e}</option>`).join('');
   $('bboard').textContent = 'Board: ' + (p.board || '?');
   let last = null, html = '';
+  const dirOf = f => f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '';
+  p.files.sort((x, y) => dirOf(x).localeCompare(dirOf(y)) || x.localeCompare(y));     // folder by folder
   for (const f of p.files) {
     const dir = f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '';
     if (dir !== last) { html += `<div class="dir">${dir || '(project)'}</div>`; last = dir; }

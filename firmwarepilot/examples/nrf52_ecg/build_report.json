@@ -1,0 +1,145 @@
+{
+ "family": "nrf52",
+ "goal": "stream ECG over BLE at 250 Hz",
+ "steps": [
+  {
+   "step": "parse",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "parse",
+   "status": "ok",
+   "detail": "17 parts, 17 nets",
+   "t": 0.0
+  },
+  {
+   "step": "identify",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "identify",
+   "status": "ok",
+   "detail": "MCU U1 Seeed XIAO nRF52840 (Sense); 5 known parts, 0 unknown, 11 passives",
+   "t": 0.0
+  },
+  {
+   "step": "plan",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "plan",
+   "status": "ok",
+   "detail": "11 pins, 3 buses, 5 drivers, 0 warnings",
+   "t": 0.0
+  },
+  {
+   "step": "generate",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "generate",
+   "status": "ok",
+   "detail": "14 files",
+   "t": 0.0
+  },
+  {
+   "step": "llm",
+   "status": "skipped",
+   "detail": "offline mode: template code only",
+   "t": 0.0
+  },
+  {
+   "step": "build",
+   "status": "running",
+   "detail": "app, attempt 1",
+   "t": 2.3
+  },
+  {
+   "step": "build",
+   "status": "ok",
+   "detail": "app: built, flash 15.7%",
+   "t": 47.1
+  },
+  {
+   "step": "build",
+   "status": "running",
+   "detail": "selftest, attempt 1",
+   "t": 47.1
+  },
+  {
+   "step": "build",
+   "status": "ok",
+   "detail": "selftest: built, flash 6.8%",
+   "t": 73.6
+  }
+ ],
+ "ok": true,
+ "llm": "stub (offline)",
+ "builds": [
+  {
+   "env": "app",
+   "ok": true,
+   "errors": [],
+   "size": {
+    "ram": {
+     "percent": 6.3,
+     "used": 14920,
+     "total": 237568
+    },
+    "flash": {
+     "percent": 15.7,
+     "used": 127616,
+     "total": 811008
+    }
+   },
+   "attempt": 1
+  },
+  {
+   "env": "selftest",
+   "ok": true,
+   "errors": [],
+   "size": {
+    "ram": {
+     "percent": 3.4,
+     "used": 8144,
+     "total": 237568
+    },
+    "flash": {
+     "percent": 6.8,
+     "used": 54772,
+     "total": 811008
+    }
+   },
+   "attempt": 1
+  }
+ ],
+ "design": "ECG_Patch_nRF52",
+ "mcu": "Seeed XIAO nRF52840 (Sense)",
+ "warnings": [],
+ "files": [
+  "README.md",
+  "include/design_config.h",
+  "include/design_pins.h",
+  "include/drivers/bmd101.h",
+  "include/drivers/led.h",
+  "include/drivers/lsm6ds3.h",
+  "include/drivers/max30205.h",
+  "include/drivers/w25q.h",
+  "include/hal.h",
+  "include/transport.h",
+  "plan.json",
+  "platformio.ini",
+  "src/main.cpp",
+  "src/selftest.cpp"
+ ],
+ "seconds": 73.6,
+ "usage": null
+}

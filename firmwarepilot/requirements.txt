@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+python-multipart
+websockets
+pyserial
+platformio
+anthropic

@@ -1,0 +1,46 @@
+{
+ "xiao_nrf52840": {
+  "name": "Seeed XIAO nRF52840 (Sense)", "family": "nrf52",
+  "match": ["XIAO.*(NRF|52840)", "(NRF|52840).*XIAO"], "lcsc": ["C17401557", "C37327670", "C2888140"],
+  "pio": {"platform": "https://github.com/maxgerhardt/platform-nordicnrf52", "board": "xiaoblesense_adafruit", "framework": "arduino", "lib_deps": [], "extra": []},
+  "features": {"ble": true, "usb_serial": true},
+  "pins": {
+   "1": {"expr": "D0", "port": "P0.02", "adc": true}, "2": {"expr": "D1", "port": "P0.03", "adc": true},
+   "3": {"expr": "D2", "port": "P0.28", "adc": true}, "4": {"expr": "D3", "port": "P0.29", "adc": true},
+   "5": {"expr": "D4", "port": "P0.04", "adc": true}, "6": {"expr": "D5", "port": "P0.05", "adc": true},
+   "7": {"expr": "D6", "port": "P1.11"}, "8": {"expr": "D7", "port": "P1.12"}, "9": {"expr": "D8", "port": "P1.13"},
+   "10": {"expr": "D9", "port": "P1.14"}, "11": {"expr": "D10", "port": "P1.15"}
+  },
+  "power_pins": {"12": "3V3", "13": "GND", "14": "VBUS", "18": "GND", "19": "VBAT", "20": "GND"}
+ },
+ "xiao_esp32c3": {
+  "name": "Seeed XIAO ESP32-C3", "family": "esp32c3",
+  "match": ["XIAO.*(ESP32-?C3|C3)"], "lcsc": [],
+  "pio": {"platform": "espressif32", "board": "seeed_xiao_esp32c3", "framework": "arduino", "lib_deps": [], "extra": []},
+  "features": {"ble": true, "usb_serial": true},
+  "pins": {
+   "1": {"expr": "2", "port": "GPIO2", "adc": true}, "2": {"expr": "3", "port": "GPIO3", "adc": true},
+   "3": {"expr": "4", "port": "GPIO4", "adc": true}, "4": {"expr": "5", "port": "GPIO5"},
+   "5": {"expr": "6", "port": "GPIO6"}, "6": {"expr": "7", "port": "GPIO7"}, "7": {"expr": "21", "port": "GPIO21"},
+   "8": {"expr": "20", "port": "GPIO20"}, "9": {"expr": "8", "port": "GPIO8", "note": "strapping pin"},
+   "10": {"expr": "9", "port": "GPIO9", "note": "strapping pin (BOOT)"}, "11": {"expr": "10", "port": "GPIO10"}
+  },
+  "power_pins": {"12": "3V3", "13": "GND", "14": "VBUS"}
+ },
+ "rpi_pico": {
+  "name": "Raspberry Pi Pico (RP2040)", "family": "rp2040",
+  "match": ["\\bPICO\\b", "RP2040"], "lcsc": ["C7203003"],
+  "pio": {"platform": "https://github.com/maxgerhardt/platform-raspberrypi.git", "board": "pico", "framework": "arduino", "lib_deps": [], "extra": ["board_build.core = earlephilhower"]},
+  "features": {"ble": false, "usb_serial": true},
+  "pins": {
+   "1": {"expr": "0", "port": "GP0"}, "2": {"expr": "1", "port": "GP1"}, "4": {"expr": "2", "port": "GP2"}, "5": {"expr": "3", "port": "GP3"},
+   "6": {"expr": "4", "port": "GP4"}, "7": {"expr": "5", "port": "GP5"}, "9": {"expr": "6", "port": "GP6"}, "10": {"expr": "7", "port": "GP7"},
+   "11": {"expr": "8", "port": "GP8"}, "12": {"expr": "9", "port": "GP9"}, "14": {"expr": "10", "port": "GP10"}, "15": {"expr": "11", "port": "GP11"},
+   "16": {"expr": "12", "port": "GP12"}, "17": {"expr": "13", "port": "GP13"}, "19": {"expr": "14", "port": "GP14"}, "20": {"expr": "15", "port": "GP15"},
+   "21": {"expr": "16", "port": "GP16"}, "22": {"expr": "17", "port": "GP17"}, "24": {"expr": "18", "port": "GP18"}, "25": {"expr": "19", "port": "GP19"},
+   "26": {"expr": "20", "port": "GP20"}, "27": {"expr": "21", "port": "GP21"}, "29": {"expr": "22", "port": "GP22"},
+   "31": {"expr": "26", "port": "GP26", "adc": true}, "32": {"expr": "27", "port": "GP27", "adc": true}, "34": {"expr": "28", "port": "GP28", "adc": true}
+  },
+  "power_pins": {"3": "GND", "8": "GND", "13": "GND", "18": "GND", "23": "GND", "28": "GND", "33": "GND", "38": "GND", "36": "3V3", "39": "VSYS", "40": "VBUS"}
+ }
+}

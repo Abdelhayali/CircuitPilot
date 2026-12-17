@@ -403,17 +403,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send(200, json.dumps(desktop_link.connect()).encode(), "application/json")
             except Exception as e:
                 return self._send(400, json.dumps({"error": str(e)}).encode(), "application/json")
-        if path.startswith(("/api/localai/", "/api/update/")):   # local AI / app updates (Windows app)
+        if path.startswith(("/api/localai/", "/api/update/", "/api/firmware-tools/")):   # local AI / app updates (Windows app)
             if not self._authed():
                 return self._send(401, b'{"error":"login required"}', "application/json")
             # it can start programs on this PC: only CircuitPilot's own page may call it — a custom header (other sites'
             # pages cannot send it without a CORS preflight, which this server never allows) and a same-origin check
             origin = self.headers.get("Origin") or ""
             host = self.headers.get("Host") or ""
-            site = origin in SITE_ORIGINS and path.startswith("/api/localai/")   # the website (see _site)
+            site = origin in SITE_ORIGINS and path.startswith(("/api/localai/", "/api/firmware-tools/"))   # the website (see _site)
             if self.headers.get("X-CircuitPilot-App") != "1" or (origin and urllib.parse.urlparse(origin).netloc != host and not site):
                 return self._send(403, b'{"error":"only the CircuitPilot app may do this"}', "application/json")
-            mod = __import__("updater" if path.startswith("/api/update/") else "localai")
+            mod = __import__("updater" if path.startswith("/api/update/") else "fwtools" if path.startswith("/api/firmware-tools/") else "localai")
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}") if n else {}
@@ -569,13 +569,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._send(400, json.dumps({"error": str(e)}).encode(), "application/json")
 
     def _site(self):
-        """the CircuitPilot website (pcbgo.site) may use the local AI engine of this PC: models, downloads, settings, start"""
+        """the CircuitPilot website (pcbgo.site) may use the local AI engine of this PC (models, downloads, settings, start)
+        and its firmware tools (FirmwarePilot: compile and upload)"""
         p = self.path.split("?")[0]
         if (self.headers.get("Origin") or "") not in SITE_ORIGINS:
             return False
         if p.startswith(LOCAL_INFERENCE + "/"):
             return self._inference_loopback() and p[len(LOCAL_INFERENCE):] in INFERENCE_ENDPOINTS
-        return p.startswith("/api/localai/") or p == "/api/version"
+        return p.startswith(("/api/localai/", "/api/firmware-tools/")) or p == "/api/version"
 
     def _inference_loopback(self):
         return (self.client_address[0] in {"127.0.0.1", "::1"} and

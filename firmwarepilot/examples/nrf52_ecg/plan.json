@@ -1,0 +1,398 @@
+{
+ "design": "ECG_Patch_nRF52",
+ "mcu": {
+  "ref": "U1",
+  "kb": "xiao_nrf52840",
+  "name": "Seeed XIAO nRF52840 (Sense)",
+  "family": "nrf52",
+  "pio": {
+   "platform": "https://github.com/maxgerhardt/platform-nordicnrf52",
+   "board": "xiaoblesense_adafruit",
+   "framework": "arduino",
+   "lib_deps": [],
+   "extra": []
+  }
+ },
+ "goal": {
+  "text": "stream ECG over BLE at 250 Hz",
+  "rate_hz": 250.0,
+  "transport": "ble",
+  "asked_ble": true,
+  "classes": [
+   "ecg"
+  ]
+ },
+ "pins": [
+  {
+   "macro": "PIN_VBAT_SENSE",
+   "expr": "D0",
+   "mcu_pin": "U1.1",
+   "port": "P0.02",
+   "net": "VBAT_SENSE",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "rail VBAT"
+   ]
+  },
+  {
+   "macro": "PIN_IMU_INT1",
+   "expr": "D1",
+   "mcu_pin": "U1.2",
+   "port": "P0.03",
+   "net": "IMU_INT1",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "U4"
+   ]
+  },
+  {
+   "macro": "PIN_ECG_VDD",
+   "expr": "D2",
+   "mcu_pin": "U1.3",
+   "port": "P0.28",
+   "net": "ECG_VDD",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "U2",
+    "rail ECG_VDD"
+   ]
+  },
+  {
+   "macro": "PIN_LED_STATUS",
+   "expr": "D3",
+   "mcu_pin": "U1.4",
+   "port": "P0.29",
+   "net": "LED_STATUS",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "D1"
+   ]
+  },
+  {
+   "macro": "PIN_I2C_SDA",
+   "expr": "D4",
+   "mcu_pin": "U1.5",
+   "port": "P0.04",
+   "net": "I2C_SDA",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "U3",
+    "U4"
+   ]
+  },
+  {
+   "macro": "PIN_I2C_SCL",
+   "expr": "D5",
+   "mcu_pin": "U1.6",
+   "port": "P0.05",
+   "net": "I2C_SCL",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "U3",
+    "U4"
+   ]
+  },
+  {
+   "macro": "PIN_FLASH_CS",
+   "expr": "D6",
+   "mcu_pin": "U1.7",
+   "port": "P1.11",
+   "net": "FLASH_CS",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U5"
+   ]
+  },
+  {
+   "macro": "PIN_ECG_TX",
+   "expr": "D7",
+   "mcu_pin": "U1.8",
+   "port": "P1.12",
+   "net": "ECG_TX",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_FLASH_SCK",
+   "expr": "D8",
+   "mcu_pin": "U1.9",
+   "port": "P1.13",
+   "net": "FLASH_SCK",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U5"
+   ]
+  },
+  {
+   "macro": "PIN_FLASH_MISO",
+   "expr": "D9",
+   "mcu_pin": "U1.10",
+   "port": "P1.14",
+   "net": "FLASH_MISO",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U5"
+   ]
+  },
+  {
+   "macro": "PIN_FLASH_MOSI",
+   "expr": "D10",
+   "mcu_pin": "U1.11",
+   "port": "P1.15",
+   "net": "FLASH_MOSI",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U5"
+   ]
+  }
+ ],
+ "rails": [
+  {
+   "net": "+3V3",
+   "kind": "main",
+   "check": "the MCU runs from this rail"
+  },
+  {
+   "net": "ECG_VDD",
+   "kind": "switched",
+   "pin": "PIN_ECG_VDD",
+   "check": "drive the GPIO high and read it back"
+  },
+  {
+   "net": "VBAT",
+   "kind": "adc",
+   "pin": "PIN_VBAT_SENSE",
+   "r_top": 1000000.0,
+   "r_bottom": 1000000.0,
+   "top_ref": "R4",
+   "bottom_ref": "R5",
+   "ratio": 2.0,
+   "check": "ADC through R4 / R5"
+  }
+ ],
+ "buses": [
+  {
+   "type": "uart",
+   "pins": {
+    "uart_rx": "PIN_ECG_TX"
+   },
+   "devices": [
+    {
+     "ref": "U2",
+     "driver": "bmd101"
+    }
+   ],
+   "id": 0
+  },
+  {
+   "type": "i2c",
+   "pins": {
+    "i2c_scl": "PIN_I2C_SCL",
+    "i2c_sda": "PIN_I2C_SDA"
+   },
+   "devices": [
+    {
+     "ref": "U3",
+     "driver": "max30205",
+     "addr": "0x48"
+    },
+    {
+     "ref": "U4",
+     "driver": "lsm6ds3",
+     "addr": "0x6A"
+    }
+   ],
+   "id": 1
+  },
+  {
+   "type": "spi",
+   "pins": {
+    "spi_miso": "PIN_FLASH_MISO",
+    "spi_mosi": "PIN_FLASH_MOSI",
+    "spi_sck": "PIN_FLASH_SCK"
+   },
+   "devices": [
+    {
+     "ref": "U5",
+     "driver": "w25q"
+    }
+   ],
+   "id": 2
+  }
+ ],
+ "conflicts": [],
+ "peripherals": [
+  {
+   "ref": "U2",
+   "part": "bmd101",
+   "name": "NeuroSky BMD101 ECG front end",
+   "class": "ecg",
+   "bus": "uart",
+   "driver": "bmd101",
+   "signals": {
+    "RX_PIN": "PIN_ECG_TX",
+    "TX_PIN": null
+   },
+   "roles": {
+    "PIN_ECG_TX": "uart_rx"
+   },
+   "power": [
+    "PIN_ECG_VDD"
+   ],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": null,
+   "stream": {
+    "channels": [
+     "ecg_raw"
+    ],
+    "native_hz": 512,
+    "default_hz": 250,
+    "id": 1,
+    "rate_hz": 250.0
+   },
+   "baud": 57600,
+   "ok": true,
+   "bus_id": 0,
+   "in_app": true
+  },
+  {
+   "ref": "U3",
+   "part": "max30205",
+   "name": "Maxim MAX30205 body temperature sensor",
+   "class": "temp",
+   "bus": "i2c",
+   "driver": "max30205",
+   "signals": {
+    "SDA_PIN": "PIN_I2C_SDA",
+    "SCL_PIN": "PIN_I2C_SCL"
+   },
+   "roles": {
+    "PIN_I2C_SDA": "i2c_sda",
+    "PIN_I2C_SCL": "i2c_scl"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": "0x48",
+   "stream": {
+    "channels": [
+     "temp_centi_c"
+    ],
+    "native_hz": 20,
+    "default_hz": 1,
+    "id": 2,
+    "rate_hz": 1
+   },
+   "ok": true,
+   "bus_id": 1,
+   "in_app": true
+  },
+  {
+   "ref": "U4",
+   "part": "lsm6ds3",
+   "name": "ST LSM6DS3 / LSM6DS3TR-C 6-axis IMU",
+   "class": "imu",
+   "bus": "i2c",
+   "driver": "lsm6ds3",
+   "signals": {
+    "SDA_PIN": "PIN_I2C_SDA",
+    "SCL_PIN": "PIN_I2C_SCL",
+    "INT_PIN": "PIN_IMU_INT1"
+   },
+   "roles": {
+    "PIN_I2C_SDA": "i2c_sda",
+    "PIN_I2C_SCL": "i2c_scl",
+    "PIN_IMU_INT1": "gpio_in"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": "0x6A",
+   "stream": {
+    "channels": [
+     "gx",
+     "gy",
+     "gz",
+     "ax",
+     "ay",
+     "az"
+    ],
+    "native_hz": 104,
+    "default_hz": 50,
+    "id": 3,
+    "rate_hz": 50
+   },
+   "ok": true,
+   "bus_id": 1,
+   "in_app": true
+  },
+  {
+   "ref": "U5",
+   "part": "w25q",
+   "name": "Winbond W25Q SPI NOR flash",
+   "class": "flash",
+   "bus": "spi",
+   "driver": "w25q",
+   "signals": {
+    "SCK_PIN": "PIN_FLASH_SCK",
+    "MOSI_PIN": "PIN_FLASH_MOSI",
+    "MISO_PIN": "PIN_FLASH_MISO",
+    "CS_PIN": "PIN_FLASH_CS"
+   },
+   "roles": {
+    "PIN_FLASH_SCK": "spi_sck",
+    "PIN_FLASH_MOSI": "spi_mosi",
+    "PIN_FLASH_MISO": "spi_miso",
+    "PIN_FLASH_CS": "spi_cs"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": null,
+   "ok": true,
+   "bus_id": 2,
+   "in_app": true
+  },
+  {
+   "ref": "D1",
+   "part": "led",
+   "name": "Indicator LED",
+   "class": "led",
+   "bus": "gpio",
+   "driver": "led",
+   "signals": {
+    "PIN": "PIN_LED_STATUS"
+   },
+   "roles": {
+    "PIN_LED_STATUS": "gpio_out"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": null,
+   "ok": true,
+   "in_app": true
+  }
+ ],
+ "unidentified": [],
+ "warnings": []
+}

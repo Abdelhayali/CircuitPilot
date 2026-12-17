@@ -8,6 +8,17 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.17', date: '2026-12-17', items: [
+      '🧩 FirmwarePilot: starter firmware from your board. It reads the netlist and BOM, makes the pin map, a driver for each sensor it knows, BLE or USB data streaming and a self-test that prints PASS / FAIL for every rail, bus and sensor. How to use: </> Firmware → Compile & upload; pick the MCU type (ESP32-C3, RP2040, nRF52), type a goal such as “stream ECG over BLE at 250 Hz”, then Generate firmware',
+      '🛠 An Arduino-style IDE inside FirmwarePilot: edit the code, ✓ Compile, → Upload over a serial port, serial monitor, and install boards and libraries. How to use: open the IDE tab, pick the serial port of your board, press Upload. The first compile for an MCU family downloads its compiler (several minutes, once)',
+      '🌐 On pcbgo.site, Compile & upload uses the CircuitPilot Windows app on the same PC for compiling and the serial port. How to use: start the Windows app, then press Compile & upload on the website; the first time it asks to install the firmware tools (about 60 MB)',
+      '🪜 Inner-layer routing with blind vias on 4-layer boards, and fan-out for fine-pitch chips. How to use: ask the AI “route signals on the inner layers with blind vias” (set_design_rules innerSignals + blindVias), and “fan out U1” (fanout_part) before routing a QFN or BGA. Blind vias cost more at the factory: the order check tells you',
+      '🔁 Replacements for out-of-stock parts. How to use: ask “find replacements for the parts that are out of stock” (find_replacements); it proposes parts with the same value and package that are in stock, and can apply them',
+      '✅ Ready-to-order check: ERC, DRC, unrouted nets, BOM, stock, hidden pads, via notes, enclosure and live price in one list. Stock problems are warnings, never blockers. How to use: ask “is this board ready to order?” (order_check), or “make the order folder” (ready_to_order) to also export everything with ORDER-CHECKLIST.md',
+      '👪 Design families: keep one circuit block the same across several boards. How to use: “save the ECG front end as a block” (save_block), “insert the block” in another project (insert_block), “sync the block” after a change (sync_block), and “compare design A with design B” (compare_designs) for a part and net diff',
+      '🧱 Panel builder: several boards, or copies of one, on a single panel with break-off tabs, an optional test coupon and one combined BOM. How to use: “build a panel with 2× Band v17 and a coupon” (build_panel); it makes a new project and leaves the originals as they are',
+      '🧾 BOM check: missing LCSC numbers, one value with different part numbers, DNP parts and stock, as warnings. How to use: ask “check the BOM” (bom_check); exports run it too and work offline',
+    ] },
     { v: '2026.12.07', date: '2026-12-07', items: [
       'Mirror view flips the 2D PCB left to right so you can compare the bottom layer with the physical board',
     ] },

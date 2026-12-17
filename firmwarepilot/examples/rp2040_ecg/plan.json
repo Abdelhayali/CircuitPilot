@@ -1,0 +1,320 @@
+{
+ "design": "ECG_Logger_Pico",
+ "mcu": {
+  "ref": "U1",
+  "kb": "rpi_pico",
+  "name": "Raspberry Pi Pico (RP2040)",
+  "family": "rp2040",
+  "pio": {
+   "platform": "https://github.com/maxgerhardt/platform-raspberrypi.git",
+   "board": "pico",
+   "framework": "arduino",
+   "lib_deps": [],
+   "extra": [
+    "board_build.core = earlephilhower"
+   ]
+  }
+ },
+ "goal": {
+  "text": "stream 2-channel ECG over USB serial at 500 Hz",
+  "rate_hz": 500.0,
+  "transport": "serial",
+  "asked_ble": false,
+  "classes": [
+   "ecg"
+  ]
+ },
+ "pins": [
+  {
+   "macro": "PIN_IMU_SDA",
+   "expr": "4",
+   "mcu_pin": "U1.6",
+   "port": "GP4",
+   "net": "IMU_SDA",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U3"
+   ]
+  },
+  {
+   "macro": "PIN_IMU_SCL",
+   "expr": "5",
+   "mcu_pin": "U1.7",
+   "port": "GP5",
+   "net": "IMU_SCL",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U3"
+   ]
+  },
+  {
+   "macro": "PIN_LED_STATUS",
+   "expr": "15",
+   "mcu_pin": "U1.20",
+   "port": "GP15",
+   "net": "LED_STATUS",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "D1"
+   ]
+  },
+  {
+   "macro": "PIN_ADS_MISO",
+   "expr": "16",
+   "mcu_pin": "U1.21",
+   "port": "GP16",
+   "net": "ADS_MISO",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_ADS_CS",
+   "expr": "17",
+   "mcu_pin": "U1.22",
+   "port": "GP17",
+   "net": "ADS_CS",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_ADS_SCK",
+   "expr": "18",
+   "mcu_pin": "U1.24",
+   "port": "GP18",
+   "net": "ADS_SCK",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_ADS_MOSI",
+   "expr": "19",
+   "mcu_pin": "U1.25",
+   "port": "GP19",
+   "net": "ADS_MOSI",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_ADS_DRDY",
+   "expr": "20",
+   "mcu_pin": "U1.26",
+   "port": "GP20",
+   "net": "ADS_DRDY",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_ADS_START",
+   "expr": "21",
+   "mcu_pin": "U1.27",
+   "port": "GP21",
+   "net": "ADS_START",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_ADS_RESET",
+   "expr": "22",
+   "mcu_pin": "U1.29",
+   "port": "GP22",
+   "net": "ADS_RESET",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_VSYS_SENSE",
+   "expr": "26",
+   "mcu_pin": "U1.31",
+   "port": "GP26",
+   "net": "VSYS_SENSE",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "rail VSYS"
+   ]
+  }
+ ],
+ "rails": [
+  {
+   "net": "+3V3",
+   "kind": "main",
+   "check": "the MCU runs from this rail"
+  },
+  {
+   "net": "VSYS",
+   "kind": "adc",
+   "pin": "PIN_VSYS_SENSE",
+   "r_top": 200000.0,
+   "r_bottom": 100000.0,
+   "top_ref": "R4",
+   "bottom_ref": "R5",
+   "ratio": 3.0,
+   "check": "ADC through R4 / R5"
+  }
+ ],
+ "buses": [
+  {
+   "type": "spi",
+   "pins": {
+    "spi_miso": "PIN_ADS_MISO",
+    "spi_mosi": "PIN_ADS_MOSI",
+    "spi_sck": "PIN_ADS_SCK"
+   },
+   "devices": [
+    {
+     "ref": "U2",
+     "driver": "ads1292"
+    }
+   ],
+   "id": 0
+  },
+  {
+   "type": "i2c",
+   "pins": {
+    "i2c_scl": "PIN_IMU_SCL",
+    "i2c_sda": "PIN_IMU_SDA"
+   },
+   "devices": [
+    {
+     "ref": "U3",
+     "driver": "lsm6ds3",
+     "addr": "0x6A"
+    }
+   ],
+   "id": 1
+  }
+ ],
+ "conflicts": [],
+ "peripherals": [
+  {
+   "ref": "U2",
+   "part": "ads1292",
+   "name": "TI ADS1292 / ADS1292R 2-channel ECG ADC",
+   "class": "ecg",
+   "bus": "spi",
+   "driver": "ads1292",
+   "signals": {
+    "SCK_PIN": "PIN_ADS_SCK",
+    "MOSI_PIN": "PIN_ADS_MOSI",
+    "MISO_PIN": "PIN_ADS_MISO",
+    "CS_PIN": "PIN_ADS_CS",
+    "DRDY_PIN": "PIN_ADS_DRDY",
+    "START_PIN": "PIN_ADS_START",
+    "RESET_PIN": "PIN_ADS_RESET"
+   },
+   "roles": {
+    "PIN_ADS_SCK": "spi_sck",
+    "PIN_ADS_MOSI": "spi_mosi",
+    "PIN_ADS_MISO": "spi_miso",
+    "PIN_ADS_CS": "spi_cs",
+    "PIN_ADS_DRDY": "gpio_in",
+    "PIN_ADS_START": "gpio_out",
+    "PIN_ADS_RESET": "gpio_out"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": null,
+   "stream": {
+    "channels": [
+     "ch1",
+     "ch2"
+    ],
+    "native_hz": 500,
+    "default_hz": 250,
+    "id": 1,
+    "rate_hz": 500.0
+   },
+   "ok": true,
+   "bus_id": 0,
+   "in_app": true
+  },
+  {
+   "ref": "U3",
+   "part": "lsm6ds3",
+   "name": "ST LSM6DS3 / LSM6DS3TR-C 6-axis IMU",
+   "class": "imu",
+   "bus": "i2c",
+   "driver": "lsm6ds3",
+   "signals": {
+    "SDA_PIN": "PIN_IMU_SDA",
+    "SCL_PIN": "PIN_IMU_SCL",
+    "INT_PIN": null
+   },
+   "roles": {
+    "PIN_IMU_SDA": "i2c_sda",
+    "PIN_IMU_SCL": "i2c_scl"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": "0x6A",
+   "stream": {
+    "channels": [
+     "gx",
+     "gy",
+     "gz",
+     "ax",
+     "ay",
+     "az"
+    ],
+    "native_hz": 104,
+    "default_hz": 50,
+    "id": 2,
+    "rate_hz": 50
+   },
+   "ok": true,
+   "bus_id": 1,
+   "in_app": true
+  },
+  {
+   "ref": "D1",
+   "part": "led",
+   "name": "Indicator LED",
+   "class": "led",
+   "bus": "gpio",
+   "driver": "led",
+   "signals": {
+    "PIN": "PIN_LED_STATUS"
+   },
+   "roles": {
+    "PIN_LED_STATUS": "gpio_out"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": null,
+   "ok": true,
+   "in_app": true
+  }
+ ],
+ "unidentified": [],
+ "warnings": []
+}

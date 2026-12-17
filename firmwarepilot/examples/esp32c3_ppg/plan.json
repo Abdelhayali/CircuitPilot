@@ -1,0 +1,258 @@
+{
+ "design": "PPG_Motion_Band_ESP32C3",
+ "mcu": {
+  "ref": "U1",
+  "kb": "xiao_esp32c3",
+  "name": "Seeed XIAO ESP32-C3",
+  "family": "esp32c3",
+  "pio": {
+   "platform": "espressif32",
+   "board": "seeed_xiao_esp32c3",
+   "framework": "arduino",
+   "lib_deps": [],
+   "extra": []
+  }
+ },
+ "goal": {
+  "text": "stream PPG and motion over BLE at 100 Hz",
+  "rate_hz": 100.0,
+  "transport": "ble",
+  "asked_ble": true,
+  "classes": [
+   "ppg",
+   "imu"
+  ]
+ },
+ "pins": [
+  {
+   "macro": "PIN_VBAT_SENSE",
+   "expr": "2",
+   "mcu_pin": "U1.1",
+   "port": "GPIO2",
+   "net": "VBAT_SENSE",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "rail VBAT"
+   ]
+  },
+  {
+   "macro": "PIN_PPG_INT",
+   "expr": "3",
+   "mcu_pin": "U1.2",
+   "port": "GPIO3",
+   "net": "PPG_INT",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "U2"
+   ]
+  },
+  {
+   "macro": "PIN_IMU_INT1",
+   "expr": "4",
+   "mcu_pin": "U1.3",
+   "port": "GPIO4",
+   "net": "IMU_INT1",
+   "adc": true,
+   "note": "",
+   "used_by": [
+    "U3"
+   ]
+  },
+  {
+   "macro": "PIN_I2C_SDA",
+   "expr": "6",
+   "mcu_pin": "U1.5",
+   "port": "GPIO6",
+   "net": "I2C_SDA",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2",
+    "U3"
+   ]
+  },
+  {
+   "macro": "PIN_I2C_SCL",
+   "expr": "7",
+   "mcu_pin": "U1.6",
+   "port": "GPIO7",
+   "net": "I2C_SCL",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "U2",
+    "U3"
+   ]
+  },
+  {
+   "macro": "PIN_LED_DIN",
+   "expr": "10",
+   "mcu_pin": "U1.11",
+   "port": "GPIO10",
+   "net": "LED_DIN",
+   "adc": false,
+   "note": "",
+   "used_by": [
+    "D1"
+   ]
+  }
+ ],
+ "rails": [
+  {
+   "net": "+3V3",
+   "kind": "main",
+   "check": "the MCU runs from this rail"
+  },
+  {
+   "net": "+1V8",
+   "kind": "unmeasured",
+   "check": "no ADC path to this rail: measure with a meter"
+  },
+  {
+   "net": "VBAT",
+   "kind": "adc",
+   "pin": "PIN_VBAT_SENSE",
+   "r_top": 100000.0,
+   "r_bottom": 100000.0,
+   "top_ref": "R3",
+   "bottom_ref": "R4",
+   "ratio": 2.0,
+   "check": "ADC through R3 / R4"
+  }
+ ],
+ "buses": [
+  {
+   "type": "i2c",
+   "pins": {
+    "i2c_scl": "PIN_I2C_SCL",
+    "i2c_sda": "PIN_I2C_SDA"
+   },
+   "devices": [
+    {
+     "ref": "U2",
+     "driver": "max30102",
+     "addr": "0x57"
+    },
+    {
+     "ref": "U3",
+     "driver": "lsm6ds3",
+     "addr": "0x6A"
+    }
+   ],
+   "id": 0
+  }
+ ],
+ "conflicts": [],
+ "peripherals": [
+  {
+   "ref": "U2",
+   "part": "max30102",
+   "name": "Maxim MAX30102 pulse oximeter",
+   "class": "ppg",
+   "bus": "i2c",
+   "driver": "max30102",
+   "signals": {
+    "SDA_PIN": "PIN_I2C_SDA",
+    "SCL_PIN": "PIN_I2C_SCL",
+    "INT_PIN": "PIN_PPG_INT"
+   },
+   "roles": {
+    "PIN_I2C_SDA": "i2c_sda",
+    "PIN_I2C_SCL": "i2c_scl",
+    "PIN_PPG_INT": "gpio_in"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": "0x57",
+   "stream": {
+    "channels": [
+     "red",
+     "ir"
+    ],
+    "native_hz": 100,
+    "default_hz": 100,
+    "id": 1,
+    "rate_hz": 100.0
+   },
+   "ok": true,
+   "bus_id": 0,
+   "in_app": true
+  },
+  {
+   "ref": "U3",
+   "part": "lsm6ds3",
+   "name": "ST LSM6DS3 / LSM6DS3TR-C 6-axis IMU",
+   "class": "imu",
+   "bus": "i2c",
+   "driver": "lsm6ds3",
+   "signals": {
+    "SDA_PIN": "PIN_I2C_SDA",
+    "SCL_PIN": "PIN_I2C_SCL",
+    "INT_PIN": "PIN_IMU_INT1"
+   },
+   "roles": {
+    "PIN_I2C_SDA": "i2c_sda",
+    "PIN_I2C_SCL": "i2c_scl",
+    "PIN_IMU_INT1": "gpio_in"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [],
+   "addr": "0x6A",
+   "stream": {
+    "channels": [
+     "gx",
+     "gy",
+     "gz",
+     "ax",
+     "ay",
+     "az"
+    ],
+    "native_hz": 104,
+    "default_hz": 50,
+    "id": 2,
+    "rate_hz": 100.0
+   },
+   "ok": true,
+   "bus_id": 0,
+   "in_app": true
+  },
+  {
+   "ref": "D1",
+   "part": "ws2812",
+   "name": "WS2812 / SK6812 addressable RGB LED",
+   "class": "led",
+   "bus": "gpio",
+   "driver": "ws2812",
+   "signals": {
+    "PIN": "PIN_LED_DIN"
+   },
+   "roles": {
+    "PIN_LED_DIN": "gpio_out"
+   },
+   "power": [],
+   "missing": [],
+   "active_low": false,
+   "lib_deps": [
+    "adafruit/Adafruit NeoPixel"
+   ],
+   "addr": null,
+   "ok": true,
+   "in_app": true
+  }
+ ],
+ "unidentified": [
+  {
+   "ref": "U4",
+   "value": "ME6211C18 1.8V LDO",
+   "lcsc": "",
+   "pins": 4
+  }
+ ],
+ "warnings": []
+}

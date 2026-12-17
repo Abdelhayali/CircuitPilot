@@ -1,0 +1,89 @@
+{
+ "bmd101": {
+  "name": "NeuroSky BMD101 ECG front end", "class": "ecg", "bus": "uart", "driver": "bmd101",
+  "match": ["BMD101"], "lcsc": ["C2844765"],
+  "pins": {"1": "CS", "2": "SEP", "3": "SEN", "4": "RX", "5": "TX", "6": "RESET", "7": "GND", "8": "VDD", "9": "GND"},
+  "signals": {"TX": {"macro": "RX_PIN", "role": "uart_rx"}, "RX": {"macro": "TX_PIN", "role": "uart_tx", "optional": true}},
+  "power": ["VDD"], "uart": {"baud": 57600},
+  "stream": {"channels": ["ecg_raw"], "native_hz": 512, "default_hz": 250},
+  "registers": "ThinkGear stream, 57600 8N1. Packet: AA AA LEN PAYLOAD CHK (CHK = ~sum(payload) & 0xFF). Codes: 0x02 signal quality (0 = no contact, 200 = good), 0x03 heart rate, 0x80 0x02 hi lo = raw ECG int16 big endian at 512 Hz. CS high = chip on.",
+  "datasheet": "https://store.neurosky.com/products/bmd101"
+ },
+ "ads1292": {
+  "name": "TI ADS1292 / ADS1292R 2-channel ECG ADC", "class": "ecg", "bus": "spi", "driver": "ads1292",
+  "match": ["ADS1292"], "lcsc": ["C81273", "C140285"],
+  "pins": {"15": "RESET", "16": "START", "18": "CS", "19": "DIN", "20": "SCLK", "21": "DOUT", "22": "DRDY", "12": "AVDD", "23": "DVDD", "13": "GND", "24": "GND"},
+  "signals": {"SCLK": {"macro": "SCK_PIN", "role": "spi_sck"}, "DIN": {"macro": "MOSI_PIN", "role": "spi_mosi"}, "DOUT": {"macro": "MISO_PIN", "role": "spi_miso"},
+              "CS": {"macro": "CS_PIN", "role": "spi_cs"}, "DRDY": {"macro": "DRDY_PIN", "role": "gpio_in"},
+              "START": {"macro": "START_PIN", "role": "gpio_out", "optional": true}, "RESET": {"macro": "RESET_PIN", "role": "gpio_out", "optional": true}},
+  "power": ["AVDD", "DVDD"],
+  "stream": {"channels": ["ch1", "ch2"], "native_hz": 500, "default_hz": 250},
+  "registers": "SPI mode 1, MSB first, <= 1 MHz at start. Commands: RESET 0x06, START 0x08, STOP 0x0A, RDATAC 0x10, SDATAC 0x11, RREG 0x20|addr then n-1, WREG 0x40|addr then n-1. ID reg 0x00 (0x53 = ADS1292, 0x73 = ADS1292R). CONFIG1 0x01: DR bits 2:0 (0 = 125, 1 = 250, 2 = 500, 3 = 1k SPS). CONFIG2 0x02: 0xA0 = internal reference on. CH1SET 0x04, CH2SET 0x05: gain bits 6:4 (0 = 6). Data frame on DRDY low: 24 status bits + 2 x 24-bit two's complement.",
+  "datasheet": "https://www.ti.com/lit/ds/symlink/ads1292r.pdf"
+ },
+ "lsm6ds3": {
+  "name": "ST LSM6DS3 / LSM6DS3TR-C 6-axis IMU", "class": "imu", "bus": "i2c", "driver": "lsm6ds3",
+  "match": ["LSM6DS3", "LSM6DS33"], "lcsc": ["C967633", "C95230"],
+  "pins": {"1": "SA0", "4": "INT1", "5": "VDDIO", "6": "GND", "7": "GND", "8": "VDD", "9": "INT2", "12": "CS", "13": "SCL", "14": "SDA"},
+  "signals": {"SDA": {"macro": "SDA_PIN", "role": "i2c_sda"}, "SCL": {"macro": "SCL_PIN", "role": "i2c_scl"}, "INT1": {"macro": "INT_PIN", "role": "gpio_in", "optional": true}},
+  "power": ["VDD", "VDDIO"], "i2c": {"base": "0x6A", "bits": ["SA0"]},
+  "stream": {"channels": ["gx", "gy", "gz", "ax", "ay", "az"], "native_hz": 104, "default_hz": 50},
+  "registers": "WHO_AM_I 0x0F = 0x69 (LSM6DS3) or 0x6A (LSM6DS3TR-C). CTRL1_XL 0x10: ODR bits 7:4 (4 = 104 Hz), FS bits 3:2 (0 = 2 g). CTRL2_G 0x11: ODR bits 7:4, FS bits 3:2 (0 = 250 dps). CTRL3_C 0x12: BDU 0x40, IF_INC 0x04, SW_RESET 0x01. Data: OUTX_L_G 0x22 .. OUTZ_H_XL 0x2D (gyro xyz then accel xyz, little endian). CS must be high for I2C.",
+  "datasheet": "https://www.st.com/resource/en/datasheet/lsm6ds3tr-c.pdf"
+ },
+ "max30102": {
+  "name": "Maxim MAX30102 pulse oximeter", "class": "ppg", "bus": "i2c", "driver": "max30102",
+  "match": ["MAX3010[12]"], "lcsc": ["C5348711", "C481436"],
+  "pins": {"2": "SCL", "3": "SDA", "4": "GND", "9": "VLED", "10": "VLED", "11": "VDD", "12": "GND", "13": "INT"},
+  "signals": {"SDA": {"macro": "SDA_PIN", "role": "i2c_sda"}, "SCL": {"macro": "SCL_PIN", "role": "i2c_scl"}, "INT": {"macro": "INT_PIN", "role": "gpio_in", "optional": true}},
+  "power": ["VDD", "VLED"], "i2c": {"base": "0x57", "bits": []},
+  "stream": {"channels": ["red", "ir"], "native_hz": 100, "default_hz": 100},
+  "registers": "Part ID 0xFF = 0x15. FIFO_WR_PTR 0x04, OVF 0x05, FIFO_RD_PTR 0x06, FIFO_DATA 0x07 (3 bytes per LED, 18 bits). FIFO_CONFIG 0x08: SMP_AVE bits 7:5, ROLLOVER 0x10. MODE 0x09: RESET 0x40, 0x03 = SpO2 (red + IR). SPO2_CONFIG 0x0A: range bits 6:5, rate bits 4:2 (1 = 100 sps), pulse width bits 1:0 (3 = 411 us, 18 bit). LED1_PA 0x0C (red), LED2_PA 0x0D (IR), 0.2 mA per LSB.",
+  "datasheet": "https://www.analog.com/media/en/technical-documentation/data-sheets/max30102.pdf"
+ },
+ "max30205": {
+  "name": "Maxim MAX30205 body temperature sensor", "class": "temp", "bus": "i2c", "driver": "max30205",
+  "match": ["MAX30205"], "lcsc": ["C476171"],
+  "pins": {"1": "SDA", "2": "SCL", "3": "OS", "4": "GND", "5": "A2", "6": "A1", "7": "A0", "8": "VDD", "9": "GND"},
+  "signals": {"SDA": {"macro": "SDA_PIN", "role": "i2c_sda"}, "SCL": {"macro": "SCL_PIN", "role": "i2c_scl"}},
+  "power": ["VDD"], "i2c": {"base": "0x48", "bits": ["A0", "A1", "A2"]},
+  "stream": {"channels": ["temp_centi_c"], "native_hz": 20, "default_hz": 1},
+  "registers": "Temperature reg 0x00: 16 bits, MSB first, 0.00390625 C per LSB. Configuration 0x01, THYST 0x02, TOS 0x03.",
+  "datasheet": "https://www.analog.com/media/en/technical-documentation/data-sheets/max30205.pdf"
+ },
+ "w25q": {
+  "name": "Winbond W25Q SPI NOR flash", "class": "flash", "bus": "spi", "driver": "w25q",
+  "match": ["W25Q\\d+"], "lcsc": ["C7389628"],
+  "pins": {"1": "CS", "2": "DO", "3": "WP", "4": "GND", "5": "DI", "6": "CLK", "7": "HOLD", "8": "VCC", "9": "GND"},
+  "signals": {"CLK": {"macro": "SCK_PIN", "role": "spi_sck"}, "DI": {"macro": "MOSI_PIN", "role": "spi_mosi"}, "DO": {"macro": "MISO_PIN", "role": "spi_miso"}, "CS": {"macro": "CS_PIN", "role": "spi_cs"}},
+  "power": ["VCC"],
+  "registers": "SPI mode 0. JEDEC ID 0x9F -> EF 40 xx (Winbond; 0x20 = 512 Mbit, 0x18 = 128 Mbit). Read status 0x05, write enable 0x06, page program 0x02, read 0x03, sector erase 0x20. Parts over 128 Mbit need 4-byte addresses (0xB7 enters 4-byte mode).",
+  "datasheet": "https://www.winbond.com/hq/product/code-storage-flash-memory/serial-nor-flash/"
+ },
+ "ad8310": {
+  "name": "AD8310 log amplifier (RSSI)", "class": "analog", "bus": "adc", "driver": "analog_in",
+  "match": ["AD8310"], "lcsc": ["C42711"],
+  "pins": {"1": "INLO", "2": "GND", "3": "OFLT", "4": "VOUT", "5": "VPOS", "6": "BFIN", "7": "ENBL", "8": "INHI"},
+  "signals": {"VOUT": {"macro": "PIN", "role": "adc"}, "ENBL": {"macro": "EN_PIN", "role": "gpio_out", "optional": true}},
+  "power": ["VPOS"],
+  "stream": {"channels": ["mv"], "native_hz": 1000, "default_hz": 50},
+  "registers": "No registers. VOUT = 24 mV per dB, intercept about -108 dBV. ENBL high = on (about 8 mA).",
+  "datasheet": "https://www.analog.com/media/en/technical-documentation/data-sheets/ad8310.pdf"
+ },
+ "ws2812": {
+  "name": "WS2812 / SK6812 addressable RGB LED", "class": "led", "bus": "gpio", "driver": "ws2812",
+  "match": ["WS2812", "SK6812"], "lcsc": ["C2761795", "C114586"],
+  "pins": {"1": "VDD", "2": "DOUT", "3": "GND", "4": "DIN"},
+  "signals": {"DIN": {"macro": "PIN", "role": "gpio_out"}},
+  "power": ["VDD"], "lib_deps": ["adafruit/Adafruit NeoPixel"],
+  "registers": "One-wire 800 kHz, GRB order. Use the Adafruit NeoPixel library.",
+  "datasheet": "https://cdn-shop.adafruit.com/datasheets/WS2812B.pdf"
+ },
+ "led": {
+  "name": "Indicator LED", "class": "led", "bus": "gpio", "driver": "led",
+  "match": ["^LED\\b", "KT-0603", "\\bLED\\b"], "ref_prefix": ["LED", "D"], "type": ["led"],
+  "pins": {"1": "A", "2": "K"},
+  "signals": {"A": {"macro": "PIN", "role": "gpio_out", "optional": true}, "K": {"macro": "PIN", "role": "gpio_out", "optional": true, "active_low": true}},
+  "registers": "GPIO. Anode to the MCU = active high; cathode to the MCU = active low."
+ }
+}

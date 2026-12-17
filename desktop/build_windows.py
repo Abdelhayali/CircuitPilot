@@ -186,10 +186,15 @@ def main():
     data = [("index.html", "."), ("packaging.html", "."), ("styles.css", "."), ("js", "js"), ("data", "data"), ("mcp", "mcp"), ("LICENSE", "."), ("NOTICE", ".")]
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", "CircuitPilot", "--icon", ico,
             "--distpath", DIST, "--workpath", os.path.join(BUILD, "pyinstaller"), "--specpath", BUILD, "--paths", ROOT,
-            "--hidden-import", "server", "--hidden-import", "desktop_link", "--hidden-import", "jlcapi", "--hidden-import", "localai", "--hidden-import", "updater"]
+            "--hidden-import", "server", "--hidden-import", "desktop_link", "--hidden-import", "jlcapi", "--hidden-import", "localai", "--hidden-import", "updater", "--hidden-import", "fwtools"]
     # packages on the build PC that CircuitPilot does not use (pypdf / python-docx / lxml / cryptography stay: datasheets)
     for mod in ("numpy", "PIL", "pygame", "matplotlib", "scipy", "pandas", "tkinter", "IPython", "jupyter"):
         args += ["--exclude-module", mod]
+    # FirmwarePilot (compile and upload from the Firmware window): its source, without build output
+    fp_stage = os.path.join(BUILD, "firmwarepilot")
+    shutil.rmtree(fp_stage, ignore_errors=True)
+    shutil.copytree(os.path.join(ROOT, "firmwarepilot"), fp_stage, ignore=shutil.ignore_patterns(".pio", "workspace", "__pycache__", "build_report.json"))
+    args += ["--add-data", f"{fp_stage}{sep}firmwarepilot"]
     for src, dst in data:
         p = os.path.join(ROOT, src)
         if os.path.exists(p):

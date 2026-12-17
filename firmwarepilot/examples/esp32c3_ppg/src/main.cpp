@@ -1,0 +1,69 @@
+// PPG_Motion_Band_ESP32C3: starter firmware made by FirmwarePilot.
+// Goal: stream PPG and motion over BLE at 100 Hz
+// Streams over BLE (Nordic UART Service); see README.md for the frame format.
+#include <Arduino.h>
+#include "design_pins.h"
+#include "design_config.h"
+#include "hal.h"
+#include "transport.h"
+#include "drivers/lsm6ds3.h"
+#include "drivers/max30102.h"
+#include "drivers/ws2812.h"
+
+#define FRAME_VALUES 6
+struct DataStream {
+  uint8_t id, channels;
+  uint32_t period_us;
+  int (*read)(int16_t *);
+  uint32_t next_us; uint8_t seq, n; int16_t buf[FRAME_VALUES];
+};
+static DataStream streams[] = {
+  {1, 2, 10000, max30102::read, 0, 0, 0, {0}},   // U2 red, ir at 100 Hz
+  {2, 6, 10000, lsm6ds3::read, 0, 0, 0, {0}},   // U3 gx, gy, gz, ax, ay, az at 100 Hz
+};
+
+// frame: 0xA5, stream id, sequence, value count, int16 values (little endian), XOR of all bytes before
+static void send_frame(DataStream &s) {
+#if TRANSPORT_TEXT
+  Serial.print("S,"); Serial.print(s.id); Serial.print(","); Serial.print(s.seq);
+  for (uint8_t i = 0; i < s.n; i++) { Serial.print(","); Serial.print(s.buf[i]); }
+  Serial.println();
+#else
+  uint8_t f[5 + 2 * FRAME_VALUES], k = 0, x = 0;
+  f[k++] = 0xA5; f[k++] = s.id; f[k++] = s.seq; f[k++] = s.n;
+  for (uint8_t i = 0; i < s.n; i++) { f[k++] = (uint8_t)(s.buf[i] & 0xFF); f[k++] = (uint8_t)((uint16_t)s.buf[i] >> 8); }
+  for (uint8_t i = 0; i < k; i++) x ^= f[i];
+  f[k++] = x;
+  transport_write(f, k);
+#endif
+  s.seq++; s.n = 0;
+}
+
+void setup() {
+  Serial.begin(115200);
+  hal_adc_begin();
+  hal_i2c_begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  if (!max30102::begin()) Serial.println("U2 max30102: begin failed");
+  if (!lsm6ds3::begin()) Serial.println("U3 lsm6ds3: begin failed");
+  if (!ws2812::begin()) Serial.println("D1 ws2812: begin failed");
+  transport_begin(DEVICE_NAME);
+  uint32_t now = micros();
+  for (DataStream &s : streams) s.next_us = now + s.period_us;
+}
+
+void loop() {
+  max30102::update();
+  lsm6ds3::update();
+  ws2812::update();
+  uint32_t now = micros();
+  for (DataStream &s : streams) {
+    if (!s.read || (int32_t)(now - s.next_us) < 0) continue;
+    s.next_us += s.period_us;
+    int16_t v[FRAME_VALUES];
+    int n = s.read(v);
+    for (int i = 0; i < n && s.n < FRAME_VALUES; i++) s.buf[s.n++] = v[i];
+    // slow streams go out at once; fast ones are packed, FRAME_VALUES values per frame
+    if (s.n && (s.period_us >= 100000UL || s.n + s.channels > FRAME_VALUES)) send_frame(s);
+  }
+  transport_poll();
+}

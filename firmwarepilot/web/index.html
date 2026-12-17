@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FirmwarePilot</title>
+<style>
+  :root { --bg:#f5f6f8; --panel:#fff; --line:#d9dde3; --text:#1c2430; --muted:#667085; --accent:#0b6bcb; --ok:#1a7f37; --bad:#c62828; --warn:#9a6700; --code:#0f1620; --codetext:#d6dde8; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#11151b; --panel:#1a2029; --line:#2c3440; --text:#e4e8ee; --muted:#93a0b1; --accent:#5aa9f5; --ok:#4cc26a; --bad:#ff6b6b; --warn:#e3b341; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:14px; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; }
+  header small { color:var(--muted); }
+  .tabs button { background:none; border:0; padding:6px 12px; border-radius:6px; color:var(--text); cursor:pointer; font:inherit; }
+  .tabs button.on { background:var(--accent); color:#fff; }
+  button, select, input, textarea { font:inherit; color:var(--text); }
+  button.b { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:5px 11px; cursor:pointer; }
+  button.b.p { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.b:disabled { opacity:.5; cursor:default; }
+  select, input[type=text], input[type=number], textarea { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+  main { flex:1; min-height:0; display:none; }
+  main.on { display:flex; }
+  #gen { overflow:auto; padding:18px; gap:18px; flex-wrap:wrap; align-items:flex-start; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; flex:1 1 360px; max-width:640px; }
+  .card h2 { font-size:15px; margin:0 0 10px; }
+  label { display:block; margin:10px 0 4px; color:var(--muted); font-size:13px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  #steps { list-style:none; padding:0; margin:0; }
+  #steps li { padding:6px 0; border-bottom:1px solid var(--line); display:flex; gap:10px; }
+  #steps .s { width:74px; font-weight:600; }
+  .ok { color:var(--ok); } .failed { color:var(--bad); } .running { color:var(--accent); } .skipped { color:var(--muted); }
+  ul.w { margin:6px 0 0; padding-left:18px; color:var(--warn); }
+  #ide { flex-direction:column; }
+  .bar { display:flex; gap:8px; align-items:center; padding:7px 10px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .bar .sp { flex:1; }
+  .work { flex:1; min-height:0; display:flex; }
+  #tree { width:230px; overflow:auto; border-right:1px solid var(--line); background:var(--panel); padding:6px 0; }
+  #tree div { padding:3px 12px; cursor:pointer; white-space:nowrap; font-size:13px; }
+  #tree div.on { background:var(--accent); color:#fff; }
+  #tree .dir { color:var(--muted); cursor:default; font-size:12px; padding-top:8px; }
+  .edit { flex:1; min-width:0; display:flex; flex-direction:column; }
+  #fname { padding:4px 10px; font-size:12px; color:var(--muted); border-bottom:1px solid var(--line); background:var(--panel); }
+  #code { flex:1; width:100%; border:0; border-radius:0; resize:none; padding:10px; background:var(--code); color:var(--codetext); font:13px/1.45 Consolas, "Cascadia Mono", monospace; tab-size:2; white-space:pre; outline:none; }
+  .out { height:34%; min-height:120px; display:flex; flex-direction:column; border-top:1px solid var(--line); }
+  .out pre { flex:1; margin:0; overflow:auto; padding:8px 10px; background:var(--code); color:var(--codetext); font:12px/1.4 Consolas, monospace; white-space:pre-wrap; }
+  .out pre a { color:#ff8a8a; cursor:pointer; text-decoration:underline; }
+  dialog { border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); width:min(680px, 94vw); padding:16px; }
+  dialog h2 { font-size:15px; margin:0 0 10px; }
+  .list { max-height:50vh; overflow:auto; margin-top:10px; }
+  .list .it { display:flex; gap:10px; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); }
+  .list .it div { flex:1; min-width:0; } .list small { color:var(--muted); display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  @media (max-width:700px) { #tree { width:130px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>FirmwarePilot</h1>
+  <div class="tabs"><button id="tgen" class="on">Generate</button><button id="tide">IDE</button></div>
+  <small id="info"></small>
+</header>
+
+<main id="gen" class="on">
+  <div class="card">
+    <h2>1. Design from CircuitPilot</h2>
+    <label>Netlist and BOM (.net, -bom.csv, .circuit.json or EasyEDA netlist JSON)</label>
+    <input type="file" id="files" multiple>
+    <label>or a sample design</label>
+    <select id="sample"><option value="">(none)</option></select>
+    <label>MCU type</label>
+    <select id="mcu"></select>
+    <label>Goal</label>
+    <textarea id="goal" rows="2" style="width:100%" placeholder="stream ECG over BLE at 250 Hz"></textarea>
+    <div class="row" style="margin-top:10px">
+      <label style="margin:0"><input type="checkbox" id="dobuild" checked> compile and fix until it builds</label>
+      <select id="llm"><option value="auto">Claude if signed in</option><option value="stub">Templates only (offline)</option><option value="claude">Claude</option></select>
+    </div>
+    <div class="row" style="margin-top:14px"><button class="b p" id="go">Generate firmware</button></div>
+  </div>
+  <div class="card">
+    <h2>2. Pipeline</h2>
+    <ul id="steps"><li class="skipped">Nothing running.</li></ul>
+    <div id="result"></div>
+  </div>
+</main>
+
+<main id="ide">
+  <div class="bar">
+    <select id="proj" title="Project"></select>
+    <select id="env" title="Program"></select>
+    <button class="b" id="bboard" title="Change board, install board support"></button>
+    <button class="b" id="blib">Libraries</button>
+    <span class="sp"></span>
+    <select id="port" title="Serial port"></select><button class="b" id="bports" title="Look for serial ports again">↻</button>
+    <button class="b" id="bsave">Save</button>
+    <button class="b p" id="bbuild">✓ Compile</button>
+    <button class="b p" id="bup">→ Upload</button>
+    <button class="b" id="bmon">Serial monitor</button>
+    <button class="b" id="bzip">Zip</button>
+    <button class="b" id="bnew">New sketch</button>
+  </div>
+  <div class="work">
+    <div id="tree"></div>
+    <div class="edit">
+      <div id="fname">No file open</div>
+      <textarea id="code" spellcheck="false"></textarea>
+      <div class="out">
+        <div class="bar" style="padding:4px 10px">
+          <b id="outtitle">Output</b><span class="sp"></span>
+          <span id="monbar" style="display:none" class="row">
+            <select id="baud"><option>9600</option><option>57600</option><option selected>115200</option><option>230400</option><option>921600</option></select>
+            <input type="text" id="monin" placeholder="send text, Enter" style="width:180px">
+          </span>
+          <button class="b" id="bclear">Clear</button>
+        </div>
+        <pre id="out"></pre>
+      </div>
+    </div>
+  </div>
+</main>
+
+<dialog id="dboard">
+  <h2>Boards</h2>
+  <div class="row"><input type="text" id="bq" placeholder="search: xiao, pico, esp32-c3, uno …" style="flex:1"><button class="b" id="bqgo">Search</button></div>
+  <div class="list" id="blist"></div>
+  <p><small>Using a board installs its support package (the Arduino core and compiler) on the first compile.</small></p>
+  <div class="row"><span class="sp" style="flex:1"></span><button class="b" onclick="dboard.close()">Close</button></div>
+</dialog>
+<dialog id="dlib">
+  <h2>Libraries</h2>
+  <div class="row"><input type="text" id="lq" placeholder="search: neopixel, bme280, sdfat …" style="flex:1"><button class="b" id="lqgo">Search</button></div>
+  <div class="list" id="llist"></div>
+  <div class="row"><span class="sp" style="flex:1"></span><button class="b" onclick="dlib.close()">Close</button></div>
+</dialog>
+<dialog id="dnew">
+  <h2>New sketch</h2>
+  <label>Name</label><input type="text" id="nname" value="sketch" style="width:100%">
+  <label>Board</label>
+  <div class="row"><input type="text" id="nq" placeholder="search a board" style="flex:1"><button class="b" id="nqgo">Search</button></div>
+  <div class="list" id="nlist"></div>
+  <div class="row"><span class="sp" style="flex:1"></span><button class="b" onclick="dnew.close()">Cancel</button></div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const api = async (url, opt) => {
+  const r = await fetch(url, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+};
+const post = (url, body) => api(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+let cur = { proj: '', file: '', dirty: false, editable: true }, ws = null;
+
+// ---- tabs
+function tab(t) { for (const k of ['gen', 'ide']) { $(k).classList.toggle('on', k === t); $('t' + k).classList.toggle('on', k === t); } if (t === 'ide') loadProjects(); }
+$('tgen').onclick = () => tab('gen'); $('tide').onclick = () => tab('ide');
+
+// ---- generate
+async function init() {
+  const i = await api('/api/info');
+  $('info').textContent = `PlatformIO: ${i.platformio ? 'ready' : 'not installed (pip install platformio)'} · LLM: ${i.llm}`;
+  $('mcu').innerHTML = Object.entries(i.families).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
+  $('sample').innerHTML = '<option value="">(none)</option>' + i.samples.map(s => `<option>${s}</option>`).join('');
+  $('sample').onchange = () => { const s = $('sample').value; for (const k of Object.keys(i.families)) if (s.startsWith(k)) $('mcu').value = k; };
+}
+async function followTask(tid, onLog) {
+  let since = 0;
+  for (;;) {
+    const t = await api(`/api/tasks/${tid}?since=${since}`);
+    since = t.log_len; if (t.log) onLog(t.log);
+    if (t.status === 'ok' || t.status === 'failed') return t;
+    await new Promise(r => setTimeout(r, 700));
+  }
+}
+$('go').onclick = async () => {
+  const fd = new FormData();
+  for (const f of $('files').files) fd.append('files', f);
+  if (!$('files').files.length && sent) for (const [n, t] of Object.entries(sent.files)) fd.append('files', new File([t], n));
+  fd.append('mcu', $('mcu').value); fd.append('goal', $('goal').value); fd.append('llm', $('llm').value);
+  fd.append('build', $('dobuild').checked); fd.append('sample', $('files').files.length || sent ? '' : $('sample').value); if (sent) fd.append('name', sent.name);
+  $('go').disabled = true; $('result').innerHTML = ''; $('steps').innerHTML = '<li class="running">Starting…</li>';
+  const steps = {};
+  try {
+    const j = await api('/api/jobs', { method: 'POST', body: fd });
+    let rest = '';
+    const t = await followTask(j.task, log => {
+      rest += log; const lines = rest.split('\n'); rest = lines.pop();
+      for (const l of lines) { try { const e = JSON.parse(l); steps[e.step] = e; } catch (_) {} }
+      $('steps').innerHTML = Object.values(steps).map(e => `<li><span class="s">${e.step}</span><span class="${e.status}">${e.status}</span><span>${esc(e.detail)}</span></li>`).join('');
+    });
+    const r = t.result || {};
+    if (r.error) $('result').innerHTML = `<p class="failed">${esc(r.error)}</p>`;
+    else {
+      const w = (r.report && r.report.warnings) || [];
+      $('result').innerHTML = `<p class="row"><button class="b p" id="open">Open in the IDE</button><a class="b" style="text-decoration:none" href="/api/projects/${r.project}/zip"><button class="b">Download zip</button></a></p>` +
+        (w.length ? `<b>Check these</b><ul class="w">${w.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+      $('open').onclick = () => { cur.proj = r.project; tab('ide'); };
+    }
+  } catch (e) { $('result').innerHTML = `<p class="failed">${esc(e.message)}</p>`; }
+  $('go').disabled = false;
+};
+
+// ---- IDE: projects and files
+async function loadProjects() {
+  const ps = await api('/api/projects');
+  $('proj').innerHTML = ps.map(p => `<option value="${p.id}">${p.kind === 'example' ? 'example: ' : ''}${p.id}</option>`).join('') || '<option value="">(no project yet)</option>';
+  if (cur.proj && ps.some(p => p.id === cur.proj)) $('proj').value = cur.proj;
+  await openProject($('proj').value);
+  loadPorts();
+}
+async function openProject(id) {
+  cur.proj = id; cur.file = ''; $('code').value = ''; $('fname').textContent = 'No file open'; $('tree').innerHTML = '';
+  if (!id) return;
+  const p = await api(`/api/projects/${id}/files`);
+  cur.editable = p.editable;
+  $('env').innerHTML = p.envs.map(e => `<option>${e}</option>`).join('');
+  $('bboard').textContent = 'Board: ' + (p.board || '?');
+  let last = null, html = '';
+  for (const f of p.files) {
+    const dir = f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '';
+    if (dir !== last) { html += `<div class="dir">${dir || '(project)'}</div>`; last = dir; }
+    html += `<div data-f="${f}">${f.slice(f.lastIndexOf('/') + 1)}</div>`;
+  }
+  $('tree').innerHTML = html;
+  for (const d of $('tree').querySelectorAll('[data-f]')) d.onclick = () => openFile(d.dataset.f);
+  if (p.files.includes('src/main.cpp')) openFile('src/main.cpp');
+}
+$('proj').onchange = () => openProject($('proj').value);
+async function openFile(f, line) {
+  if (cur.dirty && !(await save())) return;
+  const r = await api(`/api/projects/${cur.proj}/file?path=${encodeURIComponent(f)}`);
+  cur.file = f; cur.dirty = false; $('code').value = r.text;
+  $('fname').textContent = f + (cur.editable ? '' : '  (example, read-only: Save makes a copy in your workspace)');
+  for (const d of $('tree').querySelectorAll('[data-f]')) d.classList.toggle('on', d.dataset.f === f);
+  if (line) {
+    const pos = r.text.split('\n').slice(0, line - 1).join('\n').length + (line > 1 ? 1 : 0);
+    $('code').focus(); $('code').setSelectionRange(pos, r.text.indexOf('\n', pos) < 0 ? r.text.length : r.text.indexOf('\n', pos));
+    $('code').scrollTop = Math.max(0, (line - 6) * 18.85);
+  }
+}
+$('code').oninput = () => { cur.dirty = true; if (!$('fname').textContent.endsWith('●')) $('fname').textContent += ' ●'; };
+$('code').onkeydown = e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); }
+  if (e.key === 'Tab') { e.preventDefault(); const t = $('code'), s = t.selectionStart; t.setRangeText('  ', s, t.selectionEnd, 'end'); t.oninput(); }
+};
+async function save() {
+  if (!cur.file) return true;
+  try {
+    if (!cur.editable) {                       // examples are read-only: work on a copy
+      const text = $('code').value, f = cur.file;
+      const c = await post(`/api/projects/${cur.proj}/copy`);
+      cur.proj = c.project; cur.dirty = false; await loadProjects(); await openFile(f); $('code').value = text;
+    }
+    await api(`/api/projects/${cur.proj}/file`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: cur.file, text: $('code').value }) });
+    cur.dirty = false; $('fname').textContent = cur.file; return true;
+  } catch (e) { say('\nSave failed: ' + e.message + '\n'); return false; }
+}
+$('bsave').onclick = save;
+$('bzip').onclick = () => { if (cur.proj) location.href = `/api/projects/${cur.proj}/zip`; };
+
+// ---- output, compile, upload
+function say(text, clear) {
+  const o = $('out'); if (clear) o.innerHTML = '';
+  o.insertAdjacentHTML('beforeend', esc(text).replace(/^((?:src|include|lib)\/[\w./-]+):(\d+):/gm, '<a data-f="$1" data-l="$2">$1:$2</a>:'));
+  for (const a of o.querySelectorAll('a[data-f]')) a.onclick = () => openFile(a.dataset.f, +a.dataset.l);
+  o.scrollTop = o.scrollHeight;
+}
+$('bclear').onclick = () => { $('out').innerHTML = ''; };
+async function job(kind, url, body) {
+  if (!cur.proj) return;
+  if (cur.dirty && !(await save())) return;
+  stopMonitor();
+  for (const b of ['bbuild', 'bup']) $(b).disabled = true;
+  $('outtitle').textContent = kind + '…'; say('', true);
+  try {
+    const j = await post(url, body);
+    const t = await followTask(j.task, say);
+    const r = t.result || {};
+    let end = `\n${kind} ${t.status === 'ok' ? 'done' : 'FAILED'} in ${t.seconds || '?'} s.`;
+    if (r.size && r.size.flash) end += ` Flash ${r.size.flash.percent}% (${r.size.flash.used} of ${r.size.flash.total} bytes)` + (r.size.ram ? `, RAM ${r.size.ram.percent}%.` : '.');
+    if (r.errors && r.errors.length) end += '\n' + r.errors.map(e => `${e.file}:${e.line}: ${e.message}`).join('\n');
+    say(end + '\n'); $('outtitle').textContent = `${kind}: ${t.status}`;
+  } catch (e) { say('\n' + e.message + '\n'); $('outtitle').textContent = kind + ': failed'; }
+  for (const b of ['bbuild', 'bup']) $(b).disabled = false;
+}
+$('bbuild').onclick = () => job('Compile', `/api/projects/${cur.proj}/build`, { env: $('env').value });
+$('bup').onclick = () => job('Upload', `/api/projects/${cur.proj}/upload`, { env: $('env').value, port: $('port').value });
+
+// ---- serial ports and monitor
+async function loadPorts() {
+  const ps = await api('/api/ports'), keep = $('port').value;
+  $('port').innerHTML = '<option value="">Port: automatic</option>' + ps.map(p => `<option value="${p.port}">${p.port}: ${esc(p.description)}</option>`).join('');
+  if ([...$('port').options].some(o => o.value === keep)) $('port').value = keep;
+}
+$('bports').onclick = loadPorts;
+function stopMonitor() { if (ws) { ws.close(); ws = null; } $('bmon').textContent = 'Serial monitor'; $('monbar').style.display = 'none'; }
+$('bmon').onclick = () => {
+  if (ws) return stopMonitor();
+  if (!$('port').value) return say('\nPick a serial port first.\n');
+  say('', true); $('outtitle').textContent = 'Serial monitor'; $('monbar').style.display = 'flex'; $('bmon').textContent = 'Stop monitor';
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/monitor?port=${encodeURIComponent($('port').value)}&baud=${$('baud').value}`);
+  ws.onmessage = e => say(e.data);
+  ws.onclose = () => { if (ws) { ws = null; stopMonitor(); } };
+};
+$('monin').onkeydown = e => { if (e.key === 'Enter' && ws) { ws.send($('monin').value + '\n'); $('monin').value = ''; } };
+$('baud').onchange = () => { if (ws) { stopMonitor(); $('bmon').onclick(); } };
+
+// ---- boards, libraries, new sketch
+async function boardSearch(q, list, pick) {
+  list.innerHTML = '<small>Searching… (the first search loads the board list, about 20 s)</small>';
+  try {
+    const r = await api('/api/boards?q=' + encodeURIComponent(q));
+    list.innerHTML = r.boards.map((b, i) => `<div class="it"><div><b>${esc(b.name)}</b><small>${b.id} · ${b.mcu} · ${b.platform}</small></div><button class="b" data-i="${i}">Use</button></div>`).join('') || '<small>No board found.</small>';
+    for (const b of list.querySelectorAll('button')) b.onclick = () => pick(r.boards[+b.dataset.i]);
+  } catch (e) { list.innerHTML = `<small class="failed">${esc(e.message)}</small>`; }
+}
+$('bboard').onclick = () => { $('dboard').showModal(); };
+$('bqgo').onclick = () => boardSearch($('bq').value, $('blist'), async b => {
+  try { if (!cur.editable) { const c = await post(`/api/projects/${cur.proj}/copy`); cur.proj = c.project; }
+    const r = await post(`/api/projects/${cur.proj}/board`, { board: b.id, platform: b.platform });
+    $('dboard').close(); await loadProjects(); say(`\nBoard set to ${b.name}. ${r.note}\n`);
+  } catch (e) { say('\n' + e.message + '\n'); }
+});
+$('bq').onkeydown = e => { if (e.key === 'Enter') $('bqgo').onclick(); };
+$('blib').onclick = () => $('dlib').showModal();
+$('lqgo').onclick = async () => {
+  $('llist').innerHTML = '<small>Searching…</small>';
+  try {
+    const r = await api('/api/libs?q=' + encodeURIComponent($('lq').value));
+    $('llist').innerHTML = r.map((l, i) => `<div class="it"><div><b>${esc(l.name)}</b> ${esc(l.version)}<small>${esc(l.description)}</small></div><button class="b" data-i="${i}">Add</button></div>`).join('') || '<small>No library found.</small>';
+    for (const b of $('llist').querySelectorAll('button')) b.onclick = async () => {
+      $('dlib').close(); $('outtitle').textContent = 'Library…'; say(`Adding ${r[+b.dataset.i].name}…\n`, true);
+      try { if (!cur.editable) { const c = await post(`/api/projects/${cur.proj}/copy`); cur.proj = c.project; await loadProjects(); }
+        const j = await post(`/api/projects/${cur.proj}/libs`, { name: r[+b.dataset.i].name });
+        const t = await followTask(j.task, say); say(`\nLibrary ${t.status === 'ok' ? 'added to platformio.ini (lib_deps)' : 'install FAILED'}.\n`); openProject(cur.proj);
+      } catch (e) { say('\n' + e.message + '\n'); }
+    };
+  } catch (e) { $('llist').innerHTML = `<small class="failed">${esc(e.message)}</small>`; }
+};
+$('lq').onkeydown = e => { if (e.key === 'Enter') $('lqgo').onclick(); };
+$('bnew').onclick = () => $('dnew').showModal();
+$('nqgo').onclick = () => boardSearch($('nq').value, $('nlist'), async b => {
+  const r = await post('/api/projects', { name: $('nname').value, board: b.id, platform: b.platform });
+  $('dnew').close(); cur.proj = r.project; loadProjects();
+});
+$('nq').onkeydown = e => { if (e.key === 'Enter') $('nqgo').onclick(); };
+// the design sent by the CircuitPilot app (js/firmware.js, Compile & upload): netlist + BOM of the open project
+let sent = null;
+window.addEventListener('message', e => {
+  if (!/^(https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?|https:\/\/(www\.)?pcbgo\.site)$/.test(e.origin) || !e.data || e.data.type !== 'circuitpilot-design') return;
+  sent = e.data;
+  if (sent.mcu) $('mcu').value = sent.mcu;
+  $('files').insertAdjacentHTML('afterend', `<p id="sentnote" class="ok" style="margin:6px 0 0">Design from CircuitPilot: ${esc(sent.name)} (netlist and BOM received)</p>`);
+  tab('gen');
+});
+if (window.opener) window.opener.postMessage('firmwarepilot-ready', '*');
+window.onbeforeunload = () => cur.dirty ? 'Unsaved changes' : undefined;
+init();
+</script>
+</body>
+</html>

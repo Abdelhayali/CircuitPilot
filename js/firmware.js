@@ -167,6 +167,43 @@ const Firmware = (() => {
     p.value = p.value.trim() ? p.value.trim() + '\n\n' + ask : ask;
     close(); p.focus();
   }
+  // FirmwarePilot (firmwarepilot/): generates drivers and a self-test from this design, compiles and uploads over a
+  // serial port. It is a local server of its own, started by the app (fwtools.py); the open design is handed to its
+  // page with postMessage (netlist + BOM, the same files export_project writes).
+  async function pilotApi(op) {
+    // on the website (pcbgo.site) the tools are those of the CircuitPilot app running on this PC, as for the local AI
+    const base = (typeof AI !== 'undefined' && AI.websiteLocalOrigin) || '';
+    let r;
+    try { r = await fetch(base + '/api/firmware-tools/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CircuitPilot-App': '1' }, body: '{}' }); }
+    catch (e) { throw new Error(base ? 'Compile and upload run on your PC: start the CircuitPilot Windows app on this PC, then press the button again.' : 'The CircuitPilot server does not answer.'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Compile and upload need the CircuitPilot app on this PC (Windows app or python server.py).');
+    return j;
+  }
+  async function pilot() {
+    flush();
+    const win = window.open('about:blank', 'firmwarepilot');      // opened in the click, so it is not blocked
+    const fail = msg => { status(msg); if (win) win.close(); };
+    try {
+      let st = await pilotApi('start');
+      if (st.need_install) {
+        if (!confirm('Compile and upload needs the firmware tools (FastAPI and PlatformIO, about 60 MB from PyPI, installed once into the CircuitPilot data folder). Compilers for each MCU family are downloaded on the first compile.\n\nInstall now?')) return fail('');
+        st = await pilotApi('install');
+        while (st.installing) { status('Installing firmware tools… ' + (st.log.trim().split('\n').pop() || '').slice(0, 90)); await new Promise(r => setTimeout(r, 1200)); st = await pilotApi('status'); }
+        if (!st.installed) return fail('Firmware tools did not install: ' + (st.error || 'see the log'));
+        st = await pilotApi('start');
+      }
+      if (!st.url) return fail('FirmwarePilot did not start.');
+      const m = mcuOf(), core = m ? family(m.text) : '';
+      const design = { type: 'circuitpilot-design', name: Model.S.name || 'design', mcu: /ESP32/.test(core) ? 'esp32c3' : /RP2040/.test(core) ? 'rp2040' : /nRF52/.test(core) ? 'nrf52' : '',
+        files: { [Exports.slug(Model.S.name) + '.net']: Exports.netlist(), [Exports.slug(Model.S.name) + '-bom.csv']: Exports.bom() } };
+      const origin = new URL(st.url).origin;
+      const onReady = e => { if (e.origin === origin && e.data === 'firmwarepilot-ready') { win.postMessage(design, origin); window.removeEventListener('message', onReady); } };
+      window.addEventListener('message', onReady);
+      if (win) win.location = st.url; else window.open(st.url, 'firmwarepilot');
+      status('FirmwarePilot is open in its own window.');
+    } catch (e) { fail(e.message); }
+  }
   function mount() {
     if (!$i('fwModal')) return;
     $i('fwClose').onclick = close;
@@ -184,6 +221,7 @@ const Firmware = (() => {
       paint(true);
     };
     $i('fwAsk').onclick = askAi;
+    if ($i('fwPilot')) $i('fwPilot').onclick = pilot;
     Model.subscribe(kind => { if (kind === 'load') { cur = null; paint(true); } else paint(false); });
   }
   return { info, files, get, set, build, mcuOf, open, mount, close, HEADER, BOARDS };

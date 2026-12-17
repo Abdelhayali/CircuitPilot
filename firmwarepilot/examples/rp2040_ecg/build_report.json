@@ -1,0 +1,143 @@
+{
+ "family": "rp2040",
+ "goal": "stream 2-channel ECG over USB serial at 500 Hz",
+ "steps": [
+  {
+   "step": "parse",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "parse",
+   "status": "ok",
+   "detail": "14 parts, 19 nets",
+   "t": 0.0
+  },
+  {
+   "step": "identify",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "identify",
+   "status": "ok",
+   "detail": "MCU U1 Raspberry Pi Pico (RP2040); 3 known parts, 0 unknown, 10 passives",
+   "t": 0.0
+  },
+  {
+   "step": "plan",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "plan",
+   "status": "ok",
+   "detail": "11 pins, 2 buses, 3 drivers, 0 warnings",
+   "t": 0.0
+  },
+  {
+   "step": "generate",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "generate",
+   "status": "ok",
+   "detail": "12 files",
+   "t": 0.0
+  },
+  {
+   "step": "llm",
+   "status": "skipped",
+   "detail": "offline mode: template code only",
+   "t": 0.0
+  },
+  {
+   "step": "build",
+   "status": "running",
+   "detail": "app, attempt 1",
+   "t": 2.3
+  },
+  {
+   "step": "build",
+   "status": "ok",
+   "detail": "app: built, flash 2.2%",
+   "t": 27.2
+  },
+  {
+   "step": "build",
+   "status": "running",
+   "detail": "selftest, attempt 1",
+   "t": 27.2
+  },
+  {
+   "step": "build",
+   "status": "ok",
+   "detail": "selftest: built, flash 2.3%",
+   "t": 43.0
+  }
+ ],
+ "ok": true,
+ "llm": "stub (offline)",
+ "builds": [
+  {
+   "env": "app",
+   "ok": true,
+   "errors": [],
+   "size": {
+    "ram": {
+     "percent": 3.5,
+     "used": 9092,
+     "total": 262144
+    },
+    "flash": {
+     "percent": 2.2,
+     "used": 45344,
+     "total": 2093056
+    }
+   },
+   "attempt": 1
+  },
+  {
+   "env": "selftest",
+   "ok": true,
+   "errors": [],
+   "size": {
+    "ram": {
+     "percent": 3.5,
+     "used": 9156,
+     "total": 262144
+    },
+    "flash": {
+     "percent": 2.3,
+     "used": 48056,
+     "total": 2093056
+    }
+   },
+   "attempt": 1
+  }
+ ],
+ "design": "ECG_Logger_Pico",
+ "mcu": "Raspberry Pi Pico (RP2040)",
+ "warnings": [],
+ "files": [
+  "README.md",
+  "include/design_config.h",
+  "include/design_pins.h",
+  "include/drivers/ads1292.h",
+  "include/drivers/led.h",
+  "include/drivers/lsm6ds3.h",
+  "include/hal.h",
+  "include/transport.h",
+  "plan.json",
+  "platformio.ini",
+  "src/main.cpp",
+  "src/selftest.cpp"
+ ],
+ "seconds": 43.0,
+ "usage": null
+}

@@ -1,0 +1,13 @@
+Qty,References,Type,Value,Footprint,LCSC
+1,"U1",part,"Raspberry Pi Pico","RPi_Pico_SMD",
+1,"U2",part,"ADS1292RIPBSR","TQFP-32",
+1,"U3",part,"LSM6DS3TR-C","LGA-14",
+1,"D1",part,"LED green","0603",
+1,"R1",resistor,"330","0603",
+2,"R2 R3",resistor,"4.7k","0603",
+1,"R4",resistor,"200k","0603",
+1,"R5",resistor,"100k","0603",
+2,"C1 C4",capacitor,"100n","0603",
+1,"C2",capacitor,"1u","0603",
+1,"C3",capacitor,"10u","0603",
+1,"J1",part,"ECG electrode header 3-pin","PinHeader_1x03",

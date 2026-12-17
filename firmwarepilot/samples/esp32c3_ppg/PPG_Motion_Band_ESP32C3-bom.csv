@@ -1,0 +1,11 @@
+Qty,References,Type,Value,Footprint,LCSC
+1,"U1",part,"XIAO ESP32-C3","XIAO-ESP32C3-SMD",
+1,"U2",part,"MAX30102","OLGA-14",
+1,"U3",part,"LSM6DS3TR-C","LGA-14",
+1,"D1",part,"WS2812B-2020","LED-2020",
+1,"U4",part,"ME6211C18 1.8V LDO","SOT-23-5",
+2,"R1 R2",resistor,"4.7k","0402",
+2,"R3 R4",resistor,"100k","0402",
+2,"C1 C2",capacitor,"100n","0402",
+2,"C3 C4",capacitor,"1u","0402",
+1,"J1",part,"Battery pads","PADS-2",

@@ -1,0 +1,143 @@
+{
+ "family": "esp32c3",
+ "goal": "stream PPG and motion over BLE at 100 Hz",
+ "steps": [
+  {
+   "step": "parse",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "parse",
+   "status": "ok",
+   "detail": "14 parts, 10 nets",
+   "t": 0.0
+  },
+  {
+   "step": "identify",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "identify",
+   "status": "ok",
+   "detail": "MCU U1 Seeed XIAO ESP32-C3; 3 known parts, 1 unknown, 9 passives",
+   "t": 0.0
+  },
+  {
+   "step": "plan",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "plan",
+   "status": "ok",
+   "detail": "6 pins, 1 buses, 3 drivers, 0 warnings",
+   "t": 0.0
+  },
+  {
+   "step": "generate",
+   "status": "running",
+   "detail": "",
+   "t": 0.0
+  },
+  {
+   "step": "generate",
+   "status": "ok",
+   "detail": "12 files",
+   "t": 0.0
+  },
+  {
+   "step": "llm",
+   "status": "skipped",
+   "detail": "offline mode: template code only",
+   "t": 0.0
+  },
+  {
+   "step": "build",
+   "status": "running",
+   "detail": "app, attempt 1",
+   "t": 2.4
+  },
+  {
+   "step": "build",
+   "status": "ok",
+   "detail": "app: built, flash 51.9%",
+   "t": 63.4
+  },
+  {
+   "step": "build",
+   "status": "running",
+   "detail": "selftest, attempt 1",
+   "t": 63.4
+  },
+  {
+   "step": "build",
+   "status": "ok",
+   "detail": "selftest: built, flash 24.9%",
+   "t": 76.0
+  }
+ ],
+ "ok": true,
+ "llm": "stub (offline)",
+ "builds": [
+  {
+   "env": "app",
+   "ok": true,
+   "errors": [],
+   "size": {
+    "ram": {
+     "percent": 6.1,
+     "used": 19884,
+     "total": 327680
+    },
+    "flash": {
+     "percent": 51.9,
+     "used": 680915,
+     "total": 1310720
+    }
+   },
+   "attempt": 1
+  },
+  {
+   "env": "selftest",
+   "ok": true,
+   "errors": [],
+   "size": {
+    "ram": {
+     "percent": 4.8,
+     "used": 15636,
+     "total": 327680
+    },
+    "flash": {
+     "percent": 24.9,
+     "used": 326035,
+     "total": 1310720
+    }
+   },
+   "attempt": 1
+  }
+ ],
+ "design": "PPG_Motion_Band_ESP32C3",
+ "mcu": "Seeed XIAO ESP32-C3",
+ "warnings": [],
+ "files": [
+  "README.md",
+  "include/design_config.h",
+  "include/design_pins.h",
+  "include/drivers/lsm6ds3.h",
+  "include/drivers/max30102.h",
+  "include/drivers/ws2812.h",
+  "include/hal.h",
+  "include/transport.h",
+  "plan.json",
+  "platformio.ini",
+  "src/main.cpp",
+  "src/selftest.cpp"
+ ],
+ "seconds": 76.0,
+ "usage": null
+}

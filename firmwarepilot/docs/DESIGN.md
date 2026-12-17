@@ -156,6 +156,8 @@ A compiler error is `{"file": "src/main.cpp", "line": 42, "message": "..."}`.
 
 - BLE, Nordic UART Service notify characteristic: `0xA5, stream id, sequence, value count, int16 values (little endian), XOR of all bytes before`. At most 6 values, so a frame is 17 bytes and fits one notification at the default MTU.
 - USB serial: a text line `S,<stream id>,<sequence>,<value>,...`.
+- Describe the streams (host to firmware: `A6 10` on the write characteristic, or `?` on serial). BLE answer: `A6 10 <id> <channels> <rate in 0.1 Hz, u16>` per stream, then `A6 11 <id> <channel> <name>` per channel. Serial answer: `I,<id>,<channels>,<rate Hz>,<name>,...`.
+- Firmware update over BLE, ESP32 (host to firmware on the write characteristic): `A6 01 <size u32>` start, `A6 02 <len u8> <bytes>` one piece (1 to 240 bytes), `A6 03` finish and restart, `A6 04` cancel. Each is answered with `A6 <cmd> <status, 0 = ok> <bytes received u32>`. The commands are a byte stream, so they may be split over several writes. nRF52 uses the bootloader's Nordic legacy DFU instead.
 - Self-test output: `[PASS] what: detail`, `[FAIL] ...`, `[SKIP] ...`, then `SELFTEST: n PASS, n FAIL, n SKIP` and `RESULT: PASS` or `RESULT: FAIL`.
 
 ## 4. Backend API

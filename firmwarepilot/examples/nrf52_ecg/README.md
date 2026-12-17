@@ -47,4 +47,12 @@ Over BLE (Nordic UART Service, notify characteristic) each frame is:
 `0xA5, stream id, sequence, value count, int16 values (little endian), XOR checksum`.
 Over USB serial each frame is a text line: `S,<stream id>,<sequence>,<value>,<value>...`.
 
+The Live data page (in FirmwarePilot, on pcbgo.site and in the PCBgo phone app) connects, plots these streams and records them to CSV.
+It asks the board to describe its streams (`A6 10` over BLE, `?` over serial) and labels the plots with the answer.
+
+## Firmware update over BLE
+
+The app carries the DFU service: the Live data page restarts the board into its bootloader and sends `firmware.zip` (the DFU package PlatformIO builds). The board needs a bootloader with BLE DFU (the XIAO nRF52840 and Adafruit boards have one).
+Use **Update firmware** in the Live data page.
+
 This is starter code. It was compiled, not run on your board: run the self-test first.

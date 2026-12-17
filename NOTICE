@@ -13,6 +13,8 @@ Third-party components keep their own licences and are not covered by the
 CircuitPilot licence:
 - Manifold 3D kernel, js/vendor/manifold.js and .wasm (Apache License 2.0,
   js/vendor/manifold-LICENSE.txt)
+- esptool-js, firmwarepilot/web/esptool.js (Apache License 2.0,
+  firmwarepilot/web/esptool.LICENSE.txt)
 - three.js, loaded from cdnjs and in js/vendor (MIT, js/vendor/three-LICENSE.txt)
 - KiCad, SparkFun and Digi-Key part libraries, JLCPCB / LCSC part data and the
   EasyEDA library: see "Data sources & licenses" in README.md

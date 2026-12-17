@@ -46,7 +46,8 @@ import java.util.Map;
 /**
  * PCBgo for Android: the full CircuitPilot web app (https://pcbgo.site) in a WebView, with what a browser tab lacks on a
  * phone: exports saved to Downloads (also blob: / data: files the app makes), file upload (photos, PDFs, projects),
- * the GitHub sign-in kept inside the app, the back button, and a retry page when there is no internet.
+ * the GitHub sign-in kept inside the app, the back button, a retry page when there is no internet, and Bluetooth
+ * (BleBridge) for the Live data page: a WebView has no Web Bluetooth.
  */
 public class MainActivity extends Activity {
     static final String HOME = "https://pcbgo.site/";
@@ -54,6 +55,7 @@ public class MainActivity extends Activity {
     WebView web;
     ProgressBar bar;
     ValueCallback<Uri[]> pending;
+    BleBridge ble;
     /** true: pcbgo.site is served from the copy inside the APK (the live site did not answer) */
     volatile boolean bundled = true;
     volatile boolean loaded = false;
@@ -93,6 +95,7 @@ public class MainActivity extends Activity {
         s.setUserAgentString(s.getUserAgentString() + " PCBgoAndroid/" + BuildConfigVersion.name(this));
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.addJavascriptInterface(new Bridge(), "PCBgoAndroid");
+        web.addJavascriptInterface(ble = new BleBridge(this, web), "PCBgoBLE");      // Bluetooth for the Live data page
 
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -250,6 +253,18 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
         if (i.getData() != null) web.loadUrl(i.getData().toString());
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(req, perms, results);
+        if (req == BleBridge.PERMISSION && ble != null) ble.onPermission();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (ble != null) ble.destroy();
+        super.onDestroy();
     }
 
     @Override

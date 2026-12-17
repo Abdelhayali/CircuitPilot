@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live data</title>
+<style>
+  :root { --bg:#f5f6f8; --panel:#fff; --line:#d9dde3; --text:#1c2430; --muted:#667085; --accent:#0b6bcb; --ok:#1a7f37; --bad:#c62828; --grid:#e6e9ee; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#11151b; --panel:#1a2029; --line:#2c3440; --text:#e4e8ee; --muted:#93a0b1; --accent:#5aa9f5; --ok:#4cc26a; --bad:#ff6b6b; --grid:#252d38; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:10px; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; position:sticky; top:0; z-index:2; }
+  header h1 { font-size:16px; margin:0 6px 0 0; }
+  button, select, input { font:inherit; color:var(--text); }
+  button.b { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:6px 11px; cursor:pointer; }
+  button.b.p { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.b.rec { background:var(--bad); border-color:var(--bad); color:#fff; }
+  button.b:disabled { opacity:.5; cursor:default; }
+  select { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:5px 6px; }
+  #status { color:var(--muted); flex:1 1 160px; min-width:0; }
+  #status.ok { color:var(--ok); } #status.bad { color:var(--bad); }
+  #plots { padding:10px; display:flex; flex-direction:column; gap:10px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; }
+  .card .top { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+  .card .top b { font-size:14px; }
+  .card .top small { color:var(--muted); }
+  .leg { display:flex; gap:10px; flex-wrap:wrap; margin:2px 0 4px; font-size:12px; }
+  .leg span { cursor:pointer; user-select:none; white-space:nowrap; }
+  .leg span.off { opacity:.35; text-decoration:line-through; }
+  .leg i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; }
+  canvas { width:100%; height:170px; display:block; }
+  #empty { color:var(--muted); padding:30px 14px; text-align:center; }
+  dialog { border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); width:min(560px, 94vw); padding:16px; }
+  dialog h2 { font-size:15px; margin:0 0 8px; }
+  dialog p { margin:8px 0; }
+  progress { width:100%; height:14px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .muted { color:var(--muted); } .bad { color:var(--bad); } .ok { color:var(--ok); }
+  label.c { display:inline-flex; gap:5px; align-items:center; color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live data</h1>
+  <button class="b p" id="bble">Connect BLE</button>
+  <button class="b" id="bser">Serial</button>
+  <button class="b" id="bdemo">Demo</button>
+  <button class="b" id="boff" style="display:none">Disconnect</button>
+  <button class="b" id="brec" disabled>● Record</button>
+  <button class="b" id="bupd">Update firmware</button>
+  <select id="win" title="Seconds shown"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">60 s</option></select>
+  <label class="c" title="List every BLE device near you, not only boards running FirmwarePilot firmware"><input type="checkbox" id="all"> all devices</label>
+  <span id="status">Not connected.</span>
+</header>
+<div id="plots"><div id="empty">Connect to a board running firmware made by FirmwarePilot.<br>It streams over BLE (Nordic UART Service) or USB serial; each data stream gets a plot here.<br><span id="support"></span></div></div>
+
+<dialog id="dupd">
+  <h2>Update firmware over BLE</h2>
+  <p id="usrc" class="muted"></p>
+  <p class="row"><input type="file" id="ufile" accept=".bin,.zip"><span class="muted">ESP32: firmware.bin · nRF52: firmware.zip (DFU package)</span></p>
+  <p id="ustat"></p>
+  <progress id="uprog" value="0" max="1" style="display:none"></progress>
+  <div class="row" style="margin-top:12px">
+    <button class="b p" id="ugo">Start update</button>
+    <button class="b p" id="ufind" style="display:none">Find the board</button>
+    <span style="flex:1"></span>
+    <button class="b" id="uclose">Close</button>
+  </div>
+</dialog>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const NUS = '6e400001-b5a3-f393-e0a9-e50e24dcca9e', NUS_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e', NUS_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const DFU = '00001530-1212-efde-1523-785feabcd123', DFU_CP = '00001531-1212-efde-1523-785feabcd123', DFU_PKT = '00001532-1212-efde-1523-785feabcd123';
+const COLORS = ['#2f7fd6', '#e0703a', '#2ea36b', '#b455c9', '#c9a21d', '#d44a5c', '#3fb5c4', '#7d8794'];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const toB64 = u => { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
+function status(text, cls) { $('status').textContent = text; $('status').className = cls || ''; }
+
+// ---------------------------------------------------------------------------------------------------------
+// BLE link: Web Bluetooth in a browser, the app's own Bluetooth in PCBgo for Android (window.PCBgoBLE)
+// A device has: name, connect(), has(service), sub(service, chr, cb), write(service, chr, bytes, noResponse), close(), onclose
+// ---------------------------------------------------------------------------------------------------------
+class WebDevice {
+  constructor(dev) { this.dev = dev; this.name = dev.name || 'board'; this.chrs = {}; }
+  async connect() {
+    this.dev.addEventListener('gattserverdisconnected', () => { this.chrs = {}; if (this.onclose) this.onclose(); });
+    this.gatt = await this.dev.gatt.connect();
+  }
+  async chr(s, c) { return this.chrs[c] || (this.chrs[c] = await (await this.gatt.getPrimaryService(s)).getCharacteristic(c)); }
+  async has(s) { try { await this.gatt.getPrimaryService(s); return true; } catch (e) { return false; } }
+  async sub(s, c, cb) {
+    const ch = await this.chr(s, c);
+    ch.addEventListener('characteristicvaluechanged', e => { const v = e.target.value; cb(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)); });
+    await ch.startNotifications();
+  }
+  async write(s, c, bytes, noResp) {
+    const ch = await this.chr(s, c), u = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+    if (noResp && ch.properties.writeWithoutResponse && ch.writeValueWithoutResponse) await ch.writeValueWithoutResponse(u);
+    else if (ch.writeValueWithResponse) await ch.writeValueWithResponse(u);
+    else await ch.writeValue(u);
+  }
+  close() { try { this.dev.gatt.disconnect(); } catch (e) {} }
+}
+// the Android app answers with events: window.__ble({ev: 'picked' | 'cancel' | 'error' | 'connected' | 'disconnected' | 'subscribed' | 'written' | 'notify', ...})
+const native = { waits: [], subs: {}, dev: null };
+window.__ble = m => {
+  if (m.ev === 'notify') { const cb = native.subs[m.chr]; if (cb) cb(b64(m.data)); return; }
+  if (m.ev === 'disconnected' && native.dev) { const d = native.dev; native.dev = null; native.subs = {}; if (d.onclose) d.onclose(); }
+  for (let i = 0; i < native.waits.length; i++) {
+    const w = native.waits[i];
+    if (w.evs.includes(m.ev)) { native.waits.splice(i, 1); clearTimeout(w.timer); w.resolve(m); return; }
+  }
+};
+function nativeEvent(evs, ms) {
+  return new Promise((resolve, reject) => {
+    const w = { evs, resolve };
+    w.timer = setTimeout(() => { native.waits.splice(native.waits.indexOf(w), 1); reject(new Error('The board did not answer.')); }, ms || 20000);
+    native.waits.push(w);
+  });
+}
+class NativeDevice {
+  constructor(id, name) { this.id = id; this.name = name || 'board'; this.services = []; }
+  async connect() {
+    PCBgoBLE.connect(this.id);
+    const m = await nativeEvent(['connected', 'disconnected', 'error'], 30000);
+    if (m.ev !== 'connected') throw new Error(m.msg || 'Could not connect.');
+    this.services = m.services || []; native.dev = this;
+  }
+  async has(s) { return this.services.includes(s); }
+  async sub(s, c, cb) {
+    native.subs[c] = cb; PCBgoBLE.subscribe(s, c);
+    const m = await nativeEvent(['subscribed', 'disconnected', 'error']);
+    if (m.ev !== 'subscribed' || !m.ok) throw new Error(m.msg || 'The board does not offer this data.');
+  }
+  async write(s, c, bytes, noResp) {
+    PCBgoBLE.write(s, c, toB64(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes)), !!noResp);
+    const m = await nativeEvent(['written', 'disconnected', 'error']);
+    if (m.ev !== 'written' || !m.ok) throw new Error(m.msg || 'Write failed.');
+  }
+  close() { try { PCBgoBLE.disconnect(); } catch (e) {} }
+}
+const BLE = {
+  kind: window.PCBgoBLE ? 'native' : navigator.bluetooth ? 'web' : '',
+  /** opens the device chooser; o = {services: [...], names: [name prefixes], all} */
+  async pick(o) {
+    if (this.kind === 'native') {
+      PCBgoBLE.request(JSON.stringify(o));
+      const m = await nativeEvent(['picked', 'cancel', 'error'], 300000);
+      if (m.ev === 'cancel') { const e = new Error('cancelled'); e.name = 'NotFoundError'; throw e; }
+      if (m.ev === 'error') throw new Error(m.msg);
+      return new NativeDevice(m.id, m.name);
+    }
+    if (this.kind !== 'web') throw new Error('This browser has no Bluetooth. Use Chrome or Edge, or the PCBgo app on Android.');
+    const opt = o.all ? { acceptAllDevices: true } : { filters: [...o.services.map(s => ({ services: [s] })), ...(o.names || []).map(n => ({ namePrefix: n }))] };
+    opt.optionalServices = [NUS, DFU];
+    return new WebDevice(await navigator.bluetooth.requestDevice(opt));
+  },
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Streams: decoding, plots
+// ---------------------------------------------------------------------------------------------------------
+const streams = {};            // id -> stream
+let dirty = false, link = null, source = '', ser = null, demoTimer = null, info = { name: '', ref: {} };
+const rec = { on: false, rows: [], t0: 0 };
+const now = () => performance.now() / 1000;
+
+function stream(id) {
+  let s = streams[id];
+  if (s) return s;
+  s = streams[id] = { id, ch: 0, rate: 0, names: [], t: [], v: [], off: {}, lastSeq: -1, lost: 0, frames: 0, samples: 0, tNext: 0, tPrev: 0, hz: 0, hzT: now(), hzN: 0, known: false };
+  const pre = info.streams && info.streams[id];
+  if (pre) { s.ch = pre.channels.length; s.names = pre.channels.slice(); s.rate = pre.rate_hz; s.known = true; }
+  const card = document.createElement('div'); card.className = 'card'; card.dataset.id = id;
+  card.innerHTML = '<div class="top"><b></b><small></small></div><div class="leg"></div><canvas></canvas>';
+  const cards = [...$('plots').querySelectorAll('.card')], after = cards.find(c => +c.dataset.id > id);
+  $('plots').insertBefore(card, after || null);
+  s.card = card; s.canvas = card.querySelector('canvas');
+  $('empty').style.display = 'none';
+  legend(s);
+  return s;
+}
+function legend(s) {
+  const n = Math.max(1, s.ch);
+  s.card.querySelector('b').textContent = `Stream ${s.id}` + (info.ref[s.id] ? ` · ${info.ref[s.id]}` : '');
+  s.card.querySelector('.leg').innerHTML = Array.from({ length: n }, (_, c) =>
+    `<span data-c="${c}" class="${s.off[c] ? 'off' : ''}"><i style="background:${COLORS[c % COLORS.length]}"></i>${(s.names[c] || 'ch' + (c + 1)).replace(/[<&]/g, '')} <em></em></span>`).join('');
+  for (const sp of s.card.querySelectorAll('.leg span')) sp.onclick = () => { s.off[sp.dataset.c] = !s.off[sp.dataset.c]; sp.classList.toggle('off'); dirty = true; };
+}
+/** one data frame: the values are whole samples of s.ch channels each */
+function frame(id, seq, vals) {
+  const s = stream(id), t = now();
+  if (!s.known && !s.ch) s.ch = 1;
+  const ch = Math.max(1, s.ch), m = Math.floor(vals.length / ch);
+  if (!m) return;
+  if (s.lastSeq >= 0 && seq >= 0) s.lost += (seq - s.lastSeq - 1) & 0xFF;
+  if (seq >= 0) s.lastSeq = seq;
+  s.frames++;
+  // sample times: by the stream's rate when the board told it, else spread over the time since the last frame
+  let t0, dt;
+  if (s.rate > 0) {
+    dt = 1 / s.rate;
+    if (Math.abs(s.tNext + (m - 1) * dt - t) > 0.4) s.tNext = t - (m - 1) * dt;
+    t0 = s.tNext; s.tNext += m * dt;
+  } else {
+    dt = s.tPrev ? (t - s.tPrev) / m : 0;
+    t0 = t - (m - 1) * dt;
+  }
+  s.tPrev = t;
+  for (let k = 0; k < m; k++) {
+    const row = vals.slice(k * ch, k * ch + ch);
+    s.t.push(t0 + k * dt); s.v.push(row);
+    if (rec.on) rec.rows.push([t0 + k * dt - rec.t0, id, row]);
+  }
+  s.samples += m; s.hzN += m;
+  if (t - s.hzT >= 1) { s.hz = s.hzN / (t - s.hzT); s.hzT = t; s.hzN = 0; }
+  if (s.t.length > 60000) { s.t.splice(0, 20000); s.v.splice(0, 20000); }
+  dirty = true;
+}
+function streamInfo(id, ch, rate, names) {
+  const s = stream(id);
+  if (ch) { if (s.ch !== ch) { s.t = []; s.v = []; } s.ch = ch; s.known = true; }
+  if (rate) s.rate = rate;
+  if (names) for (const [c, n] of Object.entries(names)) s.names[c] = n;
+  legend(s);
+}
+/** bytes of one BLE notification: data frames (A5 ...) and answers (A6 ...) */
+const otaWait = [];
+function onBytes(u) {
+  let i = 0;
+  while (i < u.length) {
+    if (u[i] === 0xA5 && i + 5 <= u.length) {
+      const n = u[i + 3], end = i + 4 + 2 * n;
+      if (n <= 64 && end < u.length) {
+        let x = 0; for (let k = i; k < end; k++) x ^= u[k];
+        if (x === u[end]) {
+          const vals = []; for (let k = 0; k < n; k++) { const v = u[i + 4 + 2 * k] | (u[i + 5 + 2 * k] << 8); vals.push(v & 0x8000 ? v - 0x10000 : v); }
+          frame(u[i + 1], u[i + 2], vals); i = end + 1; continue;
+        }
+      }
+    }
+    if (u[i] === 0xA6 && i + 2 <= u.length) {
+      const c = u[i + 1];
+      if (c === 0x10 && i + 6 <= u.length) streamInfo(u[i + 2], u[i + 3], (u[i + 4] | (u[i + 5] << 8)) / 10);
+      else if (c === 0x11 && i + 4 <= u.length) streamInfo(u[i + 2], 0, 0, { [u[i + 3]]: new TextDecoder().decode(u.subarray(i + 4)) });
+      else if (c >= 1 && c <= 4 && i + 7 <= u.length) {
+        const m = { cmd: c, status: u[i + 2], got: (u[i + 3] | (u[i + 4] << 8) | (u[i + 5] << 16) | (u[i + 6] << 24)) >>> 0 };
+        for (const w of otaWait.splice(0)) w(m);
+      }
+      return;
+    }
+    i++;
+  }
+}
+/** a text line of the serial stream: "S,<id>,<seq>,<v>..." or "I,<id>,<channels>,<rate>,<name>..." */
+function onLine(line) {
+  const p = line.trim().split(',');
+  if (p[0] === 'S' && p.length >= 4) frame(+p[1], +p[2], p.slice(3).map(Number).filter(v => !isNaN(v)));
+  else if (p[0] === 'I' && p.length >= 4) streamInfo(+p[1], +p[2], +p[3], Object.fromEntries(p.slice(4).map((n, c) => [c, n])));
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!dirty) return;
+  dirty = false;
+  const W = +$('win').value, t1 = now(), t0 = t1 - W, css = getComputedStyle(document.documentElement);
+  const cGrid = css.getPropertyValue('--grid'), cText = css.getPropertyValue('--muted');
+  for (const s of Object.values(streams)) {
+    const cv = s.canvas, r = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    if (!w) continue;
+    if (cv.width !== Math.round(w * r) || cv.height !== Math.round(h * r)) { cv.width = Math.round(w * r); cv.height = Math.round(h * r); }
+    const g = cv.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h);
+    // first sample inside the window (binary search)
+    let a = 0, b = s.t.length;
+    while (a < b) { const mid = (a + b) >> 1; if (s.t[mid] < t0) a = mid + 1; else b = mid; }
+    const ch = Math.max(1, s.ch), L = 46, R = 4, T = 4, B = 14;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = a; i < s.t.length; i++) for (let c = 0; c < ch; c++) if (!s.off[c]) { const v = s.v[i][c]; if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (!isFinite(lo)) { lo = -1; hi = 1; }
+    if (hi - lo < 4) { const m = (hi + lo) / 2; lo = m - 2; hi = m + 2; }
+    const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+    const X = t => L + (t - t0) / W * (w - L - R), Y = v => T + (hi - v) / (hi - lo) * (h - T - B);
+    g.strokeStyle = cGrid; g.fillStyle = cText; g.lineWidth = 1; g.font = '10px system-ui, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'right';
+    for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4, y = Math.round(Y(v)) + 0.5; g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke(); g.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1), L - 4, y); }
+    g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    for (let k = 0; k <= 5; k++) g.fillText((-W + W * k / 5).toFixed(0) + ' s', L + (w - L - R) * k / 5, h - 2);
+    const cols = w - L - R, n = s.t.length - a;
+    for (let c = 0; c < ch; c++) {
+      if (s.off[c]) continue;
+      g.strokeStyle = COLORS[c % COLORS.length]; g.lineWidth = 1.3; g.beginPath();
+      if (n > cols * 3) {               // many points: lowest and highest per pixel column
+        let col = -1, mn = 0, mx = 0, first = true;
+        const flush = () => { if (col < 0) return; const x = L + col + 0.5; if (first) { g.moveTo(x, Y(mn)); first = false; } else g.lineTo(x, Y(mn)); g.lineTo(x, Y(mx)); };
+        for (let i = a; i < s.t.length; i++) {
+          const cx = Math.floor(X(s.t[i]) - L), v = s.v[i][c];
+          if (cx !== col) { flush(); col = cx; mn = mx = v; } else { if (v < mn) mn = v; if (v > mx) mx = v; }
+        }
+        flush();
+      } else for (let i = a; i < s.t.length; i++) { const x = X(s.t[i]), y = Y(s.v[i][c]); if (i === a) g.moveTo(x, y); else g.lineTo(x, y); }
+      g.stroke();
+    }
+    const last = s.v[s.v.length - 1];
+    s.card.querySelectorAll('.leg em').forEach((e, c) => { e.textContent = last && last[c] !== undefined ? last[c] : ''; });
+    s.card.querySelector('small').textContent = `${s.hz ? s.hz.toFixed(s.hz < 20 ? 1 : 0) + ' samples/s' : ''}${s.rate ? ` (set: ${s.rate} Hz)` : ''} · ${s.samples} samples · ${s.lost} lost frames`;
+  }
+}
+setInterval(() => { if (Object.keys(streams).length) dirty = true; }, 100);      // the time axis moves even when no data arrives
+requestAnimationFrame(draw);
+
+// ---------------------------------------------------------------------------------------------------------
+// Sources: BLE, serial, demo
+// ---------------------------------------------------------------------------------------------------------
+function connected(what) {
+  source = what; $('boff').style.display = ''; $('brec').disabled = false;
+  for (const b of ['bble', 'bser', 'bdemo']) $(b).style.display = 'none';
+}
+function disconnected(msg) {
+  if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+  if (ser) { const s = ser; ser = null; s.stop(); }
+  if (link) { const l = link; link = null; l.onclose = null; l.close(); }
+  source = ''; $('boff').style.display = 'none';
+  $('bble').style.display = ''; $('bdemo').style.display = ''; $('bser').style.display = navigator.serial ? '' : 'none';
+  for (const s of Object.values(streams)) s.lastSeq = -1;
+  status(msg || 'Not connected.', msg ? 'bad' : '');
+}
+async function connectBle() {
+  const dev = await BLE.pick({ services: [NUS], names: [], all: $('all').checked });
+  status(`Connecting to ${dev.name}…`);
+  await dev.connect();
+  dev.onclose = () => { if (link === dev) { link = null; disconnected(busyUpdate ? '' : `${dev.name} disconnected.`); } };
+  if (!(await dev.has(NUS))) { dev.onclose = null; dev.close(); throw new Error(`${dev.name} has no data service (Nordic UART). Is it running FirmwarePilot firmware with BLE?`); }
+  await dev.sub(NUS, NUS_TX, onBytes);
+  link = dev; info.name = dev.name; connected('ble');
+  status(`Connected to ${dev.name} over BLE.`, 'ok');
+  try { await dev.write(NUS, NUS_RX, [0xA6, 0x10]); } catch (e) {}      // describe the streams (older firmware ignores it)
+  return dev;
+}
+$('bble').onclick = async () => {
+  try { await connectBle(); }
+  catch (e) { if (e.name !== 'NotFoundError') status(e.message, 'bad'); }
+};
+$('bser').onclick = async () => {
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    let stop = false; const reader = port.readable.getReader();
+    ser = { stop: async () => { stop = true; try { await reader.cancel(); } catch (e) {} try { await port.close(); } catch (e) {} } };
+    connected('serial'); status('Connected over serial (115200).', 'ok');
+    try { const w = port.writable.getWriter(); await w.write(new TextEncoder().encode('?')); w.releaseLock(); } catch (e) {}
+    const dec = new TextDecoder(); let rest = '';
+    (async () => {
+      try {
+        while (!stop) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          rest += dec.decode(value, { stream: true });
+          const lines = rest.split('\n'); rest = lines.pop();
+          for (const l of lines) onLine(l);
+        }
+      } catch (e) {}
+      if (ser) { ser = null; try { await port.close(); } catch (e) {} disconnected('The serial port closed.'); }
+    })();
+  } catch (e) { if (e.name !== 'NotFoundError') status(e.message, 'bad'); }
+};
+$('boff').onclick = () => disconnected();
+// a made-up board, sent through the same decoder as a real one: ECG at 250 Hz, temperature at 1 Hz, motion at 50 Hz
+function demoFrames(dtSec, st) {
+  const out = [], pack = (id, vals) => {
+    const f = [0xA5, id, st.seq[id] = ((st.seq[id] === undefined ? -1 : st.seq[id]) + 1) & 0xFF, vals.length];
+    for (const v of vals) { const x = Math.round(v) & 0xFFFF; f.push(x & 0xFF, x >> 8); }
+    f.push(f.reduce((a, b) => a ^ b, 0)); out.push(Uint8Array.from(f));
+  };
+  const ecg = t => { const p = (t * 1.2) % 1, g = (c, w, a) => a * Math.exp(-((p - c) ** 2) / (2 * w * w)); return 900 * (g(0.2, 0.025, 0.12) - g(0.345, 0.008, 0.14) + g(0.36, 0.009, 1) - g(0.378, 0.009, 0.22) + g(0.56, 0.04, 0.3)) + 12 * (Math.random() - 0.5); };
+  const end = st.t + dtSec;
+  for (; st.t1 < end; st.t1 += 1 / 250) { st.e.push(ecg(st.t1)); if (st.e.length === 6) { pack(1, st.e); st.e = []; } }
+  for (; st.t2 < end; st.t2 += 1) pack(2, [3650 + 10 * Math.sin(st.t2 / 20)]);
+  for (; st.t3 < end; st.t3 += 1 / 50) pack(3, [40 * Math.sin(st.t3 * 2), 30 * Math.cos(st.t3 * 1.3), 15 * Math.sin(st.t3 * 0.7), 300 * Math.sin(st.t3 * 1.9), 200 * Math.cos(st.t3 * 2.3), 16384 + 150 * Math.sin(st.t3 * 3.1)]);
+  st.t = end;
+  return out;
+}
+$('bdemo').onclick = () => {
+  const st = { t: 0, t1: 0, t2: 0, t3: 0, e: [], seq: {} }, txt = s => [...new TextEncoder().encode(s)];
+  for (const [id, names, rate] of [[1, ['ecg_raw'], 250], [2, ['temp_centi_c'], 1], [3, ['gx', 'gy', 'gz', 'ax', 'ay', 'az'], 50]]) {
+    onBytes(Uint8Array.from([0xA6, 0x10, id, names.length, (rate * 10) & 0xFF, (rate * 10) >> 8]));
+    names.forEach((n, c) => onBytes(Uint8Array.from([0xA6, 0x11, id, c, ...txt(n)])));
+  }
+  let last = now();
+  demoTimer = setInterval(() => { const t = now(); for (const f of demoFrames(Math.min(0.5, t - last), st)) onBytes(f); last = t; }, 40);
+  connected('demo'); status('Demo data (no board).', 'ok');
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Record to CSV
+// ---------------------------------------------------------------------------------------------------------
+function csv() {
+  const L = [`# Live data recording, ${new Date().toISOString()}${info.name ? ', ' + info.name : ''}`];
+  const ids = Object.keys(streams).map(Number).sort((a, b) => a - b);
+  for (const id of ids) { const s = streams[id]; L.push(`# stream ${id}: ${Array.from({ length: Math.max(1, s.ch) }, (_, c) => s.names[c] || 'ch' + (c + 1)).join(', ')}${s.rate ? ` at ${s.rate} Hz` : ''}`); }
+  const wide = Math.max(1, ...ids.map(id => streams[id].ch));
+  L.push('time_s,stream,' + Array.from({ length: wide }, (_, c) => 'v' + (c + 1)).join(','));
+  rec.rows.sort((a, b) => a[0] - b[0]);
+  for (const [t, id, row] of rec.rows) L.push(`${t.toFixed(4)},${id},${row.join(',')}`);
+  return L.join('\n') + '\n';
+}
+$('brec').onclick = () => {
+  if (!rec.on) { rec.on = true; rec.rows = []; rec.t0 = now(); $('brec').textContent = '■ Stop and save'; $('brec').classList.add('rec'); return; }
+  rec.on = false; $('brec').textContent = '● Record'; $('brec').classList.remove('rec');
+  if (!rec.rows.length) return status('Nothing was recorded.', 'bad');
+  const a = document.createElement('a'), d = new Date(), z = n => String(n).padStart(2, '0');
+  a.download = `${(info.name || 'live').replace(/[^\w-]+/g, '_')}-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.csv`;
+  const text = csv();
+  if (window.PCBgoAndroid && PCBgoAndroid.save) PCBgoAndroid.save(a.download, 'text/csv', btoa(unescape(encodeURIComponent(text))));      // the phone app saves to Downloads/PCBgo
+  else { a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' })); document.body.appendChild(a); a.click(); a.remove(); }
+  status(`Saved ${rec.rows.length} samples to ${a.download}.`, 'ok');
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Firmware update over BLE
+//   ESP32: the running firmware takes firmware.bin over the data link (commands A6 01/02/03, see transport.h)
+//   nRF52: the firmware's DFU service restarts the board into its bootloader, which takes the DFU package (Nordic legacy DFU)
+// ---------------------------------------------------------------------------------------------------------
+let image = null, busyUpdate = false;
+const q = new URLSearchParams(location.search), local = /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
+function ustat(text, cls) { $('ustat').textContent = text; $('ustat').className = cls || ''; }
+function uprog(v) { $('uprog').style.display = v === null ? 'none' : ''; if (v !== null) $('uprog').value = v; }
+function showImage() {
+  $('usrc').textContent = !image ? 'Pick the program to send.'
+    : `Program: ${image.label} · ${image.kind === 'esp' ? 'ESP32, ' + image.app.length + ' bytes' : 'nRF52 DFU package, ' + image.bin.length + ' bytes'}`;
+  $('ugo').disabled = !image;
+}
+async function unzip(buf) {
+  const u = new Uint8Array(buf), dv = new DataView(buf), out = {};
+  let e = u.length - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('Not a zip file.');
+  let p = dv.getUint32(e + 16, true);
+  for (let n = dv.getUint16(e + 10, true); n > 0; n--) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(u.subarray(p + 46, p + 46 + nl));
+    const start = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true), raw = u.subarray(start, start + csize);
+    out[name] = method === 0 ? raw.slice() : new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    p += 46 + nl + xl + cl;
+  }
+  return out;
+}
+$('ufile').onchange = async () => {
+  const f = $('ufile').files[0]; if (!f) return;
+  try {
+    const buf = await f.arrayBuffer();
+    if (/\.zip$/i.test(f.name)) {
+      const z = await unzip(buf), bn = Object.keys(z).find(n => n.endsWith('.bin')), dn = Object.keys(z).find(n => n.endsWith('.dat'));
+      if (!bn || !dn) throw new Error('This zip is not a DFU package (it needs a .bin and a .dat file).');
+      image = { kind: 'nrf', bin: z[bn], dat: z[dn], label: f.name };
+    } else {
+      const app = new Uint8Array(buf);
+      if (app[0] !== 0xE9) throw new Error('This is not an ESP32 program (firmware.bin). For nRF52 pick firmware.zip.');
+      image = { kind: 'esp', app, label: f.name };
+    }
+    ustat('');
+  } catch (e) { image = null; ustat(e.message, 'bad'); }
+  showImage();
+};
+async function projectImage() {
+  if (!local || !q.get('project')) return;
+  try {
+    const r = await fetch(`/api/projects/${encodeURIComponent(q.get('project'))}/image?env=${encodeURIComponent(q.get('env') || 'app')}`);
+    const j = await r.json(); if (!r.ok) throw new Error(j.detail || r.statusText);
+    const label = `${j.project} (${j.env})`;
+    if (j.kind === 'esp') image = { kind: 'esp', app: b64(j.parts.find(p => p.name === 'firmware').data), label };
+    else if (j.dfu) image = { kind: 'nrf', bin: b64(j.dfu.bin), dat: b64(j.dfu.dat), label };
+    else ustat('This board has no BLE: it cannot be updated over BLE.', 'bad');
+  } catch (e) { ustat(e.message, 'bad'); }
+  showImage();
+}
+async function projectStreams() {
+  if (!local || !q.get('project')) return;
+  try {
+    const j = await (await fetch(`/api/projects/${encodeURIComponent(q.get('project'))}/image?meta=1&env=${encodeURIComponent(q.get('env') || 'app')}`)).json();
+    info.streams = {}; for (const s of j.streams || []) { info.streams[s.id] = s; info.ref[s.id] = s.ref; }
+  } catch (e) {}
+}
+$('bupd').onclick = async () => { ustat(''); uprog(null); $('ufind').style.display = 'none'; $('ugo').style.display = ''; showImage(); $('dupd').showModal(); if (!image) await projectImage(); };
+$('uclose').onclick = () => { if (!busyUpdate || confirm('An update is running. Close anyway? The board keeps its old firmware if the transfer stops.')) $('dupd').close(); };
+
+const le32 = n => [n & 0xFF, (n >> 8) & 0xFF, (n >> 16) & 0xFF, (n >>> 24) & 0xFF];
+function otaAnswer(cmd, ms) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { otaWait.splice(otaWait.indexOf(fn), 1); const e = new Error('The board did not answer.'); e.timeout = true; reject(e); }, ms);
+    const fn = m => { if (m.cmd !== cmd) { otaWait.push(fn); return; } clearTimeout(timer); resolve(m); };
+    otaWait.push(fn);
+  });
+}
+/** ESP32: bytes go to the write characteristic, as writes of at most `unit` bytes */
+async function otaEsp(dev, app) {
+  const send = async (bytes, unit) => { for (let i = 0; i < bytes.length; i += unit) await dev.write(NUS, NUS_RX, Uint8Array.from(bytes.slice(i, i + unit)), true); };
+  const begin = async unit => {
+    const a = otaAnswer(1, 20000); await send([0xA6, 1, ...le32(app.length)], unit);
+    const m = await a; if (m.status) throw new Error(m.status === 0xFE ? 'The board refused the update.' : `The board cannot start the update (error ${m.status}). Is the program too large for the update partition?`);
+  };
+  ustat('Starting…'); uprog(0);
+  let unit = 244, piece = 240, win = 4;
+  await begin(unit);
+  for (let off = 0; off < app.length;) {
+    const startOff = off, bytes = [];
+    for (let k = 0; k < win && off < app.length; k++) { const n = Math.min(piece, app.length - off); bytes.push(0xA6, 2, n, ...app.subarray(off, off + n)); off += n; }
+    const target = off;
+    let cancel;
+    const done = new Promise((resolve, reject) => {
+      const fn = m => { if (m.cmd === 2 && m.status) { clearTimeout(timer); reject(new Error(`The board could not store the program (error ${m.status}).`)); } else if (m.cmd === 2 && m.got >= target) { clearTimeout(timer); resolve(); } else otaWait.push(fn); };
+      const drop = () => { const i = otaWait.indexOf(fn); if (i >= 0) otaWait.splice(i, 1); };
+      const timer = setTimeout(() => { drop(); const e = new Error('The board stopped answering.'); e.timeout = true; reject(e); }, 9000);
+      cancel = () => { clearTimeout(timer); drop(); };
+      otaWait.push(fn);
+    });
+    done.catch(() => {});
+    try {
+      // each piece is one write when the link carries it (a write must fit the link's packet size)
+      if (unit >= 243) for (let i = 0; i < bytes.length; i += 243) await send(bytes.slice(i, i + 243), 243); else await send(bytes, unit);
+      await done;
+    } catch (e) {
+      cancel();
+      if (startOff === 0 && unit > 20 && (e.timeout || /length|size|long|invalid|GATT/i.test(e.message))) {
+        // the link has small packets: wait for the board to drop the half command, then start again with 20-byte writes
+        ustat('Small packets on this link: sending slowly.');
+        await sleep(2000); unit = 20; piece = 120; win = 2; off = 0;
+        await begin(unit); continue;
+      }
+      throw e;
+    }
+    uprog(off / app.length); ustat(`Sending… ${Math.round(100 * off / app.length)}%  (${off} of ${app.length} bytes)`);
+  }
+  ustat('Checking the program…');
+  const a = otaAnswer(3, 30000); await send([0xA6, 3], unit);
+  const m = await a; if (m.status) throw new Error(`The board rejected the program (error ${m.status}). It keeps its old firmware.`);
+}
+/** nRF52 bootloader, Nordic legacy DFU */
+async function dfuRun(dev, bin, dat) {
+  const got = [], waiters = [];
+  await dev.sub(DFU, DFU_CP, b => { got.push(Uint8Array.from(b)); for (const w of waiters.splice(0)) w(); });
+  const next = async (test, ms, what) => {
+    const end = Date.now() + ms;
+    for (;;) {
+      const i = got.findIndex(test); if (i >= 0) return got.splice(i, 1)[0];
+      if (Date.now() > end) throw new Error(`The board did not answer (${what}).`);
+      await Promise.race([new Promise(r => waiters.push(r)), sleep(Math.max(1, end - Date.now()))]);
+    }
+  };
+  const answer = async (op, ms, what) => { const r = await next(b => b[0] === 0x10 && b[1] === op, ms, what); if (r[2] !== 1) throw new Error(`The bootloader refused: ${what} (code ${r[2]}).`); };
+  ustat('Preparing the board (erasing)…'); uprog(0);
+  await dev.write(DFU, DFU_CP, [0x01, 0x04]);                                           // start, program type: application
+  await dev.write(DFU, DFU_PKT, [...le32(0), ...le32(0), ...le32(bin.length)], true);   // sizes: SoftDevice, bootloader, application
+  await answer(0x01, 60000, 'start');
+  await dev.write(DFU, DFU_CP, [0x02, 0x00]);
+  await dev.write(DFU, DFU_PKT, dat, true);
+  await dev.write(DFU, DFU_CP, [0x02, 0x01]);
+  await answer(0x02, 20000, 'program description');
+  const PRN = 8;
+  await dev.write(DFU, DFU_CP, [0x08, PRN, 0]);                                         // a receipt every 8 packets
+  await dev.write(DFU, DFU_CP, [0x03]);
+  for (let off = 0, n = 0; off < bin.length; off += 20) {
+    await dev.write(DFU, DFU_PKT, bin.subarray(off, Math.min(bin.length, off + 20)), true);
+    if (++n % PRN === 0 && off + 20 < bin.length) {
+      await next(b => b[0] === 0x11, 15000, 'packet receipt');
+      uprog(off / bin.length); ustat(`Sending… ${Math.round(100 * off / bin.length)}%  (${off} of ${bin.length} bytes)`);
+    }
+  }
+  await answer(0x03, 30000, 'program received');
+  ustat('Checking the program…');
+  await dev.write(DFU, DFU_CP, [0x04]);
+  await answer(0x04, 30000, 'check');
+  try { await dev.write(DFU, DFU_CP, [0x05]); } catch (e) {}                            // start the new program (the board restarts)
+}
+async function findAndUpdate() {
+  $('ufind').style.display = 'none';
+  const dev = await BLE.pick({ services: [DFU], names: ['AdaDFU', 'DfuTarg', 'XIAO'], all: $('all').checked });
+  ustat(`Connecting to ${dev.name}…`);
+  await dev.connect();
+  if (!(await dev.has(DFU))) { dev.close(); throw new Error(`${dev.name} has no update service. Pick the board in update mode (often named AdaDFU).`); }
+  if (await dev.has(NUS)) {           // still the normal firmware: ask it to restart into the bootloader
+    await enterDfu(dev);
+    return;
+  }
+  await dfuRun(dev, image.bin, image.dat);
+  dev.close();
+}
+async function enterDfu(dev) {
+  ustat('Restarting the board into update mode…');
+  try { await dev.sub(DFU, DFU_CP, () => {}); await dev.write(DFU, DFU_CP, [0x01, 0x04]); } catch (e) {}
+  await sleep(1500);
+  try { dev.onclose = null; dev.close(); } catch (e) {}
+  if (link === dev) { link = null; disconnected(''); }
+  ustat('The board is now in update mode. Press Find the board and pick it: it has a new name, often AdaDFU.');
+  $('ufind').style.display = ''; $('ugo').style.display = 'none';
+  const e = new Error('again'); e.again = true; throw e;
+}
+async function runUpdate(fn) {
+  if (busyUpdate) return;
+  busyUpdate = true; $('ugo').disabled = true; $('ufind').disabled = true;
+  try {
+    await fn();
+    uprog(1); ustat('Done. The board is restarting with the new firmware.', 'ok');
+    $('ugo').style.display = ''; $('ufind').style.display = 'none';
+    if (link) { const l = link; link = null; l.onclose = null; l.close(); disconnected(''); status('Updated. Connect again when the board has restarted.', 'ok'); }
+  } catch (e) {
+    if (!e.again) { if (e.name === 'NotFoundError') ustat('No board picked.', 'bad'); else ustat(e.message + (image && image.kind === 'nrf' ? ' The bootloader keeps waiting: press Find the board to try again.' : ''), 'bad'); if (image && image.kind === 'nrf') { $('ufind').style.display = ''; $('ugo').style.display = 'none'; } }
+  }
+  busyUpdate = false; $('ugo').disabled = !image; $('ufind').disabled = false;
+}
+$('ugo').onclick = () => runUpdate(async () => {
+  if (!image) throw new Error('Pick the program first.');
+  if (image.kind === 'esp') {
+    const dev = source === 'ble' && link ? link : await connectBle();
+    await otaEsp(dev, image.app);
+  } else if (source === 'ble' && link && await link.has(DFU)) await enterDfu(link);
+  else await findAndUpdate();
+});
+$('ufind').onclick = () => runUpdate(findAndUpdate);
+
+// ---------------------------------------------------------------------------------------------------------
+$('bser').style.display = navigator.serial ? '' : 'none';
+$('support').textContent = BLE.kind ? '' : 'This browser has no Bluetooth: use Chrome or Edge on a PC, Chrome on Android, or the PCBgo app. Demo shows what it looks like.';
+if (!BLE.kind) $('bble').disabled = true;
+$('win').onchange = () => { dirty = true; };
+window.addEventListener('resize', () => { dirty = true; });
+window.addEventListener('pagehide', () => { if (link) link.close(); });      // closing the page lets the board go
+projectStreams();
+if (q.get('update')) $('bupd').onclick();
+</script>
+</body>
+</html>

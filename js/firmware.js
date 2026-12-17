@@ -204,6 +204,20 @@ const Firmware = (() => {
       status('FirmwarePilot is open in its own window.');
     } catch (e) { fail(e.message); }
   }
+  // Live data: plots of the board's data streams over BLE or serial, record to CSV, firmware update over BLE.
+  // The page (firmwarepilot/web/live.html) runs in a frame on top of the app, so the open design stays as it is.
+  function live() {
+    let box = $i('fwLiveBox');
+    if (!box) {
+      box = document.createElement('div'); box.id = 'fwLiveBox';
+      box.style.cssText = 'position:fixed;inset:0;z-index:10000;background:#11151b;display:flex;flex-direction:column';
+      box.innerHTML = '<div style="display:flex;align-items:center;gap:10px;padding:6px 10px;background:#1a2029;color:#e4e8ee;font:14px system-ui,sans-serif"><b style="flex:1">Live data from the board</b><button id="fwLiveClose" style="padding:5px 12px">Close</button></div><iframe allow="bluetooth; serial" style="flex:1;border:0;width:100%;background:#fff"></iframe>';
+      document.body.appendChild(box);
+      $i('fwLiveClose').onclick = () => { box.querySelector('iframe').src = 'about:blank'; box.style.display = 'none'; };    // leaving the page drops the BLE link
+    }
+    box.style.display = 'flex';
+    box.querySelector('iframe').src = 'firmwarepilot/web/live.html';
+  }
   function mount() {
     if (!$i('fwModal')) return;
     $i('fwClose').onclick = close;
@@ -222,6 +236,7 @@ const Firmware = (() => {
     };
     $i('fwAsk').onclick = askAi;
     if ($i('fwPilot')) $i('fwPilot').onclick = pilot;
+    if ($i('fwLive')) $i('fwLive').onclick = live;
     Model.subscribe(kind => { if (kind === 'load') { cur = null; paint(true); } else paint(false); });
   }
   return { info, files, get, set, build, mcuOf, open, mount, close, HEADER, BOARDS };

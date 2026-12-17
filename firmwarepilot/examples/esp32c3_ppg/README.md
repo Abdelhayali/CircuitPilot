@@ -39,6 +39,14 @@ Over BLE (Nordic UART Service, notify characteristic) each frame is:
 `0xA5, stream id, sequence, value count, int16 values (little endian), XOR checksum`.
 Over USB serial each frame is a text line: `S,<stream id>,<sequence>,<value>,<value>...`.
 
+The Live data page (in FirmwarePilot, on pcbgo.site and in the PCBgo phone app) connects, plots these streams and records them to CSV.
+It asks the board to describe its streams (`A6 10` over BLE, `?` over serial) and labels the plots with the answer.
+
+## Firmware update over BLE
+
+The app takes a new `firmware.bin` over the same BLE link (commands `A6 01/02/03`, see `include/transport.h`), checks it and restarts into it. If the transfer stops half way the old firmware keeps running.
+Use **Update firmware** in the Live data page.
+
 ## Parts without a driver
 
 - U4: ME6211C18 1.8V LDO

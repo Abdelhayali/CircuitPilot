@@ -133,3 +133,89 @@ def lib_add(folder: Path, name: str) -> dict:
         ini.write_text(text, "utf-8", newline="\n")
     code, out = run_pio(["pkg", "install", "-d", str(folder)], timeout=900)
     return {"ok": code == 0, "log_tail": out[-3000:]}
+
+
+# ---- the built program, for upload from the browser and update over BLE ---------------------------------------
+ESP_BOOT_AT = {0: 0x1000, 2: 0x1000, 18: 0x2000, 23: 0x2000}      # chip id in the image header -> bootloader offset (others: 0)
+ESP_CHIPS = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3", 12: "ESP32-C2", 13: "ESP32-C6", 16: "ESP32-H2", 18: "ESP32-P4", 23: "ESP32-C5"}
+UF2_FAMILY = {"nrf52840": 0xADA52840, "nrf52833": 0x621E937A, "nrf52832": 0x1B57745F}
+
+
+def hex_to_uf2(hex_text: str, family: int) -> bytes:
+    """Intel HEX -> UF2 (256 bytes of the program per 512-byte block), what a UF2 bootloader drive takes."""
+    import struct
+    mem, upper = {}, 0
+    for line in hex_text.splitlines():
+        line = line.strip()
+        if not line.startswith(":"):
+            continue
+        rec = bytes.fromhex(line[1:])
+        n, addr, kind, data = rec[0], (rec[1] << 8) | rec[2], rec[3], rec[4:-1]
+        if kind == 0:
+            for i in range(n):
+                mem[upper + addr + i] = data[i]
+        elif kind == 4:
+            upper = ((data[0] << 8) | data[1]) << 16
+        elif kind == 2:
+            upper = ((data[0] << 8) | data[1]) << 4
+        elif kind == 1:
+            break
+    if not mem:
+        raise ValueError("the .hex file has no data")
+    pages = sorted({a & ~0xFF for a in mem})
+    out = bytearray()
+    for i, base in enumerate(pages):
+        chunk = bytes(mem.get(base + k, 0) for k in range(256))
+        out += struct.pack("<IIIIIIII", 0x0A324655, 0x9E5D5157, 0x2000, base, 256, i, len(pages), family)
+        out += chunk + bytes(476 - 256) + struct.pack("<I", 0x0AB16F30)
+    return bytes(out)
+
+
+def _esp_partitions(raw: bytes) -> list:
+    import struct
+    out = []
+    for i in range(0, len(raw) - 31, 32):
+        if raw[i:i + 2] != b"\xAA\x50":
+            break
+        typ, sub, off, size = struct.unpack_from("<BBII", raw, i + 2)
+        out.append({"type": typ, "subtype": sub, "offset": off, "size": size, "label": raw[i + 12:i + 28].split(b"\0")[0].decode("ascii", "replace")})
+    return out
+
+
+def image(folder: Path, env: str, board_mcu: str = "") -> dict:
+    """What the last build of this program left, ready to send to a board:
+    {kind: 'esp', chip, parts: [{name, offset, data}], app}      flash over serial (esptool) / app = update over BLE
+    {kind: 'uf2', uf2, dfu: {bin, dat} | None}                    copy to the bootloader drive / update over BLE
+    All data is bytes; None when nothing is built yet."""
+    import os, zipfile
+    b = folder / ".pio" / "build" / env
+    if not b.is_dir():
+        return None
+    if (b / "firmware.uf2").is_file():
+        return {"kind": "uf2", "uf2": (b / "firmware.uf2").read_bytes(), "dfu": None}
+    if (b / "firmware.hex").is_file() and (b / "firmware.zip").is_file():           # Adafruit nRF52 core
+        dfu = None
+        with zipfile.ZipFile(b / "firmware.zip") as z:
+            names = z.namelist()
+            bn, dn = next((n for n in names if n.endswith(".bin")), None), next((n for n in names if n.endswith(".dat")), None)
+            if bn and dn:
+                dfu = {"bin": z.read(bn), "dat": z.read(dn)}
+        fam = next((v for k, v in UF2_FAMILY.items() if k in board_mcu.lower()), UF2_FAMILY["nrf52840"])
+        return {"kind": "uf2", "uf2": hex_to_uf2((b / "firmware.hex").read_text("ascii", errors="replace"), fam), "dfu": dfu,
+                "zip": (b / "firmware.zip").read_bytes()}
+    if (b / "firmware.bin").is_file() and (b / "bootloader.bin").is_file() and (b / "partitions.bin").is_file():
+        app, boot, ptab = (b / "firmware.bin").read_bytes(), (b / "bootloader.bin").read_bytes(), (b / "partitions.bin").read_bytes()
+        chip = int.from_bytes(app[12:14], "little") if len(app) > 14 and app[0] == 0xE9 else 5
+        parts = _esp_partitions(ptab)
+        app_at = next((p["offset"] for p in parts if p["type"] == 0), 0x10000)
+        ota_at = next((p["offset"] for p in parts if p["type"] == 1 and p["subtype"] == 0), None)
+        out = [{"name": "bootloader", "offset": ESP_BOOT_AT.get(chip, 0), "data": boot}, {"name": "partitions", "offset": 0x8000, "data": ptab}]
+        if ota_at is not None:        # "start the first app": without it a board that was updated over BLE could keep starting the old copy
+            core = Path(os.environ.get("PLATFORMIO_CORE_DIR") or Path.home() / ".platformio")
+            f = core / "packages" / "framework-arduinoespressif32" / "tools" / "partitions" / "boot_app0.bin"
+            if f.is_file():
+                out.append({"name": "boot_app0", "offset": ota_at, "data": f.read_bytes()})
+        out.append({"name": "firmware", "offset": app_at, "data": app})
+        return {"kind": "esp", "chip": ESP_CHIPS.get(chip, f"chip {chip}"), "parts": out, "app": app,
+                "ota": sum(1 for p in parts if p["type"] == 0 and p["subtype"] >= 0x10) >= 2}
+    return None

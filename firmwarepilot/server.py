@@ -248,6 +248,43 @@ def upload_project(pid: str, body: dict = Body(default={})):
     return {"task": new_task("upload", work)}
 
 
+@app.get("/api/projects/{pid}/image")
+def project_image(pid: str, env: str = "app", meta: bool = False):
+    """The built program for upload from the browser (Web Serial, UF2 drive) and update over BLE. Data is base64."""
+    import base64
+    d = project_dir(pid)
+    ini = (d / "platformio.ini").read_text("utf-8")
+    board = re.search(r"^board\s*=\s*(\S+)", ini, re.M)
+    try:
+        img = B.image(d, _env(d, env), board.group(1) if board else "")
+    except (OSError, ValueError) as e:
+        raise HTTPException(500, f"could not read the build: {e}")
+    if not img:
+        raise HTTPException(404, "Compile this program first.")
+    e64 = lambda x: base64.b64encode(x).decode("ascii")
+    plan = d / "plan.json"
+    out = {"kind": img["kind"], "project": pid, "env": env, "board": board.group(1) if board else ""}
+    if plan.is_file():
+        pl = json.loads(plan.read_text("utf-8"))
+        out["name"] = pl.get("design", "")
+        out["family"] = (pl.get("mcu") or {}).get("family", "")
+        out["streams"] = [{"id": p["stream"]["id"], "channels": p["stream"]["channels"], "rate_hz": p["stream"]["rate_hz"], "ref": p["ref"]}
+                          for p in pl.get("peripherals", []) if p.get("stream") and p.get("in_app")]
+    if img["kind"] == "esp":
+        out.update(chip=img["chip"], ota=img["ota"], size=len(img["app"]),
+                   parts=[{"name": p["name"], "offset": p["offset"], "size": len(p["data"])} for p in img["parts"]])
+        if not meta:
+            for p, q in zip(out["parts"], img["parts"]):
+                p["data"] = e64(q["data"])
+    else:
+        out.update(size=len(img["uf2"]), ble_update=bool(img.get("dfu")))
+        if not meta:
+            out["uf2"] = e64(img["uf2"])
+            if img.get("dfu"):
+                out["dfu"] = {"bin": e64(img["dfu"]["bin"]), "dat": e64(img["dfu"]["dat"])}
+    return out
+
+
 @app.get("/api/ports")
 def list_ports():
     return B.ports()
@@ -351,6 +388,14 @@ def add_lib(pid: str, body: dict = Body(...)):
 @app.get("/")
 def index():
     return FileResponse(ROOT / "web" / "index.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/{name}")
+def web_file(name: str):
+    """The other files of the page: live.html (Live data), esptool.js (upload from the browser)."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.(?:html|js|txt)", name) or not (ROOT / "web" / name).is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(ROOT / "web" / name, headers={"Cache-Control": "no-store"})
 
 
 @app.exception_handler(ValueError)

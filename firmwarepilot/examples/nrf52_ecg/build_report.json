@@ -48,37 +48,37 @@
    "step": "generate",
    "status": "ok",
    "detail": "14 files",
-   "t": 0.0
+   "t": 0.1
   },
   {
    "step": "llm",
    "status": "skipped",
    "detail": "offline mode: template code only",
-   "t": 0.0
+   "t": 0.1
   },
   {
    "step": "build",
    "status": "running",
    "detail": "app, attempt 1",
-   "t": 2.3
+   "t": 2.6
   },
   {
    "step": "build",
    "status": "ok",
-   "detail": "app: built, flash 15.7%",
-   "t": 47.1
+   "detail": "app: built, flash 16.0%",
+   "t": 108.6
   },
   {
    "step": "build",
    "status": "running",
    "detail": "selftest, attempt 1",
-   "t": 47.1
+   "t": 108.6
   },
   {
    "step": "build",
    "status": "ok",
    "detail": "selftest: built, flash 6.8%",
-   "t": 73.6
+   "t": 125.8
   }
  ],
  "ok": true,
@@ -91,12 +91,12 @@
    "size": {
     "ram": {
      "percent": 6.3,
-     "used": 14920,
+     "used": 15040,
      "total": 237568
     },
     "flash": {
-     "percent": 15.7,
-     "used": 127616,
+     "percent": 16.0,
+     "used": 129640,
      "total": 811008
     }
    },
@@ -140,6 +140,6 @@
   "src/main.cpp",
   "src/selftest.cpp"
  ],
- "seconds": 73.6,
+ "seconds": 125.8,
  "usage": null
 }

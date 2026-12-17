@@ -45,6 +45,23 @@ The IDE tab does what the Arduino IDE does, on the generated project or on a bla
 
 The server listens on 127.0.0.1 only, because it runs compilers and opens serial ports of the PC it runs on. Compile and upload need that local server; a page hosted on a website cannot reach a serial port through it.
 
+## Upload from the browser
+
+**Browser upload** in the IDE sends the last build from the browser itself (Chrome or Edge):
+- ESP32: over Web Serial with esptool-js (bootloader, partition table and program);
+- RP2040 and nRF52: as a UF2 file. The dialog restarts the board into its bootloader (1200 baud signal) and saves the file to the drive that appears.
+
+## Live data and update over BLE
+
+`web/live.html` (the **Live data** button in the IDE, in CircuitPilot's Firmware window, on pcbgo.site and in the PCBgo Android app):
+- connects to a board over BLE (Nordic UART Service) or USB serial, asks it to describe its streams, and plots each stream;
+- records to a CSV file;
+- updates the firmware over BLE. ESP32: the running firmware takes `firmware.bin` over the data link and checks it before it restarts. nRF52: the firmware's DFU service restarts the board into its bootloader, which takes the DFU package (`firmware.zip`).
+
+In a browser it uses Web Bluetooth and Web Serial. The PCBgo app has no Web Bluetooth in its WebView, so it offers the phone's own Bluetooth to the page (`android/.../BleBridge.java`). Demo shows the page without a board.
+
+Not tried on hardware yet: the plots, CSV, both update paths and the UF2 writer were tested against simulated boards.
+
 ## Examples
 
 `examples/` holds three generated projects, one per MCU family, made from the designs in `samples/`:

@@ -42,6 +42,34 @@ static void send_frame(DataStream &s) {
   s.seq++; s.n = 0;
 }
 
+// Answer to "describe the streams" (A6 10 over BLE, "?" over serial): the Live data page labels its plots with it.
+// BLE: A6 10 <id> <channels> <rate in 0.1 Hz, u16>, then one A6 11 <id> <channel> <name> per channel.
+// Serial: I,<id>,<channels>,<rate Hz>,<name>,<name>...
+static const char *const stream_names[] = {"ecg_raw", "temp_centi_c", "gx,gy,gz,ax,ay,az"};
+static void send_info() {
+  for (uint8_t i = 0; i < sizeof(streams) / sizeof(streams[0]); i++) {
+    DataStream &s = streams[i];
+    if (!s.read) continue;
+    uint16_t r = (uint16_t)(10000000UL / s.period_us);
+#if TRANSPORT_TEXT
+    Serial.print("I,"); Serial.print(s.id); Serial.print(","); Serial.print(s.channels); Serial.print(",");
+    Serial.print(r / 10.0f, 1); Serial.print(","); Serial.println(stream_names[i]);
+#else
+    uint8_t f[20] = {0xA6, 0x10, s.id, s.channels, (uint8_t)r, (uint8_t)(r >> 8)};
+    transport_write(f, 6);
+    const char *p = stream_names[i];
+    for (uint8_t c = 0; c < s.channels; c++) {
+      uint8_t k = 4;
+      f[1] = 0x11; f[3] = c;
+      while (*p && *p != ',' && k < 20) f[k++] = (uint8_t)*p++;
+      while (*p && *p != ',') p++;
+      if (*p == ',') p++;
+      transport_write(f, k);
+    }
+#endif
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_ECG_VDD, OUTPUT); digitalWrite(PIN_ECG_VDD, HIGH);   // switched supply on
@@ -76,4 +104,5 @@ void loop() {
     if (s.n && (s.period_us >= 100000UL || s.n + s.channels > FRAME_VALUES)) send_frame(s);
   }
   transport_poll();
+  if (transport_info_wanted()) send_info();
 }

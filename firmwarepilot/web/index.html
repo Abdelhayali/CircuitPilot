@@ -95,7 +95,9 @@
     <button class="b" id="bsave">Save</button>
     <button class="b p" id="bbuild">✓ Compile</button>
     <button class="b p" id="bup">→ Upload</button>
+    <button class="b" id="bweb" title="Upload from this browser: ESP32 over Web Serial, RP2040 and nRF52 as a UF2 file on the board's drive">⇪ Browser upload</button>
     <button class="b" id="bmon">Serial monitor</button>
+    <button class="b" id="blive" title="Plot the board's data streams (BLE or serial), record to CSV, update the firmware over BLE">Live data</button>
     <button class="b" id="bzip">Zip</button>
     <button class="b" id="bnew">New sketch</button>
   </div>
@@ -131,6 +133,16 @@
   <div class="row"><input type="text" id="lq" placeholder="search: neopixel, bme280, sdfat …" style="flex:1"><button class="b" id="lqgo">Search</button></div>
   <div class="list" id="llist"></div>
   <div class="row"><span class="sp" style="flex:1"></span><button class="b" onclick="dlib.close()">Close</button></div>
+</dialog>
+<dialog id="duf2">
+  <h2>Upload from the browser (UF2)</h2>
+  <p id="uf2what"></p>
+  <ol style="padding-left:20px">
+    <li>Put the board in bootloader mode: press <b>Restart into bootloader</b> and pick its serial port, or double-press the board's reset button (RP2040: hold BOOTSEL while plugging in). A drive appears on the PC.</li>
+    <li>Press <b>Save to the board's drive</b> and pick that drive. The board restarts with the new program.</li>
+  </ol>
+  <p id="uf2stat"></p>
+  <div class="row"><button class="b" id="uf2boot">Restart into bootloader</button><button class="b p" id="uf2save">Save to the board's drive</button><span class="sp" style="flex:1"></span><button class="b" onclick="duf2.close()">Close</button></div>
 </dialog>
 <dialog id="dnew">
   <h2>New sketch</h2>
@@ -289,6 +301,75 @@ async function job(kind, url, body) {
 }
 $('bbuild').onclick = () => job('Compile', `/api/projects/${cur.proj}/build`, { env: $('env').value });
 $('bup').onclick = () => job('Upload', `/api/projects/${cur.proj}/upload`, { env: $('env').value, port: $('port').value });
+
+// ---- upload from the browser: ESP32 over Web Serial (esptool-js), RP2040 / nRF52 as a UF2 file on the bootloader drive
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+let uf2 = null;
+async function builtImage(meta) {
+  if (cur.dirty && !(await save())) return null;
+  const url = `/api/projects/${cur.proj}/image?env=${encodeURIComponent($('env').value)}${meta ? '&meta=1' : ''}`;
+  try { return await api(url); }
+  catch (e) {
+    if (!/Compile/.test(e.message)) throw e;
+    await job('Compile', `/api/projects/${cur.proj}/build`, { env: $('env').value });      // not built yet
+    return await api(url);
+  }
+}
+$('bweb').onclick = async () => {
+  if (!cur.proj) return;
+  stopMonitor();
+  try {
+    const m = await builtImage(true);
+    if (!m) return;
+    if (m.kind === 'esp') {
+      if (!navigator.serial) return say('\nThis browser has no Web Serial. Use Chrome or Edge, or the Upload button.\n');
+      $('outtitle').textContent = 'Browser upload…'; say(`${m.chip}: pick the board's serial port in the browser's list.\n`, true);
+      const port = await navigator.serial.requestPort();
+      const img = await api(`/api/projects/${cur.proj}/image?env=${encodeURIComponent($('env').value)}`);
+      const { ESPLoader, Transport } = await import('/esptool.js');
+      const transport = new Transport(port, false);
+      try {
+        const loader = new ESPLoader({ transport, baudrate: 460800, terminal: { clean() {}, writeLine: t => say(t + '\n'), write: t => say(t) } });
+        say('Connected to ' + await loader.main() + '\n');
+        let last = -1;
+        await loader.writeFlash({
+          fileArray: img.parts.map(p => ({ data: unb64(p.data), address: p.offset })), flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: false, compress: true,
+          reportProgress: (i, w, t) => { const pc = Math.floor(100 * w / t / 10) * 10; if (pc !== last) { last = pc; say(`  ${img.parts[i].name} ${pc}%\n`); } },
+        });
+        await loader.after('hard_reset');
+        say('\nBrowser upload done. The board restarted.\n'); $('outtitle').textContent = 'Browser upload: ok';
+      } finally { try { await transport.disconnect(); } catch (_) {} }
+    } else {
+      const img = await api(`/api/projects/${cur.proj}/image?env=${encodeURIComponent($('env').value)}`);
+      uf2 = { data: unb64(img.uf2), name: `${cur.proj}-${$('env').value}.uf2` };
+      $('uf2what').textContent = `${uf2.name}, ${uf2.data.length} bytes.`; $('uf2stat').textContent = '';
+      $('uf2boot').style.display = navigator.serial ? '' : 'none';
+      $('duf2').showModal();
+    }
+  } catch (e) { if (e.name === 'SecurityError') say('\nPress Browser upload again to pick the port.\n'); else if (e.name !== 'NotFoundError') { say('\nBrowser upload failed: ' + e.message + '\n'); $('outtitle').textContent = 'Browser upload: failed'; } }
+};
+$('uf2boot').onclick = async () => {        // opening the port at 1200 baud and closing it is the "go to the bootloader" signal
+  try {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 1200 }); await port.setSignals({ dataTerminalReady: false }).catch(() => {}); await new Promise(r => setTimeout(r, 150)); await port.close();
+    $('uf2stat').textContent = 'Sent. Wait for the drive to appear, then save the file to it.';
+  } catch (e) { if (e.name !== 'NotFoundError') $('uf2stat').textContent = 'The board may already be in bootloader mode (' + e.message + ').'; }
+};
+$('uf2save').onclick = async () => {
+  if (!uf2) return;
+  try {
+    if (window.showSaveFilePicker) {
+      const h = await showSaveFilePicker({ suggestedName: uf2.name, types: [{ description: 'UF2 firmware', accept: { 'application/octet-stream': ['.uf2'] } }] });
+      const w = await h.createWritable();
+      try { await w.write(uf2.data); await w.close(); } catch (e) { if (!/NotFound|NoModification|InvalidState|network|disconnect/i.test(e.name + e.message)) throw e; }   // the drive vanishes when the board restarts
+      $('uf2stat').textContent = 'Saved. The board restarts with the new program.';
+    } else {
+      const a = document.createElement('a'); a.download = uf2.name; a.href = URL.createObjectURL(new Blob([uf2.data])); a.click();
+      $('uf2stat').textContent = 'Downloaded. Copy the file to the board\'s drive.';
+    }
+  } catch (e) { if (e.name !== 'AbortError') $('uf2stat').textContent = 'Could not save: ' + e.message; }
+};
+$('blive').onclick = () => window.open(`/live.html${cur.proj ? `?project=${encodeURIComponent(cur.proj)}&env=${encodeURIComponent($('env').value)}` : ''}`, 'fwlive');
 
 // ---- serial ports and monitor
 async function loadPorts() {

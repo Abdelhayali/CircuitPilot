@@ -60,25 +60,25 @@
    "step": "build",
    "status": "running",
    "detail": "app, attempt 1",
-   "t": 2.3
+   "t": 2.5
   },
   {
    "step": "build",
    "status": "ok",
-   "detail": "app: built, flash 2.2%",
-   "t": 27.2
+   "detail": "app: built, flash 2.3%",
+   "t": 32.0
   },
   {
    "step": "build",
    "status": "running",
    "detail": "selftest, attempt 1",
-   "t": 27.2
+   "t": 32.0
   },
   {
    "step": "build",
    "status": "ok",
    "detail": "selftest: built, flash 2.3%",
-   "t": 43.0
+   "t": 68.5
   }
  ],
  "ok": true,
@@ -95,8 +95,8 @@
      "total": 262144
     },
     "flash": {
-     "percent": 2.2,
-     "used": 45344,
+     "percent": 2.3,
+     "used": 47888,
      "total": 2093056
     }
    },
@@ -138,6 +138,6 @@
   "src/main.cpp",
   "src/selftest.cpp"
  ],
- "seconds": 43.0,
+ "seconds": 68.5,
  "usage": null
 }

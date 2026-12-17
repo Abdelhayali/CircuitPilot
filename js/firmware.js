@@ -40,8 +40,10 @@ const Firmware = (() => {
   }
   // the Arduino expression of one MCU pin, from its name on the schematic. todo: no number could be found
   function pinExpr(m, p) {
-    const toks = String(p.name).toUpperCase().split(/[\s\/,]+/).filter(Boolean), board = BOARDS.find(b => b.re.test(m.text));
-    for (const t of toks) if (/^[DA]\d{1,2}$/.test(t)) return { expr: t };
+    // names often carry several labels: "P0.02_A0_D0", "D4/SDA", "GPIO5 (D3)". whole: split at spaces, / and commas only
+    const name = String(p.name).toUpperCase().replace(/\bP([01])_(\d{2})\b/g, 'P$1.$2');
+    const whole = name.split(/[\s\/,]+/).filter(Boolean), toks = name.split(/[\s\/,_()|\[\]]+/).filter(Boolean), board = BOARDS.find(b => b.re.test(m.text));
+    for (const re of [/^D\d{1,2}$/, /^A\d{1,2}$/]) for (const t of toks) if (re.test(t)) return { expr: t };      // D before A: D0 and A0 can be one pin
     if (board) for (const t of toks) { const dn = Object.keys(board.map).find(k => board.map[k] === t); if (dn) return { expr: dn, note: t }; }
     if (AVR_RE.test(m.text)) for (const t of toks) {
       const b = /^P([BCD])([0-7])$/.exec(t); if (!b) continue;
@@ -52,8 +54,8 @@ const Firmware = (() => {
     }
     for (const t of toks) { const g = /(?:GPIO|GP|IO)(\d+)$/.exec(t); if (g) return { expr: g[1] }; }
     for (const t of toks) if (/^P[A-K]\d+$/.test(t)) return { expr: t };        // STM32duino pin names (PA5)
-    for (const t of toks) if (/^\d+$/.test(t)) return { expr: t };              // boards with numbered pins
-    const label = toks[0] || 'pin ' + p.num;
+    for (const t of whole) if (/^\d+$/.test(t)) return { expr: t };             // boards with numbered pins
+    const label = whole[0] || 'pin ' + p.num;
     return { expr: '0', note: `no Arduino name for "${label}": set the number from the board pinout`, todo: true };
   }
   // the generated header and its pin list

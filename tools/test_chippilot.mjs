@@ -40,6 +40,9 @@ const bad = C.summary({ timing__setup__ws: -1.5, timing__hold__ws: -0.1, magic__
 ok(!bad.clean && bad.problems.length === 4 && /misses by 1\.50 ns/.test(bad.problems[0]) && Math.abs(bad.fmax - 1000 / 6.5) < 1e-6, 'findings ' + JSON.stringify(bad.problems));
 ok(C.summary({}, {}).clean && C.summary(null, null).cells === null, 'no figures');
 ok(C.summary({ timing__setup__ws: '3.5' }, { period: 10 }).setup === 3.5, 'figures as text');
+const nc = C.summary({ timing__setup__ws: 2.7, timing__hold__ws: -6.8, design__instance__count: 132 }, { period: 20, clock: '' });
+ok(nc.fmax === undefined && nc.setup === null && nc.hold === null && nc.clean, 'a design without a clock shows no clock figures');
+ok(C.summary({ timing__setup__ws: 2.7 }, { period: 20, clock: 'clk' }).fmax > 57, 'with a clock it does');
 // progress
 const p0 = C.progress({ steps: [] }); ok(p0.label === 'Starting' && p0.done === 0, 'progress start');
 const p1 = C.progress({ steps: ['01-verilator-lint', '05-yosys-synthesis', '13-openroad-floorplan', '27-openroad-globalplacement'] });

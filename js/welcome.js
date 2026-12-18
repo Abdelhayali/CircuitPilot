@@ -8,6 +8,12 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.18.4', date: '2026-12-18', items: [
+      '▣ ChipPilot (experimental), chip design: write Verilog, simulate it and get a GDS layout. Run testbench simulates the design with Icarus Verilog and shows PASS or FAIL with the waveforms; Add a testbench writes a first one for your module. Build GDS runs the free LibreLane flow (Yosys, OpenROAD, Magic, KLayout) on an open process (SkyWater 130 nm, GF 180 nm or IHP 130 nm) and shows the cell count, die size, fastest clock, power, the rule checks and the layout, which you can pan, zoom and switch layer by layer. Check only stops after synthesis. It all runs on your PC. One click on Set up installs everything: the Windows app downloads the chip tools itself (1.5 GB, 5.5 GB on disk, plus 1 to 2 GB per process); no Docker and no other program is needed (on Mac and Linux, python server.py uses Docker). The layout viewer also opens any GDS file, on the website and the phone too. How to use: 🧭 Tools → ChipPilot → pick an example or paste your Verilog → Run testbench → Build GDS',
+      '▣ ChipPilot, AI assistant: describe the chip in the chat box and the assistant writes the Verilog and a testbench, runs the simulation, reads the errors, fixes them and builds the layout; it asks before a long full-chip build. It uses the AI model you connected with 🔑 AI keys. Claude and other AI programs can do the same through the MCP server: chip_set_design, chip_simulate, chip_build, chip_job',
+      '▣ ChipPilot, full chip: choose Build → Full chip and the tool puts a pad ring around your design on the IHP 130 nm process: one IO pad per pin (an inout port becomes an analog pad), core and IO supply pads, corner cells, a 70 µm bond pad on every pad, the core power ring, metal fill and the seal ring. The sign-off checks run and are listed: layout rules with the foundry’s KLayout deck, LVS, antenna, metal density (Magic’s rule check is optional, it is slow on pads). A full chip takes much longer than a core block',
+      '▣ ChipPilot, your own files: My own process (folder) builds with a process (PDK) of yours, with your standard cell and IO libraries. My files folder brings your own cells, IO cells, seal ring script and analog blocks into the build; an own block (GDS and LEF, for example an analog block drawn in KLayout or Magic) is placed in the chip at the position you give. Extra LibreLane settings takes any flow variable as JSON',
+    ]},
     { v: '2026.12.18', date: '2026-12-18', items: [
       '💾 A new saving system. Your projects on this PC and in your GitHub repository are now kept the same by one set of rules. If only one side changed, that side is copied. If both changed, nothing is overwritten: the project shows ⚠ two versions in ▤ Projects and you choose Keep mine, Use GitHub’s or Keep both. A rename no longer makes a second folder, and a deleted project no longer comes back. How to use: ⌥ GitHub → tick “Keep in sync automatically” (on by default); it syncs at start, when you come back to the window and every ten minutes',
       '🗑 A delete now travels: delete a project on one PC and the next sync removes it from GitHub and moves it to Deleted projects on your other PCs. It stays in Deleted projects and in the GitHub history, and an edit made after the delete wins over the delete. More than two deletes in one sync ask you first',
@@ -19,10 +25,6 @@ const Welcome = (() => {
       '🔋 PowerPilot, battery life. It lists every part that draws current (typical figures you can edit, LEDs and dividers worked out from the schematic), takes the share of time asleep, sampling and transmitting, and gives the average current and the battery life, with what would help most and how many days each change gives. The Measure tab reads a USB current meter (an INA219 on any Arduino board; the sketch is included) and shows the real current',
       '💲 CostPilot, cost per unit at 10, 100 and 1000 pieces: parts (live JLCPCB price breaks when the Windows app has API keys, else an estimate marked ≈), board, assembly, case, battery, shipping and duty, and which lines drive the cost. Board and assembly figures are estimates you can replace with your quote',
       '📱 AppPilot, a phone or web app for your device under your own name: live plots, recording to CSV and firmware update over BLE, with your colours, icon and stream names. It shows a live preview and downloads the app as a folder you can host on any HTTPS site and add to a phone’s home screen. The app’s settings are its own (plot window, units, colours); it does not change settings on the device yet',
-      '▣ ChipPilot (experimental), chip design: write Verilog, simulate it and get a GDS layout. Run testbench simulates the design with Icarus Verilog and shows PASS or FAIL with the waveforms; Add a testbench writes a first one for your module. Build GDS runs the free LibreLane flow (Yosys, OpenROAD, Magic, KLayout) on an open process (SkyWater 130 nm, GF 180 nm or IHP 130 nm) and shows the cell count, die size, fastest clock, power, the rule checks and the layout, which you can pan, zoom and switch layer by layer. Check only stops after synthesis. It all runs on your PC. One click on Set up installs everything: the Windows app downloads the chip tools itself (1.5 GB, 5.5 GB on disk, plus 1 to 2 GB per process); no Docker and no other program is needed (on Mac and Linux, python server.py uses Docker). The layout viewer also opens any GDS file, on the website and the phone too. How to use: 🧭 Tools → ChipPilot → pick an example or paste your Verilog → Run testbench → Build GDS',
-      '▣ ChipPilot, AI assistant: describe the chip in the chat box and the assistant writes the Verilog and a testbench, runs the simulation, reads the errors, fixes them and builds the layout; it asks before a long full-chip build. It uses the AI model you connected with 🔑 AI keys. Claude and other AI programs can do the same through the MCP server: chip_set_design, chip_simulate, chip_build, chip_job',
-      '▣ ChipPilot, full chip: choose Build → Full chip and the tool puts a pad ring around your design on the IHP 130 nm process: one IO pad per pin (an inout port becomes an analog pad), core and IO supply pads, corner cells, a 70 µm bond pad on every pad, the core power ring, metal fill and the seal ring. The sign-off checks run and are listed: layout rules with the foundry’s KLayout deck, LVS, antenna, metal density (Magic’s rule check is optional, it is slow on pads). A full chip takes much longer than a core block',
-      '▣ ChipPilot, your own files: My own process (folder) builds with a process (PDK) of yours, with your standard cell and IO libraries. My files folder brings your own cells, IO cells, seal ring script and analog blocks into the build; an own block (GDS and LEF, for example an analog block drawn in KLayout or Magic) is placed in the chip at the position you give. Extra LibreLane settings takes any flow variable as JSON',
     ]},
     { v: '2026.12.17', date: '2026-12-17', items: [
       '🧩 FirmwarePilot: starter firmware from your board. It reads the netlist and BOM, makes the pin map, a driver for each sensor it knows, BLE or USB data streaming and a self-test that prints PASS / FAIL for every rail, bus and sensor. How to use: </> Firmware → Compile & upload; pick the MCU type (ESP32-C3, RP2040, nRF52), type a goal such as “stream ECG over BLE at 250 Hz”, then Generate firmware',
@@ -178,7 +180,9 @@ const Welcome = (() => {
     el.innerHTML = `<div class="dlg wel-dlg">
       <div class="wel-3d"><div class="wel-stage" id="welStage"><div class="wel-load muted small">Loading the 3D model…</div></div>
         <div class="wel-ctl"><small>Closed</small><input type="range" id="welT" min="0" max="100" value="0" title="Drag to take the ECG node apart"><small>Apart</small></div>
-        <div class="wel-cap muted small">A chest ECG node made in CircuitPilot (XIAO nRF52840, ECG front end, gold skin electrodes): schematic → PCB → enclosure, all in one project. Drag to turn it.</div></div>
+        <div class="wel-film hidden" id="welFilm"></div>
+        <div class="wel-cap muted small" id="welCap">A chest ECG node made in CircuitPilot (XIAO nRF52840, ECG front end, gold skin electrodes): schematic → PCB → enclosure, all in one project. Drag to turn it.</div>
+        <div class="seg wel-media" id="welMedia"><button data-m="pcb" class="on" title="The 3D model of a board made in CircuitPilot">PCB design</button><button data-m="chip" title="A short film: a chip from one sentence, with ChipPilot">▶ Chip design</button></div></div>
       <div class="wel-side">
         <div class="row-h"><h2 id="welTitle">Welcome to CircuitPilot</h2><button id="welClose" title="Close">✕</button></div>
         <p class="small" style="margin:4px 0 8px">Describe a circuit and the AI copilot picks real parts, draws the schematic, lays out and routes the PCB, designs the enclosure and orders it from JLCPCB — you can edit everything by hand.</p>
@@ -191,13 +195,36 @@ const Welcome = (() => {
     $('#welClose').onclick = $('#welSkip').onclick = () => close();
     $('#welTour').onclick = () => { close(true); tour(); };
     $('#welFb').onclick = () => { feedback(); };
+    $('#welMedia').onclick = e => { const b = e.target.closest('button[data-m]'); if (b) media(b.dataset.m); };
     $('#welT').oninput = e => { if (demo) { demo.manual = performance.now(); demo.t = +e.target.value / 100; } };
+  }
+  // the announcement of the newest tool: a short film, loaded from the website only when Play is pressed
+  const VIDEO = { src: 'https://pcbgo.site/docs/media/chippilot-demo.mp4', poster: 'https://pcbgo.site/docs/media/chippilot-demo.jpg',
+    title: 'New: ChipPilot, from a sentence to a chip layout', text: 'Asked for a 145 MHz ring oscillator, the assistant writes the Verilog and a testbench, simulates it, and the tool builds the full chip with IO pads, bond pads and seal ring, then checks it (DRC, LVS). The build is shown speeded up; in this film the assistant’s answers were prepared; the simulation, the build and the checks are real. 🧭 Tools → ChipPilot.' };
+  function videoHtml() {
+    return `<div class="wel-ver cur" style="margin-bottom:10px"><b>${esc(VIDEO.title)}</b> <button class="small" onclick="Welcome.media && Welcome.media('chip')">▶ Watch the film</button><div class="small muted" style="margin-top:4px">${esc(VIDEO.text)}</div></div>`;
+  }
+  // the left side: the 3D model of a board (default) or the film of a chip being made
+  const CAP_PCB = 'A chest ECG node made in CircuitPilot (XIAO nRF52840, ECG front end, gold skin electrodes): schematic → PCB → enclosure, all in one project. Drag to turn it.';
+  function media(m) {
+    if (!el) return;
+    const chip = m === 'chip', film = $('#welFilm');
+    el.querySelectorAll('#welMedia button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+    $('#welStage').classList.toggle('hidden', chip); el.querySelector('.wel-ctl').classList.toggle('hidden', chip); film.classList.toggle('hidden', !chip);
+    if (chip) {
+      if (!film.firstChild) film.innerHTML = `<video controls playsinline preload="metadata" poster="${esc(VIDEO.poster)}" src="${esc(VIDEO.src)}"></video>`;
+      const v = film.querySelector('video'); try { const p = v.play(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
+      $('#welCap').textContent = 'ChipPilot: asked for a 145 MHz ring oscillator, it writes the Verilog, simulates it and builds the full chip with IO pads and seal ring, DRC and LVS clean. The build is shown 60x faster. 🧭 Tools → ChipPilot.';
+    } else {
+      const v = film.querySelector('video'); if (v) v.pause();
+      $('#welCap').textContent = CAP_PCB;
+    }
   }
   function tab(t) {
     el.querySelectorAll('.wel-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
     const seen = store.get('cp.seenVersion');
     $('#welBody').innerHTML = t === 'why' ? whyHtml() : t === 'new'
-      ? '<div style="text-align:right;margin-bottom:6px"><button class="small" onclick="window.CPUpdate && CPUpdate.check()">⬆ Check for updates</button></div>' + CHANGELOG.map((c, i) => `<div class="wel-ver${i === 0 ? ' cur' : ''}"><b>v${esc(c.v)}</b> <span class="muted small">${esc(c.date)}</span>${i === 0 ? ' <span class="badge basic">latest</span>' : seen && c.v > seen ? ' <span class="badge basic">new for you</span>' : ''}<ul>${c.items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('')
+      ? '<div style="text-align:right;margin-bottom:6px"><button class="small" onclick="window.CPUpdate && CPUpdate.check()">⬆ Check for updates</button></div>' + videoHtml() + CHANGELOG.map((c, i) => `<div class="wel-ver${i === 0 ? ' cur' : ''}"><b>v${esc(c.v)}</b> <span class="muted small">${esc(c.date)}</span>${i === 0 ? ' <span class="badge basic">latest</span>' : seen && c.v > seen ? ' <span class="badge basic">new for you</span>' : ''}<ul>${c.items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('')
       : `<ol class="wel-steps">
           <li><b>Connect an AI</b> — CircuitPilot's free AI (sign in with GitHub, no key) or your own key: Gemini, Claude, OpenAI, Ollama …</li>
           <li><b>New project</b>, then tell the copilot what to build, e.g. <i>“ESP32-C3 with USB-C, LiPo charger and a status LED”</i></li>
@@ -240,6 +267,7 @@ const Welcome = (() => {
     tab(t); el.classList.remove('hidden'); startDemo();
   }
   function close(toTour) {
+    try { const v = el && el.querySelector('#welFilm video'); if (v) v.pause(); } catch (e) { }
     if (!el || el.classList.contains('hidden')) return;
     el.classList.add('hidden'); stopDemo();
     store.set('cp.welcome', '1'); store.set('cp.seenVersion', VERSION);
@@ -440,6 +468,6 @@ const Welcome = (() => {
     const fb = $('#btnFeedback'); if (fb) fb.onclick = feedback;
     const nw = $('#btnNews'); if (nw) nw.onclick = () => open('start');
   }
-  return { init, start, open, close, tour, feedback, busy, after: fn => { afterClose.push(fn); }, VERSION, CHANGELOG };
+  return { init, start, open, close, media, tour, feedback, busy, after: fn => { afterClose.push(fn); }, VERSION, CHANGELOG };
 })();
 if (typeof window !== 'undefined') window.Welcome = Welcome;

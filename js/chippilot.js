@@ -334,10 +334,12 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
     };
     const bb = /([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(String(m.design__die__bbox || ''));
     if (bb) { o.w = +bb[3] - +bb[1]; o.h = +bb[4] - +bb[2]; if (o.dieArea == null) o.dieArea = o.w * o.h; }
-    if (period > 0 && setup != null && period - setup > 0) o.fmax = 1000 / (period - setup);   // MHz (period in ns)
+    o.clocked = !job || job.clock !== '';              // a design without a clock is timed against a made-up one: those figures say nothing
+    if (!o.clocked) o.setup = o.hold = null;
+    if (o.clocked && period > 0 && setup != null && period - setup > 0) o.fmax = 1000 / (period - setup);   // MHz (period in ns)
     o.problems = [];
-    if (setup != null && setup < 0) o.problems.push(`Too slow for the clock: the slowest path misses by ${(-setup).toFixed(2)} ns. Use a longer clock period${o.fmax ? ' (it reaches about ' + o.fmax.toFixed(1) + ' MHz)' : ''} or shorten the logic between flip-flops.`);
-    if (hold != null && hold < 0) o.problems.push(`Hold time is missed by ${(-hold).toFixed(2)} ns on at least one path.`);
+    if (o.clocked && setup != null && setup < 0) o.problems.push(`Too slow for the clock: the slowest path misses by ${(-setup).toFixed(2)} ns. Use a longer clock period${o.fmax ? ' (it reaches about ' + o.fmax.toFixed(1) + ' MHz)' : ''} or shorten the logic between flip-flops.`);
+    if (o.clocked && hold != null && hold < 0) o.problems.push(`Hold time is missed by ${(-hold).toFixed(2)} ns on at least one path.`);
     for (const [v, what] of [[o.drc, 'layout rule errors (Magic)'], [o.kdrc, 'layout rule errors (KLayout)'], [o.routeDrc, 'routing errors'], [o.lvs, 'differences between layout and netlist (LVS)'], [o.antenna, 'nets with an antenna violation'], [o.kantenna, 'antenna errors (KLayout)'], [o.density, 'metal density errors'], [o.xor, 'differences between the two GDS writers']]) if (v) o.problems.push(`${v} ${what}.`);
     if (o.slew) o.problems.push(`${o.slew} pins switch too slowly (slew limit).`);
     o.clean = !o.problems.length;

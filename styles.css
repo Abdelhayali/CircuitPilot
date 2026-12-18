@@ -205,6 +205,11 @@ button.copy:hover { color: var(--fg, inherit); border-color: var(--muted); }
 .wel-ctl small { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; opacity: .8; }
 .wel-ctl input { width: 55%; }
 .wel-cap { text-align: center; color: #aab !important; }
+.wel-film { flex: 1; min-height: 340px; display: flex; align-items: center; justify-content: center; }
+.wel-film.hidden { display: none; }
+.wel-film video { width: 100%; max-height: 100%; border-radius: 8px; background: #0b0d12; }
+.wel-media { align-self: center; margin-top: 6px; }
+@media (max-width: 760px) { .wel-film { min-height: 200px; } }
 .wel-side { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .wel-tabs { align-self: flex-start; margin-bottom: 8px; }
 .wel-body { flex: 1; overflow: auto; min-height: 120px; padding-right: 4px; }

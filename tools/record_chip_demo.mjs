@@ -27,7 +27,7 @@ ws.addEventListener('message', e => {
   if (m.method === 'Page.screencastFrame') {
     const now = Date.now(), name = String(++nFrames).padStart(6, '0') + '.jpg';
     fs.writeFileSync(path.join(frames, name), Buffer.from(m.params.data, 'base64'));
-    if (list.length) list[list.length - 1].d = Math.min(2.5, Math.max(0.02, (now - lastT) / 1000 / list[list.length - 1].speed));
+    if (list.length) list[list.length - 1].d = Math.min(2.5 * (list[list.length - 1].speed > 1 ? 0.4 : 1), (now - lastT) / 1000 / list[list.length - 1].speed);
     list.push({ name, speed, d: 0.5 }); lastT = now;
     send('Page.screencastFrameAck', { sessionId: m.params.sessionId });
   }
@@ -47,7 +47,7 @@ const answers = `[
 ]`;
 try {
   await send('Runtime.enable'); await send('Page.enable');
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cp.welcome.seen', '9999'); localStorage.setItem('cp.github.auto', ''); } catch (e) { } window.confirm = () => true; window.alert = () => { }; window.prompt = (q, d) => d;` });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cp.welcome.seen', '9999'); localStorage.setItem('cp.github.auto', ''); } catch (e) { } window.confirm = () => true; window.alert = () => { }; window.prompt = (q, d) => d; addEventListener('DOMContentLoaded', () => { const s = document.createElement('style'); s.textContent = '#updBar { display: none !important } .pilot-main { padding-bottom: 420px !important }'; document.head.appendChild(s); });` });
   await send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
   await until(`typeof Projects !== 'undefined' && Projects.online === true && typeof Pilots !== 'undefined' && Pilots.tools.some(t => t.id === 'chip')`, 'the page');
@@ -68,10 +68,10 @@ try {
   await sleep(900); await ev(`document.querySelector('#cpSend').click()`);
   // 3. the Verilog arrives, the testbench runs
   await until(`/wrote ring_osc\\.v/.test(document.querySelector('#cpChat').innerText)`, 'the Verilog', 30000);
-  await caption('The assistant writes the Verilog and a testbench'); await sleep(2500);
-  await show('#cpTabs', 'start', 900); await sleep(2600);
+  await caption('The assistant writes the Verilog and a testbench'); await sleep(2000);
+  await show('#cpTabs', 'start', 900); await sleep(2200);
   await until(`/Passed|failure|compile/i.test(document.querySelector('#cpSimOut').innerText)`, 'the simulation', 90000);
-  await caption('The testbench runs in the simulator'); await show('#cpSimOut', 'start', 900); await sleep(4200);
+  await caption('The testbench runs in the simulator: 143.9 MHz'); await show('#cpSimOut', 'start', 900); await sleep(3800);
   // 4. the build, speeded up
   await until(`/Building|Check/i.test(document.querySelector('#cpRun').innerText)`, 'the build to start', 60000);
   await show('#cpChatCard', 'start', 700); await caption('Simulation passed: it builds the full chip'); await sleep(3500);
@@ -81,22 +81,24 @@ try {
   await caption('', 1); await sleep(600);
   // 5. the results
   await until(`/finished and every check|Stopped/.test(document.querySelector('#cpChat').innerText)`, 'the last answer', 60000);
-  await caption('The chip is built: every check is clean'); await show('#cpOut', 'start', 900); await sleep(5200);
-  await show('#cpChatCard', 'start', 800); await ev(`(() => { const c = document.querySelector('#cpChat'); c.scrollTop = c.scrollHeight; })()`); await sleep(5200);
+  await caption('The chip is built: DRC, LVS, antenna and density are clean'); await show('#cpOut', 'start', 900); await sleep(5000);
+  await show('#cpChatCard', 'start', 800); await ev(`(() => { const c = document.querySelector('#cpChat'); c.scrollTop = c.scrollHeight; })()`); await sleep(4500);
   // 6. the layout
   await caption('The layout: pads, bond pads, power ring, seal ring');
-  await ev(`document.querySelector('#cpOut [data-gdsview]').click()`);
-  await until(`!!document.querySelector('#cpView canvas')`, 'the viewer', 120000); await sleep(1200);
+  speed = 8; await ev(`document.querySelector('#cpOut [data-gdsview]').click()`);
+  await until(`!!document.querySelector('#cpView canvas')`, 'the viewer', 120000); await sleep(1200); speed = 1;
   await show('#cpView', 'start', 900); await sleep(4200);
   const box = await ev(`(() => { const r = document.querySelector('#cpView canvas').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   await caption('Zoom in: 131 stages of the ring in the core');
-  for (let i = 0; i < 26; i++) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY: -90 }); await sleep(170); }
+  for (let i = 0; i < 30; i++) { await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY: -90 }); await sleep(170); }
   await sleep(3800);
   await ev(`document.querySelector('#cpView .gv-fit').click()`); await caption('ChipPilot  ·  Verilog, simulation, full chip GDS  ·  pcbgo.site'); await sleep(4200);
   await send('Page.stopScreencast'); await sleep(500);
   if (list.length) list[list.length - 1].d = 1.5;
-  fs.writeFileSync(path.join(out, 'frames.txt'), list.map(f => `file 'frames/${f.name}'\nduration ${f.d.toFixed(3)}`).join('\n') + `\nfile 'frames/${list[list.length - 1].name}'\n`);
-  console.log(list.length + ' frames, ' + list.reduce((a, f) => a + f.d, 0).toFixed(1) + ' s');
+  // at most 30 frames a second: frames closer together are dropped, their time goes to the one kept
+  const kept = []; let acc = 0; for (const f of list) { acc += f.d; if (acc >= 1 / 30) { kept.push({ name: f.name, d: acc }); acc = 0; } }
+  fs.writeFileSync(path.join(out, 'frames.txt'), kept.map(f => `file 'frames/${f.name}'\nduration ${f.d.toFixed(4)}`).join('\n') + `\nfile 'frames/${kept[kept.length - 1].name}'\n`);
+  console.log(list.length + ' frames, ' + kept.length + ' kept, ' + list.reduce((a, f) => a + f.d, 0).toFixed(1) + ' s');
   const r = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', 'frames.txt', '-vf', 'fps=30,format=yuv420p', '-c:v', 'libx264', '-preset', 'slow', '-crf', '24', '-movflags', '+faststart', 'chippilot-demo.mp4'], { cwd: out, encoding: 'utf8' });
   console.log(r.status === 0 ? 'video: ' + path.join(out, 'chippilot-demo.mp4') + ' ' + (fs.statSync(path.join(out, 'chippilot-demo.mp4')).size / 1e6).toFixed(1) + ' MB' : 'ffmpeg failed: ' + r.stderr);
 } catch (e) { console.log('FAILED ' + (e.stack || e)); try { const s = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(out, 'failed.png'), Buffer.from(s.result.data, 'base64')); } catch (x) { } process.exitCode = 1; }

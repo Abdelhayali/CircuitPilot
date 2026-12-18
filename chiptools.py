@@ -24,6 +24,7 @@ Every build is a folder in <data>/chip/runs/<id>/ with the sources, the log and 
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -140,7 +141,7 @@ def _mnt(path):
     return "/mnt/" + m.group(1).lower() + ("/" + m.group(2).replace("\\", "/") if m.group(2) else "")
 
 
-def _argv(name, mounts, cwd, script):
+def _argv(name, mounts, cwd, script, image=None):
     """the command that runs `script` (sh) in the tools' Linux, with Windows folders seen at fixed places:
     mounts {"/work": folder, "/user": folder ...}. Read-only for everything but /work and /sim under Docker."""
     if _engine()["how"] == "wsl":
@@ -150,7 +151,7 @@ def _argv(name, mounts, cwd, script):
     args = [_docker(), "run", "--rm", "--name", name, "-v", PDK_VOLUME + ":/pdk"]
     for m, p in mounts.items():
         args += ["-v", p + ":" + m + ("" if m in ("/work", "/sim") else ":ro")]
-    return args + ["-w", cwd, IMAGE, "sh", "-c", script]
+    return args + ["-w", cwd, image or IMAGE, "sh", "-c", script]
 
 
 def _engine(fresh=False):
@@ -172,6 +173,8 @@ def _engine(fresh=False):
             if v["image"]:
                 v["how"] = "docker"
     v["ready"] = bool(v["how"])
+    v["analog"] = (v["how"] == "wsl" and os.path.exists(os.path.join(WSL_DIR, "analog.json"))) or \
+                  (v["how"] == "docker" and _call(["image", "inspect", "--format", "{{.Id}}", ANALOG_IMAGE], 8)[0] == 0)
     # what set-up needs first: Windows without WSL (and without a working Docker) has to turn WSL on once
     v["need"] = "" if v["ready"] or v["wsl"] or not v["windows"] else "wsl"
     _cache.update(t=time.time(), v=v)
@@ -181,7 +184,8 @@ def _engine(fresh=False):
 def status():
     j = _state["job"]
     return dict(_engine(), setting_up=_state["setting_up"], error=_state["error"], log=_state["log"][-1500:], image_name=IMAGE, progress=_state.get("progress") or 0,
-                busy=bool(j and _job_state(j) == "running"), job=j, runs_dir=RUNS, pdks=sorted(PDKS))
+                busy=bool(j and _job_state(j) == "running"), job=j, runs_dir=RUNS, pdks=sorted(PDKS),
+                analog_defaults={"conditions": A_COND, "targets": A_TARGETS, "tests": A_TEST_NAMES})
 
 
 def enable_wsl():
@@ -711,6 +715,8 @@ def build(b):
             flow_args = ["--pdk-root", "/pdk", "--pdk", pdk, "--scl", PDKS[pdk]]
         if folder:
             mounts["/user"] = folder
+        if os.path.isdir(BLOCKS) and "/blocks/" in json.dumps(b.get("extra") or {}):
+            mounts["/blocks"] = BLOCKS           # analog blocks made by ChipPilot
         flow_args += ["--run-tag", "run", "--overwrite"] + (["--to", STOP_AT[to]] if to else []) + ["config.json"]
         args = _argv("cp-chip-" + jid, mounts, "/work", prelude + "librelane " + " ".join(flow_args))
         log = open(os.path.join(d, "log.txt"), "w", encoding="utf-8", errors="replace")
@@ -1002,8 +1008,733 @@ def sim(b):
         _sim_lock.release()
 
 
+# ---------- analog: SPICE simulation with the process' own device models ----------
+# ngspice and the model compiler are not in the LibreLane image. Set-up adds them to the same private Linux:
+# ngspice from the Nix package set (the image carries nix), OpenVAF-reloaded as its published program, and the
+# IHP transistor models (PSP 103.6, written in Verilog-A) compiled once on this PC.
+ANALOG_IMAGE = "circuitpilot-chip-analog:1"
+NIXPKGS = "github:NixOS/nixpkgs/b6018f87da91d19d0ab4cf979885689b469cdd41"      # nixos-25.11: ngspice 45
+OPENVAF_URL = "https://fides.fe.uni-lj.si/openvaf/download/openvaf-reloaded-20260616-linux_x64.tar.gz"
+OPENVAF_SHA = "bd4854a6e5b55f1c64a0b853d90216d1e3961d2f6d3ac572125597d28b867301"
+IHP_PDK = "c4b8b4e5e7a05f375cca3815d51b3a37721fbf5c"       # the version LibreLane 3.0.17 uses
+IHP_MODELS = "/pdk/ihp-sg13g2/libs.tech/ngspice/models"
+ANALOG_SETUP = r"""set -e
+A=/opt/analog
+N='%(nix)s'
+rm -rf $A; mkdir -p $A/osdi $A/ov
+if [ ! -d %(models)s ]; then
+  echo "Downloading the IHP process files…"
+  ciel enable --pdk-root /pdk --pdk-family ihp-sg13g2 %(pdk)s > $A/ciel.log 2>&1 || { tail -5 $A/ciel.log; exit 1; }
+fi
+p() { nix build --no-link --print-out-paths "$N#$1" 2>>$A/nix.log | grep -v -- '-man$' | head -1; }
+echo "Downloading ngspice…"
+NG=$(p ngspice)
+if [ ! -x "$NG/bin/ngspice" ]; then tail -5 $A/nix.log; echo "ngspice could not be downloaded"; exit 1; fi
+G=$(p glibc.out); L=$(p stdenv.cc.cc.lib); B=$(p binutils); Z=$(p zlib.out); S=$(p zstd.out); C=$(p ncurses.out)
+echo "Downloading the model compiler (OpenVAF-reloaded)…"
+curl -fsSL --retry 3 -o $A/ov.tgz '%(ov)s'
+echo "%(sha)s  $A/ov.tgz" | sha256sum -c - > /dev/null
+tar xzf $A/ov.tgz -C $A/ov; rm -f $A/ov.tgz
+printf '#!/bin/sh\nPATH=%%s/bin:$PATH exec %%s/lib/ld-linux-x86-64.so.2 --library-path %%s/lib:%%s/lib:%%s/lib:%%s/lib:%%s/lib %%s/ov/openvaf-r "$@"\n' $B $G $G $L $Z $S $C $A > $A/openvaf
+printf '#!/bin/sh\nexec %%s/bin/ngspice "$@"\n' $NG > $A/ngspice
+chmod 755 $A/openvaf $A/ngspice
+echo "Compiling the IHP transistor models (about a minute)…"
+cd /pdk/ihp-sg13g2/libs.tech/verilog-a
+for m in psp103/psp103 psp103/psp103_nqs r3_cmc/r3_cmc mosvar/mosvar; do
+  $A/openvaf -D__NGSPICE__ -o $A/osdi/${m##*/}.osdi $m.va >> $A/ov.log 2>&1 || { tail -5 $A/ov.log; exit 1; }
+done
+printf 'set ngbehavior=hsa\nset noinit\nosdi %%s/osdi/psp103.osdi\nosdi %%s/osdi/psp103_nqs.osdi\nosdi %%s/osdi/r3_cmc.osdi\nosdi %%s/osdi/mosvar.osdi\n' $A $A $A $A > $A/spiceinit
+$A/ngspice -v | grep -m1 -i "ngspice-"
+echo ok > $A/ready
+"""
+
+
+def _stream(args, timeout=3600):
+    """run a command, its output into the set-up log; returns its exit code"""
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+    end = time.time() + timeout
+    for raw in p.stdout:
+        line = raw.decode("utf-8", "replace")
+        if not line.startswith(("wsl: ", "<3>WSL")) and "repl-flake" not in line:
+            _log(line)
+        if time.time() > end:
+            p.kill()
+            break
+    return p.wait()
+
+
+def _analog_setup():
+    try:
+        e = _engine(True)
+        if not e["ready"]:
+            raise RuntimeError("set up the chip tools first")
+        script = ANALOG_SETUP % {"nix": NIXPKGS, "models": IHP_MODELS, "pdk": IHP_PDK, "ov": OPENVAF_URL, "sha": OPENVAF_SHA}
+        _log("Adding the analog tools: ngspice and the IHP device models (about 450 MB, once)…\n")
+        if e["how"] == "wsl":
+            try:
+                os.remove(os.path.join(WSL_DIR, "analog.json"))
+            except OSError:
+                pass
+            if _stream(_wsl_argv("mkdir -p /pdk; " + script)) != 0:
+                raise RuntimeError("the analog tools could not be added (see the log); check the internet connection and try again")
+            with open(os.path.join(WSL_DIR, "analog.json"), "w", encoding="utf-8") as f:
+                json.dump({"nixpkgs": NIXPKGS, "openvaf": OPENVAF_URL, "t": int(time.time())}, f)
+        else:
+            name = "cp-chip-analog-setup"
+            _call(["rm", "-f", name], 30)
+            rc = _stream([_docker(), "run", "--name", name, "-v", PDK_VOLUME + ":/pdk", IMAGE, "sh", "-c", script])
+            if rc == 0:
+                rc = _call(["commit", name, ANALOG_IMAGE], 900)[0]
+            _call(["rm", "-f", name], 60)
+            if rc != 0:
+                raise RuntimeError("the analog tools could not be added (see the log); check the internet connection and try again")
+        _log("The analog tools are ready.\n")
+    except Exception as e:
+        _state["error"] = str(e)
+        _log(f"\n{e}\n")
+    finally:
+        _state["setting_up"] = False
+        _state["progress"] = 0
+        _cache["t"] = 0
+
+
+def analog_setup():
+    with _lock:
+        if not _state["setting_up"]:
+            _state.update(setting_up=True, error="", log="", progress=0)
+            threading.Thread(target=_analog_setup, daemon=True).start()
+    return status()
+
+
+A_COND = {"vdd": 1.5, "vref": 0.6, "vcm": None, "ibias_ua": 0.5, "corner": "tt", "temp": 27, "f1": 0.5, "f2": 150, "fmid": 10,
+          "fmains": 50, "offset_mv": 300, "hum_mv": 100, "ecg_mv": 1, "mismatch_pct": 0.03}
+A_TESTS = ("op", "ac", "noise", "cmrr", "psrr", "tran")
+A_TEST_NAMES = {"op": "Supply current and power", "ac": "Gain and bandwidth", "noise": "Input noise", "cmrr": "Common-mode rejection",
+                "psrr": "Supply rejection", "tran": "ECG signal with mains hum and electrode offset"}
+# key: (label, unit, digits, test)
+A_MEASURES = {
+    "idd_ua": ("Supply current", "µA", 2, "op"), "power_uw": ("Power", "µW", 2, "op"), "vout_dc": ("Output DC level", "V", 3, "op"),
+    "gain_db": ("Gain (mid-band)", "dB", 2, "ac"), "f_hp": ("High-pass corner", "Hz", 3, "ac"), "f_lp": ("Low-pass corner", "Hz", 1, "ac"),
+    "noise_uv": ("Input noise in the band", "µVrms", 2, "noise"), "nef": ("Noise efficiency factor", "", 2, "noise"),
+    "cmrr_db": ("CMRR at the mains frequency", "dB", 1, "cmrr"), "psrr_db": ("PSRR at the mains frequency", "dB", 1, "psrr"),
+    "ecg_gain_db": ("Gain on the ECG signal, with offset", "dB", 2, "tran"), "ecg_out_mvpp": ("Output swing on the ECG signal", "mVpp", 1, "tran"),
+    "ecg_out_avg": ("Output average during the ECG signal", "V", 3, "tran")}
+A_TARGETS = {"gain_db": {"min": 38, "max": 42}, "f_hp": {"max": 0.5}, "f_lp": {"min": 100, "max": 250}, "noise_uv": {"max": 1.5},
+             "cmrr_db": {"min": 80}, "psrr_db": {"min": 70}, "idd_ua": {"max": 10}, "ecg_gain_db": {"min": 38, "max": 42}}
+A_PORTS = {"inp": "inp", "in+": "inp", "vinp": "inp", "vip": "inp", "inn": "inn", "in-": "inn", "vinn": "inn", "vin": "inn", "in": "in",
+           "out": "out", "vout": "out", "outp": "outp", "voutp": "outp", "outn": "outn", "voutn": "outn", "vdd": "vdd", "avdd": "vdd",
+           "vss": "vss", "avss": "vss", "gnd": "vss", "vref": "vref", "vcm": "vref", "ibias": "ibias"}
+ECG_BEAT = ((0, 0), (0.10, 0), (0.14, 0.12), (0.18, 0.15), (0.22, 0.12), (0.26, 0), (0.30, 0), (0.315, -0.1), (0.34, 1.0), (0.365, -0.25),
+            (0.385, 0), (0.46, 0), (0.52, 0.2), (0.58, 0.3), (0.64, 0.2), (0.70, 0), (0.8333, 0))      # one beat at 72 per minute, R wave = 1
+ECG_PP = 1.25
+MAX_NETLIST = 400_000
+_analog_lock = threading.Lock()
+
+
+def spice_lines(text):
+    """netlist lines with continuation lines (+) joined and comments removed, lower case"""
+    out = []
+    for raw in str(text or "").replace("\r", "").split("\n"):
+        l = raw.split("$ ")[0].split(";")[0].rstrip()
+        if not l.strip() or l.lstrip().startswith("*"):
+            continue
+        if l.lstrip().startswith("+") and out:
+            out[-1] += " " + l.lstrip()[1:].strip()
+        else:
+            out.append(l.strip())
+    return [l.lower() for l in out]
+
+
+def spice_subckts(text):
+    """{name: [ports]} in file order"""
+    res = {}
+    for l in spice_lines(text):
+        if l.startswith(".subckt"):
+            w = l.split()
+            if len(w) > 1:
+                res[w[1]] = [x for x in w[2:] if "=" not in x and x != "params:"]
+    return res
+
+
+def spice_params(text):
+    """{name: value text} of the top-level .param lines (outside sub-circuits), in file order"""
+    res, depth = {}, 0
+    for l in spice_lines(text):
+        if l.startswith(".subckt"):
+            depth += 1
+        elif l.startswith(".ends"):
+            depth = max(0, depth - 1)
+        elif l.startswith(".param") and depth == 0:
+            for k, v in re.findall(r"([a-z_]\w*)\s*=\s*('[^']*'|\{[^}]*\}|\S+)", l[6:]):
+                res[k] = v
+    return res
+
+
+def spice_set_param(text, name, value):
+    """the netlist with the first `name=…` of a .param line set to value"""
+    done = [False]
+    def line(m):
+        def one(k):
+            if done[0]:
+                return k.group(0)
+            done[0] = True
+            return k.group(1) + str(value)
+        return re.sub(r"(?i)(\b%s\s*=\s*)('[^']*'|\{[^}]*\}|[^\s]+)" % re.escape(name), one, m.group(0), count=1)
+    return re.sub(r"(?im)^[ \t]*\.param\b.*(?:\n[ \t]*\+.*)*", lambda m: line(m) if not done[0] else m.group(0), str(text))
+
+
+def _spice_num(v):
+    """'2.5u', '40p', '1e-6', '20meg' -> a number, None when it is not one"""
+    m = re.fullmatch(r"\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)\s*(meg|mil|[tgkmunpfa])?[a-z]*\s*", str(v).lower())
+    if not m:
+        return None
+    return float(m.group(1)) * {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "mil": 25.4e-6, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18, None: 1}[m.group(2)]
+
+
+def analog_check(netlist, top=""):
+    """what stops a simulation: {top, ports, map {port: role}, problems [..]}"""
+    problems = []
+    lines = spice_lines(netlist)
+    for l in lines:
+        w = l.split()[0]
+        if w in (".control", ".endc"):
+            problems.append("Leave out .control blocks: the tests bring their own.")
+        if w in (".include", ".inc", ".lib"):
+            problems.append("Leave out .include and .lib lines: the process models are added by the tests.")
+        if w in (".tran", ".ac", ".dc", ".noise", ".op", ".end"):
+            problems.append(f"Leave out the {w} line: the tests add the analyses.")
+    subs = spice_subckts(netlist)
+    if not subs:
+        return {"top": "", "ports": [], "map": {}, "problems": problems + ["The netlist needs a .subckt: the amplifier with its pins (inp inn out vdd vss …)."]}
+    top = str(top or "").strip().lower()
+    if top not in subs:
+        top = list(subs)[-1]
+    ports, mp = subs[top], {}
+    for p in ports:
+        if p not in A_PORTS:
+            problems.append(f"Pin '{p}' of {top} is not known to the tests. Use: inp inn (or in), out (or outp outn), vdd, vss, vref, ibias.")
+        else:
+            mp[p] = A_PORTS[p]
+    roles = set(mp.values())
+    if "vdd" not in roles:
+        problems.append("The amplifier needs a vdd pin.")
+    if not ({"inp", "inn"} <= roles or "in" in roles):
+        problems.append("The amplifier needs the inputs inp and inn (or a single input in).")
+    if not ("out" in roles or {"outp", "outn"} <= roles):
+        problems.append("The amplifier needs an output: out (or outp and outn).")
+    return {"top": top, "ports": ports, "map": mp, "problems": sorted(set(problems))}
+
+
+def _cond(c):
+    c = dict(A_COND, **{k: v for k, v in (c or {}).items() if k in A_COND and v not in (None, "")})
+    for k in ("vdd", "vref", "ibias_ua", "temp", "f1", "f2", "fmid", "fmains", "offset_mv", "hum_mv", "ecg_mv", "mismatch_pct"):
+        c[k] = float(c[k])
+    c["vcm"] = c["vref"] if c["vcm"] in (None, "") else float(c["vcm"])
+    if c["corner"] not in ("tt", "ss", "ff", "sf", "fs"):
+        raise ValueError("the corner is one of tt, ss, ff, sf, fs")
+    if not (0.5 <= c["vdd"] <= 3.6 and 0 <= c["vref"] <= c["vdd"] and 0 <= c["vcm"] <= c["vdd"]):
+        raise ValueError("the supply is 0.5 to 3.6 V, with the reference and the input level inside it")
+    if not (0 < c["f1"] < c["f2"] <= 1e6 and c["f1"] < c["fmid"] < c["f2"]):
+        raise ValueError("the noise band needs f1 < mid-band frequency < f2")
+    if not (-55 <= c["temp"] <= 150 and 0 <= c["ibias_ua"] <= 1000 and abs(c["offset_mv"]) <= 1000 and 0 <= c["hum_mv"] <= 1000 and 0 < c["ecg_mv"] <= 100 and 0 <= c["mismatch_pct"] <= 10):
+        raise ValueError("a test condition is out of range")
+    return c
+
+
+def analog_deck(test, chk, c, design="design.sp"):
+    """the ngspice input of one test"""
+    mp, roles = chk["map"], set(chk["map"].values())
+    res = {"tt": "typ", "ff": "bcs", "ss": "wcs"}.get(c["corner"], "typ")
+    ac = {"d": 1 if test in ("ac", "noise", "cmrr", "psrr") else 0, "cm": 0, "dd": 0}
+    L = [f"* CircuitPilot analog test: {test}",
+         f".lib {IHP_MODELS}/cornerMOSlv.lib mos_{c['corner']}", f".lib {IHP_MODELS}/cornerMOShv.lib mos_{c['corner']}",
+         f".lib {IHP_MODELS}/cornerRES.lib res_{res}", f".lib {IHP_MODELS}/cornerCAP.lib cap_{res}",
+         f".lib {IHP_MODELS}/cornerHBT.lib hbt_{res}", f".lib {IHP_MODELS}/cornerDIO.lib dio_{c['corner'] if c['corner'] in ('tt', 'ss', 'ff') else 'tt'}",
+         f".include {design}", f".temp {c['temp']:g}", ".options gmin=1e-18 abstol=1e-16 reltol=1e-4",
+         f"Vdd vdd 0 dc {c['vdd']:g} ac {ac['dd']}", "Vss vss 0 0"]
+    if "vref" in roles:
+        L.append(f"Vref vref 0 {c['vref']:g}")
+    if "ibias" in roles:
+        L.append(f"Ibias ibias 0 {c['ibias_ua']:g}u")
+    hum = f" sin({c['vcm']:g} {c['hum_mv'] / 1000:g} {c['fmains']:g})" if test == "tran" else ""
+    L.append(f"Vcm cm 0 dc {c['vcm']:g} ac {ac['cm']}{hum}")
+    if test == "tran":
+        a = c["ecg_mv"] / 1000
+        L.append(f"Vos dos 0 {c['offset_mv'] / 1000:g}")
+        L.append("Vd d dos dc 0 pwl(" + " ".join(f"{t:g} {v * a:g}" for t, v in ECG_BEAT) + ") r=0")
+    else:
+        L.append(f"Vd d 0 dc 0 ac {ac['d']}")
+    if "in" in roles:
+        L.append("Ein in cm d 0 1")
+    else:
+        L += ["Ep inp cm d 0 0.5", "En inn cm d 0 -0.5"]
+    L.append("X1 " + " ".join(mp.get(p, p) for p in chk["ports"]) + " " + chk["top"])
+    L.append("Eo out_x 0 outp outn 1" if "outp" in roles else "Eo out_x 0 out 0 1")
+    L.append(".control")
+    if test == "op":
+        L += ["op", "let idd = -i(Vdd)", "let vout_dc = v(out_x)", "print idd vout_dc"]
+    elif test == "ac":
+        L += [f"ac dec 20 {min(1e-3, c['f1'] / 100):g} {max(1e5, c['f2'] * 100):g}", "let g = vdb(out_x)", f"meas ac gain_db find g at={c['fmid']:g}",
+              "let g3 = gain_db - 3", "meas ac f_hp when g=g3 rise=1", "meas ac f_lp when g=g3 fall=1", "wrdata ac.txt g"]
+    elif test == "noise":
+        L += [f"noise v(out_x) Vd dec 30 {c['f1']:g} {c['f2']:g}", "print inoise_total onoise_total",
+              f"noise v(out_x) Vd dec 10 {c['f1'] / 10:g} {c['f2'] * 10:g}", "setplot noise3", "wrdata noise.txt inoise_spectrum"]
+    elif test in ("cmrr", "psrr"):
+        f = c["fmains"]
+        L += [f"ac dec 10 {f / 10:g} {f * 10:g}", f"meas ac adm_db find vdb(out_x) at={f:g}", "alter Vd ac = 0",
+              "alter Vcm ac = 1" if test == "cmrr" else "alter Vdd ac = 1", f"ac dec 10 {f / 10:g} {f * 10:g}", f"meas ac aerr_db find vdb(out_x) at={f:g}"]
+    elif test == "tran":
+        L += ["tran 0.25m 2.5 0 0.25m", "meas tran out_pp pp v(out_x) from=0.2 to=2.5", "meas tran out_avg avg v(out_x) from=0 to=2.5",
+              "wrdata tran.txt v(out_x)", "wrdata tranin.txt v(d)-v(dos)"]
+    L += [".endc", ".end"]
+    return "\n".join(L) + "\n"
+
+
+def _xy(path, limit=1500):
+    """the first two number columns of a wrdata file, thinned to at most `limit` points"""
+    xs, ys = [], []
+    for l in (_read(path, "") or "").splitlines():
+        w = l.split()
+        if len(w) >= 2:
+            try:
+                x, y = float(w[0]), float(w[1])
+            except ValueError:
+                continue
+            if x == x and y == y and abs(x) != float("inf") and abs(y) != float("inf"):
+                xs.append(x)
+                ys.append(y)
+    if len(xs) > limit:
+        k = -(-len(xs) // limit)
+        # keep the largest and smallest of every group, so that a narrow peak (the R wave) stays
+        nx, ny = [], []
+        for i in range(0, len(xs), k):
+            seg = ys[i:i + k]
+            a, b = seg.index(min(seg)), seg.index(max(seg))
+            for j in sorted({a, b}):
+                nx.append(xs[i + j])
+                ny.append(seg[j])
+        xs, ys = nx, ny
+    return {"x": xs, "y": ys}
+
+
+def _values(log):
+    """the `name = number` lines ngspice printed"""
+    v = {}
+    for m in re.finditer(r"(?m)^\s*([a-z_]\w*)\s*=\s*([-+]?\d[\d.]*(?:e[-+]?\d+)?)", log, re.I):
+        try:
+            v[m.group(1).lower()] = float(m.group(2))
+        except ValueError:
+            pass
+    return v
+
+
+def analog_rows(vals, targets):
+    """the results table: [{key, label, unit, value, min, max, pass}]; pass is None without a target or a value"""
+    rows = []
+    for k, (label, unit, digits, test) in A_MEASURES.items():
+        if k not in vals:
+            continue
+        t = (targets or {}).get(k) or {}
+        lo, hi = t.get("min"), t.get("max")
+        lo = None if lo in (None, "") else float(lo)
+        hi = None if hi in (None, "") else float(hi)
+        v = vals[k]
+        ok = None if (lo is None and hi is None) else (v is not None and (lo is None or v >= lo) and (hi is None or v <= hi))
+        rows.append({"key": k, "label": label, "unit": unit, "digits": digits, "test": test, "value": v, "min": lo, "max": hi, "pass": ok})
+    return rows
+
+
+def analog(b):
+    netlist = str(b.get("netlist") or "")
+    if not netlist.strip():
+        raise ValueError("no netlist to simulate")
+    if len(netlist) > MAX_NETLIST:
+        raise ValueError("the netlist is too large for this tool")
+    chk = analog_check(netlist, b.get("top"))
+    if chk["problems"]:
+        raise ValueError(" ".join(chk["problems"]))
+    c = _cond(b.get("conditions"))
+    tests = [t for t in (b.get("tests") or A_TESTS) if t in A_TESTS] or list(A_TESTS)
+    targets = b.get("targets") if isinstance(b.get("targets"), dict) else A_TARGETS
+    e = _engine(True)
+    if not e["ready"]:
+        raise ValueError("the chip tools are not set up yet: press Set up first")
+    if not e["analog"]:
+        raise ValueError("the analog tools are not added yet: press Add the analog tools first")
+    if not _analog_lock.acquire(blocking=False):
+        raise ValueError("an analog simulation is already running")
+    try:
+        d = os.path.join(DATA, "chip", "analog")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        def put(name, text):
+            with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        put("design.sp", netlist.replace("\r", "") + "\n")
+        mm = "mismatch" in spice_params(netlist)
+        if mm:
+            put("design_mm.sp", spice_set_param(netlist.replace("\r", ""), "mismatch", "%g" % (c["mismatch_pct"] / 100)) + "\n")
+            put("design_mn.sp", spice_set_param(netlist.replace("\r", ""), "mismatch", "%g" % (-c["mismatch_pct"] / 100)) + "\n")
+        for t in tests:
+            put(t + ".sp", analog_deck(t, chk, c, "design_mm.sp" if mm and t in ("cmrr", "tran") else "design.sp"))
+        runs = list(tests)
+        if mm and "cmrr" in tests:         # the other half larger: the worse of the two counts
+            put("cmrr_n.sp", analog_deck("cmrr", chk, c, "design_mn.sp"))
+            runs.append("cmrr_n")
+        limit = max(30, min(600, int(b.get("seconds") or 240)))
+        cmd = "cp /opt/analog/spiceinit .spiceinit; export HOME=/sim; for t in %s; do timeout %d /opt/analog/ngspice -b $t.sp > $t.log 2>&1; echo \"[exit $?]\" >> $t.log; done" % (" ".join(runs), limit)
+        t0 = time.time()
+        try:
+            subprocess.run(_argv("cp-chip-analog", {"/sim": d}, "/sim", cmd, ANALOG_IMAGE), capture_output=True, timeout=limit * len(runs) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+        except subprocess.TimeoutExpired:
+            if _engine()["how"] == "docker":
+                _call(["kill", "cp-chip-analog"], 10)
+            raise ValueError("the simulation did not finish in time")
+        except OSError as ex:
+            raise ValueError(str(ex))
+        vals, logs, warnings, plots, failed = {}, {}, [], {}, []
+        for t in tests:
+            log = _plain(_read(os.path.join(d, t + ".log"), "") or "")
+            keep = [l for l in log.splitlines() if l.strip() and not re.match(r"\s*(Doing analysis|Using SPARSE|Reference value|No\. of Data Rows|Note: Compatibility|Note: Simulation executed|Warning: m=xx)", l)]
+            logs[t] = "\n".join(keep)[-6000:]
+            m = re.search(r"\[exit (\d+)\]\s*$", log)
+            rc = int(m.group(1)) if m else 1
+            v = _values(log)
+            if rc == 124:
+                failed.append(t)
+                warnings.append(f"{A_TEST_NAMES[t]}: stopped after {limit} s.")
+                continue
+            if re.search(r"(?i)simulation interrupted|unable to find definition|no such vector|unknown subckt|could not find a valid modelname|singular matrix|timestep too small|fatal error", log) or rc not in (0, 1):
+                why = next((l.strip() for l in keep if re.search(r"(?i)error|unable|unknown|singular|too small|fatal", l)), "it did not run")
+                failed.append(t)
+                warnings.append(f"{A_TEST_NAMES[t]}: {why[:240]}")
+                continue
+            if "Transient op started" in log:
+                warnings.append(f"{A_TEST_NAMES[t]}: the DC operating point did not converge, so these numbers are not reliable. Add .nodeset lines with the expected voltages (v(x1.node)=…).")
+            if t == "op" and "idd" in v:
+                vals["idd_ua"] = v["idd"] * 1e6
+                vals["power_uw"] = v["idd"] * c["vdd"] * 1e6
+                vals["vout_dc"] = v.get("vout_dc")
+            elif t == "ac":
+                for k in ("gain_db", "f_hp", "f_lp"):
+                    if k in v:
+                        vals[k] = v[k]
+                if "gain_db" not in v:
+                    failed.append(t)
+                    warnings.append("Gain and bandwidth: no gain could be measured.")
+                else:
+                    if "f_hp" not in v:
+                        warnings.append("No high-pass corner was found above 1 mHz.")
+                    if "f_lp" not in v:
+                        warnings.append("No low-pass corner was found below the highest frequency.")
+                plots["ac"] = dict(_xy(os.path.join(d, "ac.txt")), xlabel="Frequency (Hz)", ylabel="Gain (dB)", logx=True, title="Gain")
+            elif t == "noise":
+                if "inoise_total" in v:
+                    vals["noise_uv"] = v["inoise_total"] * 1e6
+                else:
+                    failed.append(t)
+                    warnings.append("Input noise: the noise could not be measured.")
+                p = _xy(os.path.join(d, "noise.txt"))
+                p["y"] = [y * 1e9 for y in p["y"]]
+                plots["noise"] = dict(p, xlabel="Frequency (Hz)", ylabel="Input noise (nV/√Hz)", logx=True, logy=True, title="Input-referred noise")
+            elif t in ("cmrr", "psrr"):
+                if "adm_db" in v and "aerr_db" in v:
+                    vals[t + "_db"] = v["adm_db"] - v["aerr_db"]
+                    if t == "cmrr" and "cmrr_n" in runs:
+                        v2 = _values(_plain(_read(os.path.join(d, "cmrr_n.log"), "") or ""))
+                        if "adm_db" in v2 and "aerr_db" in v2:
+                            vals["cmrr_db"] = min(vals["cmrr_db"], v2["adm_db"] - v2["aerr_db"])
+                else:
+                    failed.append(t)
+                    warnings.append(f"{A_TEST_NAMES[t]}: it could not be measured.")
+                if t == "cmrr" and not mm:
+                    warnings.append("CMRR: the netlist has no `mismatch` parameter, so both halves are perfectly equal and the number is far better than a real chip.")
+            elif t == "tran":
+                if "out_pp" in v and v["out_pp"] > 0:
+                    vals["ecg_out_mvpp"] = v["out_pp"] * 1e3
+                    vals["ecg_gain_db"] = 20 * math.log10(v["out_pp"] / (ECG_PP * c["ecg_mv"] / 1000))
+                    vals["ecg_out_avg"] = v.get("out_avg")
+                else:
+                    failed.append(t)
+                    warnings.append("ECG signal: the output could not be measured.")
+                po, pi = _xy(os.path.join(d, "tran.txt")), _xy(os.path.join(d, "tranin.txt"))
+                plots["tran"] = dict(po, xlabel="Time (s)", ylabel="Output (V)", title="Output with the ECG signal")
+                plots["tranin"] = dict(x=pi["x"], y=[y * 1e3 for y in pi["y"]], xlabel="Time (s)", ylabel="Input (mV)", title="ECG signal at the input (without the offset)")
+        # noise efficiency factor: the input noise against a single bipolar transistor using the same current
+        if vals.get("noise_uv") and vals.get("idd_ua") and vals.get("f_lp"):
+            kt, ut = 1.380649e-23 * (c["temp"] + 273.15), 1.380649e-23 * (c["temp"] + 273.15) / 1.602176634e-19
+            bw = min(vals["f_lp"], c["f2"])
+            vals["nef"] = vals["noise_uv"] * 1e-6 * math.sqrt(2 * vals["idd_ua"] * 1e-6 / (math.pi * ut * 4 * kt * bw))
+        vals = {k: v for k, v in vals.items() if isinstance(v, (int, float)) and math.isfinite(v)}
+        rows = analog_rows(vals, targets)
+        checked = [r for r in rows if r["pass"] is not None]
+        missing = [k for k in (targets or {}) if k in A_MEASURES and A_MEASURES[k][3] in tests and k not in vals]
+        return {"ok": not failed, "rows": rows, "values": vals, "plots": plots, "logs": logs, "warnings": warnings, "failed": failed, "missing": missing,
+                "all_pass": bool(checked) and all(r["pass"] for r in checked) and not failed and not missing,
+                "tests": tests, "conditions": c, "top": chk["top"], "seconds": round(time.time() - t0, 1), "mismatch_used": mm}
+    finally:
+        _analog_lock.release()
+
+
+# ---------- analog: the layout of a block (GDS and LEF), checked with the foundry's DRC and LVS decks ----------
+BLOCKS = os.path.join(DATA, "chip", "blocks")       # finished blocks, seen by a chip build as /blocks
+KL = "/pdk/ihp-sg13g2/libs.tech/klayout"
+_SUF = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18}
+_layout_lock = threading.Lock()
+
+
+def spice_eval(expr, params, depth=0):
+    """the number a SPICE expression stands for: '{m_cin*(1+mismatch)}', '2400u', 'w_in/2'"""
+    e = str(expr).strip().lower().strip("'{}").strip()
+    if depth > 20:
+        raise ValueError("the parameters refer to each other in a circle")
+    e = re.sub(r"(?<![\w.])(\d+\.?\d*(?:e[-+]?\d+)?|\.\d+(?:e[-+]?\d+)?)(meg|[tgkmunpfa])?(?![\w.])", lambda m: repr(float(m.group(1)) * _SUF.get(m.group(2) or "", 1)), e)
+
+    def name(m):
+        k = m.group(0)
+        if k == "e":
+            return k
+        if k not in params:
+            raise ValueError("unknown parameter " + k)
+        return repr(spice_eval(params[k], params, depth + 1))
+    e = re.sub(r"[a-z_]\w*", name, e)
+    if not re.fullmatch(r"[\d.e+\-*/() ]+", e):
+        raise ValueError("this value cannot be worked out: " + str(expr))
+    try:
+        return float(eval(e, {"__builtins__": {}}, {}))
+    except Exception:
+        raise ValueError("this value cannot be worked out: " + str(expr))
+
+
+_TERMS = {"mos": ("d", "g", "s", "b"), "cap": ("plus", "minus"), "res": ("a", "b", "bn")}
+_MOS = ("sg13_lv_nmos", "sg13_lv_pmos", "sg13_hv_nmos", "sg13_hv_pmos")
+_RES = ("rhigh", "rppd", "rsil")
+
+
+def analog_flatten(netlist, top=""):
+    """the devices of the amplifier with numbers for their sizes: {top, pins, devices [{name, kind, nets, w, l, ng, m, b}], problems}"""
+    chk = analog_check(netlist, top)
+    params, devs, problems, inside = spice_params(netlist), [], list(chk["problems"]), False
+    for l in spice_lines(netlist):
+        w = l.split()
+        if w[0] == ".subckt":
+            inside = len(w) > 1 and w[1] == chk["top"]
+            continue
+        if w[0] == ".ends":
+            inside = False
+            continue
+        if not inside or w[0].startswith("."):
+            continue
+        if not w[0].startswith("x"):
+            what = {"r": "resistor", "c": "capacitor", "m": "transistor without the process' sub-circuit"}.get(w[0][0], "element")
+            problems.append(f"{w[0]} is a plain {what}: only devices of the process can be drawn. Use cap_cmim, rhigh, rppd or rsil (X lines).")
+            continue
+        args = [x for x in w[1:] if "=" not in x]
+        kv = dict(re.findall(r"([a-z_]\w*)\s*=\s*('[^']*'|\{[^}]*\}|\S+)", l))
+        kind, nodes = args[-1], args[:-1]
+        fam = "mos" if kind in _MOS else "cap" if kind == "cap_cmim" else "res" if kind in _RES else None
+        if not fam or len(nodes) != len(_TERMS[fam]):
+            problems.append(f"{w[0]}: no layout for {kind} yet (drawn: MOS transistors, cap_cmim, rhigh, rppd, rsil).")
+            continue
+        d = {"name": w[0], "kind": kind, "nets": dict(zip(_TERMS[fam], nodes)), "m": 1}
+        try:
+            for k in ("w", "l", "ng", "m", "b"):
+                if k in kv:
+                    d[k] = spice_eval(kv[k], params)
+        except ValueError as e:
+            problems.append(f"{w[0]}: {e}")
+            continue
+        if "w" not in d or "l" not in d:
+            problems.append(f"{w[0]} needs w= and l=.")
+            continue
+        if fam == "mos":
+            d.setdefault("ng", 1)
+            if d["nets"]["b"] != d["nets"]["b"].strip() or kind.endswith("nmos") and d["nets"]["b"] not in [p for p in chk["ports"] if chk["map"].get(p) == "vss"]:
+                problems.append(f"{w[0]}: the body of an NMOS transistor is the substrate, so connect it to vss.")
+        if abs(d["m"] - round(d["m"])) > 1e-6 or d["m"] < 1:
+            problems.append(f"{w[0]}: m must be a whole number for the layout (it is {d['m']:g}).")
+        devs.append(d)
+    if not devs and not problems:
+        problems.append("The amplifier has no devices.")
+    return {"top": chk["top"], "pins": chk["ports"], "devices": devs, "problems": sorted(set(problems))}
+
+
+def analog_cdl(f):
+    """the netlist the LVS compares the layout with"""
+    L = [f".SUBCKT {f['top']} " + " ".join(f["pins"])]
+    for d in f["devices"]:
+        n, k, um = d["nets"], d["kind"], lambda v: "%gu" % round(v * 1e6, 4)
+        if k in _MOS:
+            L.append(f"M{d['name']} {n['d']} {n['g']} {n['s']} {n['b']} {k} w={um(d['w'])} l={um(d['l'])} ng={int(d['ng'])} m={int(round(d['m']))}")
+        elif k == "cap_cmim":
+            L.append(f"C{d['name']} {n['plus']} {n['minus']} cap_cmim w={um(d['w'])} l={um(d['l'])} m={int(round(d['m']))}")
+        else:                               # a bent resistor is drawn as straight strips in series
+            cnt = int(d.get("b", 0)) + 1
+            for i in range(cnt):
+                a = n["a"] if i == 0 else f"{d['name']}_s{i}"
+                b = n["b"] if i == cnt - 1 else f"{d['name']}_s{i + 1}"
+                L.append(f"R{d['name']}_{i} {a} {b} {k} w={um(d['w'])} l={um(d['l'])} b=0 m=1")
+    return "\n".join(L + [".ENDS", ""])
+
+
+def analog_lef(info, power=()):
+    """the outline and pins of a block for the chip build: pins on Metal3 at the lower edge, everything else blocked"""
+    x0, y0, x1, y1 = info["box"]
+    w, h, name = x1 - x0, y1 - y0, info["top"]
+    L = ["VERSION 5.8 ;", 'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;', "", f"MACRO {name}", "  CLASS BLOCK ;", "  ORIGIN 0 0 ;", f"  FOREIGN {name} 0 0 ;",
+         f"  SIZE {w:.3f} BY {h:.3f} ;", "  SYMMETRY X Y ;"]
+    for p, r in info["pins"].items():
+        L += [f"  PIN {p}", "    DIRECTION INOUT ;", "    USE SIGNAL ;", "    PORT", f"      LAYER {info['layer']} ;",
+              "        RECT %.3f %.3f %.3f %.3f ;" % tuple(r), "    END", f"  END {p}"]
+    L.append("  OBS")
+    for m in ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5", "TopMetal1"):
+        L += [f"    LAYER {m} ;", "      RECT 0.000 %.3f %.3f %.3f ;" % (1.4 if m in ("Metal2", "Metal3", "Metal4") else 0.0, w, h)]
+    L += ["  END", f"END {name}", "", "END LIBRARY", ""]
+    return "\n".join(L)
+
+
+def _drc_report(path, info, limit=8):
+    """the violations of a KLayout report: [{rule, text, count, where: [{x, y, near}]}]"""
+    s = _read(path, "") or ""
+    text = dict(re.findall(r"<category>\s*<name>([^<]+)</name>\s*<description>([^<]*)</description>", s))
+    rules = {}
+    for m in re.finditer(r"<item>.*?<category>'?([^<']+)'?</category>.*?<value>([^<]+)</value>", s, re.S):
+        r = rules.setdefault(m.group(1), {"rule": m.group(1), "text": (text.get(m.group(1)) or "").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")[:200], "count": 0, "where": []})
+        r["count"] += 1
+        if len(r["where"]) < limit:
+            n = [float(v) for v in re.findall(r"-?\d+\.?\d*(?:e-?\d+)?", m.group(2))[:2]]
+            if len(n) == 2:
+                near = next((w[0] for w in info.get("where", []) if w[1] - 1 <= n[0] <= w[3] + 1 and w[2] - 1 <= n[1] <= w[4] + 1), "the wiring")
+                r["where"].append({"x": round(n[0], 2), "y": round(n[1], 2), "near": near})
+    return sorted(rules.values(), key=lambda r: -r["count"])
+
+
+def layout(b):
+    """netlist -> GDS, LEF, picture; DRC and LVS with the IHP decks. One at a time; about two minutes."""
+    netlist = str(b.get("netlist") or "")
+    if not netlist.strip() or len(netlist) > MAX_NETLIST:
+        raise ValueError("no netlist to draw" if not netlist.strip() else "the netlist is too large for this tool")
+    f = analog_flatten(netlist, b.get("top"))
+    if f["problems"]:
+        raise ValueError(" ".join(f["problems"]))
+    if not re.fullmatch(r"[a-z_]\w{0,40}", f["top"]):
+        raise ValueError("the amplifier's name must be a plain word")
+    e = _engine(True)
+    if not e["ready"]:
+        raise ValueError("the chip tools are not set up yet: press Set up first")
+    if not e["analog"]:
+        raise ValueError("the analog tools are not added yet: press Add the analog tools first")
+    if not _layout_lock.acquire(blocking=False):
+        raise ValueError("a layout is already being made")
+    try:
+        import chiplayout
+        name = f["top"]
+        d = os.path.join(BLOCKS, name)
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        spec = {"top": name, "pins": f["pins"], "devices": f["devices"]}
+        if isinstance(b.get("rows"), list):
+            spec["rows"] = [[str(n) for n in r] for r in b["rows"] if isinstance(r, list)]
+        if b.get("gap"):
+            spec["gap"] = max(3.0, min(50.0, float(b["gap"])))
+        for n, t in (("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f)), (name + ".sp", netlist.replace("\r", ""))):
+            with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(t)
+        drc = b.get("drc") is not False
+        cmd = (f"export KLAYOUT_PATH={KL}; T={KL}/tech; "
+               f"klayout -zz -r gen.py -rd spec=spec.json -rd out={name}.gds -rd info=info.json > gen.log 2>&1 || exit 0; "
+               f"klayout -zz -r render.py -rd gds={name}.gds -rd png={name}.png -rd w=1500 -rd h=1200 > render.log 2>&1; "
+               f"klayout -b -r $T/lvs/sg13g2.lvs -rd input=/work/{name}.gds -rd topcell={name} -rd schematic=/work/{name}.cdl -rd report=/work/lvs.lvsdb "
+               f"-rd target_netlist=/work/{name}_extracted.cir -rd run_mode=flat -rd combine_devices=true -rd top_lvl_pins=true > lvs.log 2>&1; "
+               + (f"python3 $T/drc/run_drc.py --path=/work/{name}.gds --topcell={name} --run_dir=/work/drc --no_density --mp=4 > drc.log 2>&1; " if drc else "") + "true")
+        t0 = time.time()
+        try:
+            subprocess.run(_argv("cp-chip-layout", {"/work": d}, "/work", cmd, ANALOG_IMAGE), capture_output=True, timeout=1500, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+        except subprocess.TimeoutExpired:
+            if _engine()["how"] == "docker":
+                _call(["kill", "cp-chip-layout"], 10)
+            raise ValueError("the layout did not finish in time")
+        except OSError as ex:
+            raise ValueError(str(ex))
+        info = None
+        try:
+            info = json.loads(_read(os.path.join(d, "info.json"), "") or "")
+        except ValueError:
+            pass
+        if not info or not os.path.exists(os.path.join(d, name + ".gds")):
+            log = _plain(_read(os.path.join(d, "gen.log"), "") or "")
+            why = next((l.strip() for l in reversed(log.splitlines()) if "Error" in l or "error" in l), log.strip()[-300:] or "no layout was written")
+            return {"ok": False, "error": "The layout could not be drawn: " + re.sub(r"^.*?(RuntimeError|ValueError|Error):\s*", "", why)[:400], "seconds": round(time.time() - t0, 1)}
+        with open(os.path.join(d, name + ".lef"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(analog_lef(info))
+        lvs_log = _plain(_read(os.path.join(d, "lvs.log"), "") or "")
+        lvs = {"match": "Netlists match" in lvs_log and "don't match" not in lvs_log, "ran": "LVS Total Run time" in lvs_log or "Netlists" in lvs_log}
+        if not lvs["match"]:
+            lvs["extracted"] = "\n".join(l for l in (_read(os.path.join(d, name + "_extracted.cir"), "") or "").splitlines() if not l.startswith("*"))[:6000]
+            lvs["log"] = "\n".join(l.split(" : ", 1)[-1] for l in lvs_log.splitlines() if re.search(r"ERROR|WARN|mismatch|not match", l))[-1500:]
+        res = {"ok": True, "name": name, "width": round(info["box"][2], 2), "height": round(info["box"][3], 2), "devices": info["devices"], "nets": info["nets"],
+               "rows": info.get("row_names"), "pins": sorted(info["pins"]), "lvs": lvs, "seconds": 0,
+               "files": {k: os.path.join(d, name + x) for k, x in (("gds", ".gds"), ("lef", ".lef"), ("netlist", ".cdl"), ("png", ".png")) if os.path.exists(os.path.join(d, name + x))},
+               "block": {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef", "spice": f"/blocks/{name}/{name}.cdl"}}
+        if drc:
+            rep = next((os.path.join(d, "drc", n) for n in (os.listdir(os.path.join(d, "drc")) if os.path.isdir(os.path.join(d, "drc")) else []) if n.endswith("_full.lyrdb")), "")
+            dlog = _read(os.path.join(d, "drc.log"), "") or ""
+            rules = _drc_report(rep, info) if rep else []
+            res["drc"] = {"ran": bool(rep) or "No DRC violations" in dlog, "count": sum(r["count"] for r in rules), "rules": rules, "density_checked": False}
+            if not res["drc"]["ran"]:
+                res["drc"]["log"] = _plain(dlog)[-800:]
+        res["clean"] = lvs["match"] and (not drc or (res["drc"]["ran"] and res["drc"]["count"] == 0))
+        p = res["files"].get("png")
+        if p and b.get("picture") is not False and os.path.getsize(p) < 3_000_000:
+            with open(p, "rb") as fh:
+                res["picture"] = "data:image/png;base64," + base64.b64encode(fh.read()).decode()
+        res["seconds"] = round(time.time() - t0, 1)
+        with open(os.path.join(d, "result.json"), "w", encoding="utf-8") as fh:
+            json.dump({k: v for k, v in res.items() if k != "picture"}, fh)
+        return res
+    finally:
+        _layout_lock.release()
+
+
+def layout_file(b):
+    """a file of a finished block for the page: {name, kind: gds | lef | netlist | png} -> {name, data (base64)}"""
+    name, kind = str(b.get("name") or ""), str(b.get("kind") or "")
+    ext = {"gds": ".gds", "lef": ".lef", "netlist": ".cdl", "png": ".png"}.get(kind)
+    if not re.fullmatch(r"[a-z_]\w{0,40}", name) or not ext:
+        raise ValueError("unknown file")
+    p = os.path.join(BLOCKS, name, name + ext)
+    if not os.path.exists(p) or os.path.getsize(p) > MAX_FILE:
+        raise ValueError("this block has no such file (make the layout first)")
+    with open(p, "rb") as fh:
+        return {"name": name + ext, "data": base64.b64encode(fh.read()).decode()}
+
+
+def blocks():
+    """the finished analog blocks on this PC: [{name, width, height, clean, pins}]"""
+    out = []
+    for n in sorted(os.listdir(BLOCKS)) if os.path.isdir(BLOCKS) else []:
+        try:
+            r = json.loads(_read(os.path.join(BLOCKS, n, "result.json"), "") or "")
+            out.append({"name": r["name"], "width": r["width"], "height": r["height"], "clean": r.get("clean"), "pins": r.get("pins"), "block": r.get("block")})
+        except (ValueError, KeyError):
+            pass
+    return {"blocks": out}
+
+
 def api(op, body=None):
     b = body or {}
+    if op == "layout":
+        return layout(b)
+    if op == "layout_file":
+        return layout_file(b)
+    if op == "blocks":
+        return blocks()
+    if op == "analog_setup":
+        return analog_setup()
+    if op == "analog":
+        return analog(b)
+    if op == "analog_check":
+        return dict(analog_check(b.get("netlist"), b.get("top")), params=spice_params(b.get("netlist")))
     if op == "status":
         return status()
     if op == "setup":

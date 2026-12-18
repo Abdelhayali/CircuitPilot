@@ -50,6 +50,19 @@
   </table>
   <p>The image also contains many supporting Linux packages (Python, Tcl and others), each under its own licence. The full list and their source code are published by the LibreLane project.</p>
 
+  <h2>ChipPilot analog tools (installed separately)</h2>
+  <p>Also <b>not part of the CircuitPilot download</b>. When you press <i>Add the analog tools</i> in ChipPilot's Analog mode, the app adds them to the chip tools on your computer (about 550 MB): it downloads the published, unmodified packages below and compiles the transistor models of the process once on your PC. CircuitPilot only starts the simulator and reads its results.</p>
+  <table>
+    <tr><th>Tool</th><th>Used for</th><th>Licence</th></tr>
+    <tr><td><a href="https://ngspice.sourceforge.io">ngspice</a> 45</td><td>Analog circuit simulation (operating point, AC, noise, transient)</td><td>BSD 3-Clause ("Modified BSD") for most of it; some files LGPL 2.0, MPL 2.0 (the OSDI interface), GPL 2.0 or later, or public domain, as listed in its <code>COPYING</code> file</td></tr>
+    <tr><td><a href="https://github.com/OpenVAF/OpenVAF-Reloaded">OpenVAF-Reloaded</a></td><td>Compiles the Verilog-A device models for ngspice (once, at set-up)</td><td>GPL 3.0</td></tr>
+    <tr><td>PSP 103.6 MOSFET model (NXP Semiconductors, CEA-Leti, Delft University of Technology, Arizona State University), from the IHP PDK</td><td>The transistor model of the IHP process</td><td>Educational Community License 2.0</td></tr>
+    <tr><td>R3_CMC resistor model (Silicon Integration Initiative, Compact Model Coalition), from the IHP PDK</td><td>The poly resistor model of the IHP process</td><td>Educational Community License 2.0</td></tr>
+    <tr><td>MOSVAR varactor model (Arizona State University, Silicon Integration Initiative), from the IHP PDK</td><td>Compiled with the others; used by varactors</td><td>Its own royalty-free licence, in the file's header</td></tr>
+    <tr><td><a href="https://github.com/NixOS/nixpkgs">Nixpkgs</a> packages (ngspice and the C libraries the two programs need: glibc, GCC runtime, binutils, zlib, zstd, ncurses)</td><td>Where ngspice is downloaded from (cache.nixos.org)</td><td>Each package under its own licence (LGPL, GPL with runtime exception, BSD, zlib and others); the Nixpkgs recipes are MIT</td></tr>
+  </table>
+  <p>The compiled models stay on your computer and are not redistributed by CircuitPilot. The device parameters themselves (corners, capacitors, resistors) belong to the IHP PDK below.</p>
+
   <h2>Process design kits (PDKs)</h2>
   <table>
     <tr><th>Process</th><th>Licence</th></tr>

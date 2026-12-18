@@ -1,0 +1,83 @@
+VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+
+MACRO ecg_amp
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  FOREIGN ecg_amp 0 0 ;
+  SIZE 553.020 BY 464.880 ;
+  SYMMETRY X Y ;
+  PIN ibias
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 10.590 0.000 10.890 1.000 ;
+    END
+  END ibias
+  PIN inn
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 9.750 0.000 10.050 1.000 ;
+    END
+  END inn
+  PIN inp
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 8.910 0.000 9.210 1.000 ;
+    END
+  END inp
+  PIN out
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 5.550 0.000 5.850 1.000 ;
+    END
+  END out
+  PIN vdd
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 3.870 0.000 4.170 1.000 ;
+    END
+  END vdd
+  PIN vref
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 3.030 0.000 3.330 1.000 ;
+    END
+  END vref
+  PIN vss
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 2.190 0.000 2.490 1.000 ;
+    END
+  END vss
+  OBS
+    LAYER Metal1 ;
+      RECT 0.000 0.000 553.020 464.880 ;
+    LAYER Metal2 ;
+      RECT 0.000 1.400 553.020 464.880 ;
+    LAYER Metal3 ;
+      RECT 0.000 1.400 553.020 464.880 ;
+    LAYER Metal4 ;
+      RECT 0.000 1.400 553.020 464.880 ;
+    LAYER Metal5 ;
+      RECT 0.000 0.000 553.020 464.880 ;
+    LAYER TopMetal1 ;
+      RECT 0.000 0.000 553.020 464.880 ;
+  END
+END ecg_amp
+
+END LIBRARY

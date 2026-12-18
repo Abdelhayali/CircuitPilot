@@ -439,6 +439,10 @@ const EXTRA = [
   { name: 'chip_build', description: 'Build the chip design. check_only: true stops after synthesis (under a minute: finds Verilog errors, counts cells). Otherwise the full flow to GDS: a core block takes minutes; a full chip (build: "chip") 15 to 30 minutes with KLayout DRC, LVS, antenna and density checks. Waits up to 40 s, then returns the build id: call chip_job to follow it. One build at a time.', input_schema: { type: 'object', properties: { check_only: { type: 'boolean' }, magic_drc: { type: 'boolean', description: 'full chip: also Magic\'s rule check (over an hour on pad cells)' } } } },
   { name: 'chip_job', description: 'A chip build (default: the last one of this project): state (running / done / failed), the step it is at, and when finished the figures (cells, die, fastest clock, slack, power), the error count of every check (DRC, LVS, antenna, density), the problems in plain words, the errors of a failed build, and the paths of the GDS, netlist and picture on this PC. wait_seconds waits for it to finish.', input_schema: { type: 'object', properties: { id: { type: 'string' }, wait_seconds: { type: 'number', description: 'wait up to this long for the build to finish (max 50)' } } } },
   { name: 'chip_cancel', description: 'Stop the running chip build.', input_schema: { type: 'object', properties: { id: { type: 'string' } } } },
+  { name: 'chip_analog_setup', description: 'Add the analog tools to the chip tools on this PC (once, after chip_setup): ngspice, the OpenVAF-reloaded model compiler and the compiled device models of the IHP SG13G2 130 nm process (about 550 MB, some six minutes). Returns at once; call chip_status until analog is true.', input_schema: { type: 'object', properties: {} } },
+  { name: 'chip_analog_get', description: 'The analog design kept with the project (ChipPilot, Analog mode): the SPICE netlist, its sizes (every top-level .param), the test conditions, the targets, what the tool finds wrong before a run, and the last results. Workflow: chip_analog_set (netlist) → chip_analog_sim → change sizes with chip_analog_sim {params} until all_pass. Netlist rules: one .subckt for the amplifier with pins from inp inn (or in), out (or outp outn), vdd, vss, vref, ibias (the tests pull the bias current out of it); sizes as top-level .param used as {name}; no .control, .include, .lib or analysis lines; the tests call the amplifier x1, so ".nodeset v(x1.node)=0.6" lines help the DC solution. IHP devices (sub-circuits): sg13_lv_nmos / sg13_lv_pmos / sg13_hv_nmos / sg13_hv_pmos d g s b w= l= ng= m=; cap_cmim plus minus w= l= m= (1.5 fF/um2, PLUS on the driven node); rhigh / rppd / rsil a b bulk w= l= b=. A .param mismatch used on one input half lets the CMRR test use a slightly unequal pair.', input_schema: { type: 'object', properties: {} } },
+  { name: 'chip_analog_set', description: 'Write the analog design of the project: netlist (whole SPICE text), params { name: "value" } to change sizes (.param values such as "2400u"), conditions { vdd, vref, ibias_ua, corner (tt ss ff sf fs), temp, f1, f2, fmains, hum_mv, offset_mv, ecg_mv, mismatch_pct }, targets { measure: { min, max } } for the measures idd_ua, power_uw, gain_db, f_hp, f_lp, noise_uv, nef, cmrr_db, psrr_db, ecg_gain_db, ecg_out_mvpp. Returns the findings.', input_schema: { type: 'object', properties: { netlist: { type: 'string' }, name: { type: 'string', description: 'file name, for example ecg_amp.sp' }, params: { type: 'object', description: '{ "w_in": "2400u", "l_ld": "100u" }' }, conditions: { type: 'object' }, targets: { type: 'object', description: '{ "noise_uv": { "max": 1.5 }, "gain_db": { "min": 38, "max": 42 } } (null removes a target)' } } } },
+  { name: 'chip_analog_sim', description: 'Simulate the analog design with ngspice and the IHP device models (about 20 s for all tests): supply current and power (op), gain and bandwidth (ac), input noise over the band (noise), CMRR and PSRR at the mains frequency (cmrr, psrr), and an ECG signal with mains hum and electrode offset (tran). params { name: "value" } changes sizes first (kept with the project). Returns every measure with its target and pass / fail, all_pass, and warnings (for example a DC point that did not converge). Size the circuit by calling it again with other params until all_pass is true.', input_schema: { type: 'object', properties: { params: { type: 'object', description: 'sizes to change before the run: { "w_in": "2400u" }' }, tests: { type: 'array', items: { type: 'string', enum: ['op', 'ac', 'noise', 'cmrr', 'psrr', 'tran'] }, description: 'default: all' }, curves: { type: 'boolean', description: 'also return the curves (gain, noise spectrum, transient) as about 60 points each' } } } },
 ];
 // every tool takes `project`: the call works on that project (it becomes the current one) — no guessing after a restart
 const PROJECT_ARG = { type: 'string', description: 'Project id (or exact name) this call works on; it becomes the current project. Pass it in every call.' };
@@ -447,7 +451,7 @@ const makeTools = () => [...EXTRA, ...Engine.TOOLS.filter(t => !EXTRA.some(x => 
   .map(t => NO_PROJECT_ARG.has(t.name) ? t : Object.assign({}, t, { input_schema: Object.assign({}, t.input_schema, { properties: Object.assign({ project: PROJECT_ARG }, t.input_schema.properties || {}) }) }));
 // tools that need no project at all
 let TOOLS = makeTools();
-const NO_PROJECT = new Set(['chip_status', 'chip_setup', 'chip_cancel', 'compare_firmware_pins', 'search_parts', 'web_search', 'web_fetch', 'list_my_parts', 'enclosure_script_help', 'list_batteries']);
+const NO_PROJECT = new Set(['chip_status', 'chip_setup', 'chip_analog_setup', 'chip_cancel', 'compare_firmware_pins', 'search_parts', 'web_search', 'web_fetch', 'list_my_parts', 'enclosure_script_help', 'list_batteries']);
 let RO = new Set(Engine.TOOLS.filter(t => t.ro).map(t => t.name));
 
 // the code this server runs vs. the files on disk: an update while it runs is not in its tool list — say so
@@ -479,6 +483,7 @@ async function otherDbHint() {
 }
 // ---------- ChipPilot: the chip design of the project, simulation and builds (they run in the app: /api/chip-tools) ----------
 const ChipPilot = createRequire(import.meta.url)('../js/chippilot.js');
+const ChipAnalog = createRequire(import.meta.url)('../js/chipanalog.js');
 async function chipApi(op, body) {
   const r = await fetch(BASE + '/api/chip-tools/' + op, { method: 'POST', headers: Object.assign({ 'content-type': 'application/json', 'X-CircuitPilot-App': '1' }, headers), body: JSON.stringify(body || {}) });
   const j = await r.json().catch(() => ({}));
@@ -490,6 +495,24 @@ function chipCfg() {
   const c = Object.assign({ files: {}, top: '', clock: '', period: 20, pdk: 'sky130A', util: 40, die: '', last: '', kind: 'core', drive: 16, blocks: [], extra: '' }, JSON.parse(JSON.stringify((Model.S.pilots && Model.S.pilots.chip) || {})));
   if (!c.files || typeof c.files !== 'object') c.files = {};
   return c;
+}
+// the analog design of the loaded project, as ChipPilot's Analog mode keeps it
+function analogCfg() {
+  const c = chipCfg(), a = Object.assign({ name: 'ecg_amp.sp', netlist: ChipAnalog.ECG_DRAFT, cond: {}, targets: JSON.parse(JSON.stringify(ChipAnalog.TARGETS)), tests: Object.keys(ChipAnalog.TESTS), chat: [], last: null }, c.analog || {});
+  c.analog = a; return { c, a };
+}
+function analogView(a) {
+  const chk = ChipAnalog.check(a.netlist);
+  return { name: a.name, amplifier: chk.top || null, pins: chk.ports, params: ChipAnalog.params(a.netlist), conditions: Object.assign({}, ChipAnalog.COND, a.cond), targets: a.targets, findings: chk.problems };
+}
+const analogSave = c => Model.mutate(() => { if (!Model.S.pilots) Model.S.pilots = {}; Model.S.pilots.chip = c; });
+function analogApply(a, input) {
+  if (typeof input.netlist === 'string') { a.netlist = input.netlist; if (input.name) a.name = String(input.name).replace(/[^\w.-]/g, '_').slice(0, 60); }
+  const known = ChipAnalog.params(a.netlist), unknown = [];
+  for (const [k, v] of Object.entries(input.params || {})) { if (k.toLowerCase() in known) a.netlist = ChipAnalog.setParam(a.netlist, k.toLowerCase(), String(v).trim()); else unknown.push(k); }
+  if (unknown.length) throw new Error(`No such .param in the netlist: ${unknown.join(', ')}. Parameters: ${Object.keys(known).join(', ')}`);
+  for (const [k, v] of Object.entries(input.conditions || {})) { if (!(k in ChipAnalog.COND)) throw new Error(`Unknown condition ${k}. Conditions: ${Object.keys(ChipAnalog.COND).join(', ')}`); a.cond = Object.assign({}, a.cond, { [k]: k === 'corner' ? String(v) : +v }); }
+  for (const [k, t] of Object.entries(input.targets || {})) { if (!ChipAnalog.LABELS[k]) throw new Error(`Unknown measure ${k}. Measures: ${Object.keys(ChipAnalog.LABELS).join(', ')}`); a.targets = Object.assign({}, a.targets); if (t == null) delete a.targets[k]; else a.targets[k] = Object.fromEntries(['min', 'max'].filter(w => t[w] != null && isFinite(+t[w])).map(w => [w, +t[w]])); }
 }
 function chipView(c) {
   const mods = ChipPilot.modules(ChipPilot.designOnly(c.files)), top = mods.find(m => m.name === c.top), tb = ChipPilot.benchOf(c.files, c.top);
@@ -695,9 +718,23 @@ async function callTool(name, input = {}) {
       await api('PUT', '/api/projects/' + tgt.id, JSON.parse(Model.snapshot()));
       return Object.assign({ from: src, to: tgt.id, to_name: tgt.name, note_current: 'The current project is still ' + src }, r);
     }
-    case 'chip_status': { const st = await chipApi('status'); let runs = []; try { runs = (await chipApi('runs')).runs.slice(0, 8); } catch { } return { ready: st.ready, how: st.how || null, setting_up: st.setting_up, progress_percent: st.setting_up ? st.progress : undefined, need: st.need === 'wsl' ? 'Windows has WSL switched off: the user must press "Turn on WSL" in ChipPilot (administrator rights) and restart the PC' : undefined, error: st.error || undefined, log: st.setting_up || st.error ? String(st.log || '').split('\n').slice(-4).join('\n') : undefined, building: st.busy ? st.job : null, builds: runs, next: st.ready ? 'chip_set_design, chip_simulate, chip_build' : st.setting_up ? 'chip_status again in a minute' : 'chip_setup' }; }
+    case 'chip_status': { const st = await chipApi('status'); let runs = []; try { runs = (await chipApi('runs')).runs.slice(0, 8); } catch { } return { ready: st.ready, analog: !!st.analog, how: st.how || null, setting_up: st.setting_up, progress_percent: st.setting_up ? st.progress : undefined, need: st.need === 'wsl' ? 'Windows has WSL switched off: the user must press "Turn on WSL" in ChipPilot (administrator rights) and restart the PC' : undefined, error: st.error || undefined, log: st.setting_up || st.error ? String(st.log || '').split('\n').slice(-4).join('\n') : undefined, building: st.busy ? st.job : null, builds: runs, next: st.ready ? 'chip_set_design, chip_simulate, chip_build' : st.setting_up ? 'chip_status again in a minute' : 'chip_setup' }; }
     case 'chip_setup': { const st = await chipApi('setup'); return { setting_up: st.setting_up, ready: st.ready, error: st.error || undefined, next: 'chip_status until ready is true (the download is 1.5 GB)' }; }
     case 'chip_cancel': await chipApi('cancel', input.id ? { id: String(input.id) } : {}); return { cancelled: true };
+    case 'chip_analog_setup': { const st = await chipApi('analog_setup'); return { setting_up: st.setting_up, ready: st.ready, analog: !!st.analog, error: st.error || undefined, next: 'chip_status until analog is true (about six minutes)' }; }
+    case 'chip_analog_get': return withProject(() => { const { a } = analogCfg(); return Object.assign(analogView(a), { netlist: a.netlist, last_result: a.last ? { all_pass: a.last.all_pass, when: a.last.when, rows: (a.last.rows || []).map(r => ({ measure: r.key, label: r.label, value: r.value, unit: r.unit, min: r.min, max: r.max, pass: r.pass })), warnings: a.last.warnings } : null }); }, false);
+    case 'chip_analog_set': return withProject(() => { const { c, a } = analogCfg(); analogApply(a, input); a.last = null; analogSave(c); return Object.assign({ saved: a.name }, analogView(a)); });
+    case 'chip_analog_sim': {
+      const a = await withProject(() => { const { c, a } = analogCfg(); if (input.params && Object.keys(input.params).length) { analogApply(a, { params: input.params }); analogSave(c); } return a; }, !!(input.params && Object.keys(input.params).length));
+      const chk = ChipAnalog.check(a.netlist); if (chk.problems.length) throw new Error(chk.problems.join(' '));
+      const r = await chipApi('analog', { netlist: a.netlist, conditions: Object.assign({}, ChipAnalog.COND, a.cond), targets: a.targets, tests: Array.isArray(input.tests) && input.tests.length ? input.tests : a.tests });
+      const when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      await withProject(() => { const { c, a: cur } = analogCfg(); cur.last = { rows: r.rows, missing: r.missing, warnings: r.warnings, all_pass: r.all_pass, seconds: r.seconds, when, conditions: r.conditions, failed: r.failed, mismatch_used: r.mismatch_used }; analogSave(c); });
+      const thin = p => { const n = (p.x || []).length, k = Math.max(1, Math.ceil(n / 60)); return { x_label: p.xlabel, y_label: p.ylabel, points: p.x.filter((_, i) => i % k === 0).map((x, i) => [+x.toPrecision(5), +p.y[i * k].toPrecision(5)]) }; };
+      return { all_pass: r.all_pass, seconds: r.seconds, amplifier: r.top, params: ChipAnalog.params(a.netlist), results: r.rows.map(x => ({ measure: x.key, label: x.label, value: +(+x.value).toPrecision(5), unit: x.unit, target: ChipAnalog.targetText(x) || undefined, pass: x.pass == null ? undefined : x.pass })), not_measured: r.missing.length ? r.missing : undefined, warnings: r.warnings.length ? r.warnings : undefined,
+        failed_tests: r.failed.length ? Object.fromEntries(r.failed.map(t => [t, String(r.logs[t] || '').slice(-1500)])) : undefined, curves: input.curves ? Object.fromEntries(Object.entries(r.plots).map(([k, p]) => [k, thin(p)])) : undefined,
+        next: r.all_pass ? 'all targets pass' : 'change sizes with chip_analog_sim { params } and compare' };
+    }
     case 'chip_get_design': return withProject(() => { const c = chipCfg(); return Object.assign(chipView(c), { files: c.files }); }, false);
     case 'chip_set_design': return withProject(() => {
       const c = chipCfg(), files = input.replace_all ? {} : Object.assign({}, c.files);
@@ -989,7 +1026,7 @@ JLCPCB: jlcpcb_parts gives live stock / price for LCSC parts; jlcpcb_quote uploa
 Draw single tracks yourself with add_track (pads "U1.3" + [x, y] corners, {x, y, via: true} to change layer; route_pcb keeps them), list them with get_tracks, delete with remove_tracks.
 Vias: add_via {near: "U2.9"} (a pad) or {near: [x, y], net} finds the closest legal spot itself (all clearances, hole to hole, edge, keep-outs, no via in pad) and, from a pad, adds the short track to it — prefer it over guessing x, y. When run_drc says "Net GND is not routed" on a board with GND pours (pads the pour cannot reach with the full clearance), or the EasyEDA export warns about pads reached only through thin pour copper: connect_pads_to_pour {net: "GND"} joins every cut-off pad group with a via to the other layer's pour; then run_drc.
 GitHub: save_to_github saves the open design (all: true: every design on this PC) to the user's GitHub repository, set up in the app's ⌥ GitHub dialog. Look at your work: view_design returns a screenshot (schematic, pcb, pcb_3d, enclosure) drawn by the CircuitPilot tab open in the browser. Check the result after changes and fix what looks wrong.
-Chip design (experimental): chip_status → chip_set_design (Verilog files and a testbench <top>_tb.v, kept with the project) → chip_simulate until it passes → chip_build {check_only: true} → chip_build → chip_job. build: "chip" makes a full chip with IO pads, bond pads and seal ring on IHP 130 nm. The user sees the same design in 🧭 Tools → ChipPilot.
+Chip design (experimental): chip_status → chip_set_design (Verilog files and a testbench <top>_tb.v, kept with the project) → chip_simulate until it passes → chip_build {check_only: true} → chip_build → chip_job. build: "chip" makes a full chip with IO pads, bond pads and seal ring on IHP 130 nm. The user sees the same design in 🧭 Tools → ChipPilot. Analog (IHP 130 nm, ngspice): chip_analog_setup once → chip_analog_set (SPICE netlist) → chip_analog_sim, then chip_analog_sim {params} to size the circuit until all_pass.
 Datasheet: get_documentation / set_documentation write the product text of the Documentation tab (the user exports the PDF there). For a readable schematic run organize_schematic (parts next to the pins they connect to, GND down, supplies up, wires routed); auto_layout sparingly.`;
 
 // ---------- MCP over stdio (JSON-RPC 2.0, newline delimited) ----------

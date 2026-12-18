@@ -205,6 +205,108 @@ refuses(lambda: c.api("enable_wsl") if os.name != "nt" else (_ for _ in ()).thro
 st = c.status()
 ok(all(k in st for k in ("ready", "how", "wsl", "distro", "docker", "need", "progress", "setting_up")), "status reports both ways: " + str({k: st[k] for k in ("ready", "how", "wsl", "distro")}))
 
+# ---------- analog ----------
+NET = """* amp
+.param w_in=600u l_in=1.5u
++ c_c=2p
+.param mismatch=0 expr={2*w_in}
+.subckt ecg_amp inp inn out vdd vss vref ibias
+.param inner=1
+XM1 a inp b b sg13_hv_pmos w={w_in} l={l_in}
++ ng=4 m=1
+.ends
+.nodeset v(x1.a)=0.6
+"""
+ok(c.spice_subckts(NET) == {"ecg_amp": ["inp", "inn", "out", "vdd", "vss", "vref", "ibias"]}, "sub-circuit and pins: " + str(c.spice_subckts(NET)))
+ok(c.spice_params(NET) == {"w_in": "600u", "l_in": "1.5u", "c_c": "2p", "mismatch": "0", "expr": "{2*w_in}"}, "top-level parameters: " + str(c.spice_params(NET)))
+n2 = c.spice_set_param(NET, "mismatch", "0.0003")
+ok(c.spice_params(n2)["mismatch"] == "0.0003" and c.spice_params(n2)["w_in"] == "600u" and n2.count("\n") == NET.count("\n"), "one parameter is replaced")
+ok(c.spice_params(c.spice_set_param(NET, "c_c", "5p"))["c_c"] == "5p" and c.spice_set_param(NET, "nothere", "1") == NET, "also on a continuation line; unknown names change nothing")
+ok(c.spice_set_param(".param w=1u w_in=2u\n", "w", "5u") == ".param w=5u w_in=2u\n" and c.spice_set_param(".param w_in=2u w=1u\n", "w", "5u") == ".param w_in=2u w=5u\n", "a longer name is not touched")
+ok(abs(c._spice_num("2.5u") - 2.5e-6) < 1e-18 and c._spice_num("20meg") == 20e6 and c._spice_num("1e-3") == 1e-3 and c._spice_num("{x}") is None and abs(c._spice_num("40p") - 40e-12) < 1e-20, "SPICE numbers")
+chk = c.analog_check(NET)
+ok(chk["top"] == "ecg_amp" and not chk["problems"] and chk["map"]["ibias"] == "ibias", "the netlist is accepted")
+ok(any(".control" in p for p in c.analog_check(NET + ".control\nshell rm -rf /\n.endc\n")["problems"]), "a .control block is refused")
+ok(any(".include" in p for p in c.analog_check(".include /mnt/c/secret\n" + NET)["problems"]) and any(".lib" in p for p in c.analog_check(".lib x tt\n" + NET)["problems"]), ".include and .lib are refused")
+ok(any("'clk'" in p for p in c.analog_check(".subckt a inp inn out vdd vss clk\n.ends\n")["problems"]), "an unknown pin is named")
+ok(any(".subckt" in p for p in c.analog_check("R1 a b 1k\n")["problems"]) and any("vdd" in p for p in c.analog_check(".subckt a inp inn out vss\n.ends\n")["problems"]), "no sub-circuit, no supply")
+ok(not c.analog_check(".subckt a in out vdd gnd\n.ends\n")["problems"] and not c.analog_check(".subckt a inp inn outp outn vdd vss\n.ends\n")["problems"], "single input, differential output")
+cd = c._cond({"temp": 37, "corner": "ss", "vcm": ""})
+ok(cd["temp"] == 37 and cd["vcm"] == cd["vref"] == 0.6 and cd["vdd"] == 1.5 and cd["f2"] == 150, "conditions take defaults")
+refuses(lambda: c._cond({"corner": "xx"}), "corner", "an unknown corner")
+refuses(lambda: c._cond({"vdd": 9}), "supply", "a supply out of range")
+refuses(lambda: c._cond({"f1": 200}), "band", "a band upside down")
+dk = c.analog_deck("noise", chk, cd)
+ok("cornerMOSlv.lib mos_ss" in dk and "cornerRES.lib res_wcs" in dk and ".temp 37" in dk and "X1 inp inn out vdd vss vref ibias ecg_amp" in dk, "the deck has models, temperature and the amplifier")
+ok("noise v(out_x) Vd dec 30 0.5 150" in dk and "Ibias ibias 0 0.5u" in dk and "Vref vref 0 0.6" in dk and "Vd d 0 dc 0 ac 1" in dk and dk.rstrip().endswith(".end"), "the noise test over the band")
+dk = c.analog_deck("cmrr", chk, c._cond({}), "design_mm.sp")
+ok(".include design_mm.sp" in dk and "alter Vcm ac = 1" in dk and "find vdb(out_x) at=50" in dk, "CMRR uses the unequal netlist and the mains frequency")
+ok("alter Vdd ac = 1" in c.analog_deck("psrr", chk, c._cond({"fmains": 60})) and "at=60" in c.analog_deck("psrr", chk, c._cond({"fmains": 60})), "PSRR at 60 Hz")
+dk = c.analog_deck("tran", chk, c._cond({"offset_mv": -300, "hum_mv": 50, "ecg_mv": 2}))
+ok("Vos dos 0 -0.3" in dk and "sin(0.6 0.05 50)" in dk and "0.34 0.002" in dk and "r=0" in dk and "tran 0.25m 2.5" in dk, "the ECG test: offset, hum, a 2 mV R wave")
+c2 = c.analog_check(".subckt a in outp outn vdd vss\n.ends\n")
+dk = c.analog_deck("ac", c2, c._cond({}))
+ok("Ein in cm d 0 1" in dk and "Eo out_x 0 outp outn 1" in dk and "Vref" not in dk and "Ibias" not in dk and "X1 in outp outn vdd vss a" in dk, "single input, differential output, no reference pins")
+ok(c._values("gain_db             =  3.980e+01 at= 1.0\nidd = 7.99e-06\n junk\nf_hp = -1.5E-02\n") == {"gain_db": 39.8, "idd": 7.99e-06, "f_hp": -0.015}, "printed values are read")
+rows = c.analog_rows({"gain_db": 39.8, "noise_uv": 2.2, "power_uw": 12.0}, c.A_TARGETS)
+ok([r["pass"] for r in rows] == [None, True, False] and rows[2]["max"] == 1.5 and rows[0]["key"] == "power_uw", "rows with pass, fail and no target: " + str([(r["key"], r["pass"]) for r in rows]))
+ok(c.analog_rows({"gain_db": 39.8}, {"gain_db": {"min": "", "max": None}})[0]["pass"] is None, "an empty target is no target")
+p = os.path.join(tmp, "w.txt")
+open(p, "w").write(" frequency  g\n 1.0e+00  4.0e+01  0.0\n 1.0e+01  3.9e+01  0.0\n nan 1\n")
+ok(c._xy(p) == {"x": [1.0, 10.0], "y": [40.0, 39.0]}, "a data file is read")
+open(p, "w").write("".join("%d %d\n" % (i, 100 if i == 777 else 0) for i in range(6000)))
+xy = c._xy(p, 500)
+ok(len(xy["x"]) <= 1000 and max(xy["y"]) == 100, "thinning keeps a narrow peak (%d points)" % len(xy["x"]))
+refuses(lambda: c.analog({"netlist": ""}), "no netlist", "an empty netlist")
+refuses(lambda: c.analog({"netlist": "R1 a b 1\n"}), ".subckt", "a netlist without an amplifier")
+ok("analog" in st and "analog_defaults" in st and st["analog_defaults"]["targets"]["noise_uv"] == {"max": 1.5}, "status reports the analog tools and the defaults")
+ok("nix build" in c.ANALOG_SETUP and "sha256sum -c" in c.ANALOG_SETUP and len(c.OPENVAF_SHA) == 64 and "%(" not in (c.ANALOG_SETUP % {"nix": "N", "models": "M", "pdk": "P", "ov": "U", "sha": "S"}), "the set-up script is complete")
+
+# ---------- analog layout ----------
+P = {"w_in": "600u", "m_cin": "30", "mismatch": "0", "half": "{w_in/2}"}
+ok(abs(c.spice_eval("{m_cin*(1+mismatch)}", P) - 30) < 1e-9 and abs(c.spice_eval("half", P) - 300e-6) < 1e-12 and c.spice_eval("0.5u", P) == 0.5e-6 and c.spice_eval("1e-6", P) == 1e-6 and c.spice_eval("20meg", P) == 20e6, "SPICE expressions are worked out")
+refuses(lambda: c.spice_eval("{nothere*2}", P), "unknown parameter", "an unknown name in an expression")
+refuses(lambda: c.spice_eval("__import__('os')", P), "unknown parameter", "nothing but arithmetic is evaluated")
+refuses(lambda: c.spice_eval("a", {"a": "b", "b": "a"}), "circle", "parameters in a circle")
+LAY = """.param w_in=40u m_c=2 mismatch=0
+.subckt amp inp inn out vdd vss
+XM1 n1 inp t t sg13_hv_pmos w={w_in} l=3u ng=4 m=1
+XM2 out inn t t sg13_hv_pmos w={w_in} l=3u ng=4 m=1
+XM3 n1 n1 vss vss sg13_lv_nmos w=5u l=2u ng=1 m=2
+XM4 out n1 vss vss sg13_lv_nmos w=5u l=2u ng=1 m=2
+XM5 t n1 vdd vdd sg13_hv_pmos w=20u l=4u
+XC1 out vss cap_cmim w=10u l=10u m={m_c*(1+mismatch)}
+XR1 out n1 vss rhigh w=0.5u l=20u b=2
+.ends
+"""
+fl = c.analog_flatten(LAY)
+ok(not fl["problems"] and fl["top"] == "amp" and len(fl["devices"]) == 7 and fl["pins"] == ["inp", "inn", "out", "vdd", "vss"], "the devices are read: " + str(fl["problems"]))
+d = {x["name"]: x for x in fl["devices"]}
+ok(abs(d["xm1"]["w"] - 40e-6) < 1e-12 and d["xm1"]["ng"] == 4 and d["xm1"]["nets"] == {"d": "n1", "g": "inp", "s": "t", "b": "t"} and d["xm5"]["ng"] == 1 and d["xc1"]["m"] == 2 and d["xr1"]["b"] == 2 and d["xr1"]["nets"]["bn"] == "vss", "sizes as numbers, terminals by name")
+cdl = c.analog_cdl(fl)
+ok(cdl.startswith(".SUBCKT amp inp inn out vdd vss\n") and "Mxm1 n1 inp t t sg13_hv_pmos w=40u l=3u ng=4 m=1" in cdl and "Cxc1 out vss cap_cmim w=10u l=10u m=2" in cdl and cdl.rstrip().endswith(".ENDS"), "the netlist for LVS")
+ok("Rxr1_0 out xr1_s1 rhigh w=0.5u l=20u b=0 m=1" in cdl and "Rxr1_2 xr1_s2 n1 rhigh" in cdl and cdl.count("rhigh") == 3, "a bent resistor is three straight ones in series")
+ok(any("plain capacitor" in p for p in c.analog_flatten(LAY.replace(".ends", "Cc out n1 1p\n.ends"))["problems"]), "a plain capacitor cannot be drawn")
+ok(any("no layout for" in p for p in c.analog_flatten(LAY.replace(".ends", "XQ1 a b c vss npn13g2\n.ends"))["problems"]), "a device without a generator is named")
+ok(any("whole number" in p for p in c.analog_flatten(LAY.replace("mismatch=0", "mismatch=0.01"))["problems"]), "a fractional m is refused")
+ok(any("substrate" in p for p in c.analog_flatten(LAY.replace("XM3 n1 n1 vss vss", "XM3 n1 n1 vss t"))["problems"]), "an NMOS body not on vss is refused")
+ok(any("w= and l=" in p for p in c.analog_flatten(LAY.replace("XM5 t n1 vdd vdd sg13_hv_pmos w=20u l=4u", "XM5 t n1 vdd vdd sg13_hv_pmos"))["problems"]), "a device without sizes is refused")
+info = {"top": "amp", "box": [0, 0, 120.5, 80.25], "layer": "Metal3", "pins": {"inp": [3.0, 0, 3.3, 1.0], "vdd": [4.0, 0, 4.3, 1.0]}, "where": [["xm1", 10, 10, 50, 40]]}
+lef = c.analog_lef(info)
+ok("MACRO amp" in lef and "SIZE 120.500 BY 80.250 ;" in lef and "PIN inp" in lef and "RECT 3.000 0.000 3.300 1.000 ;" in lef and "LAYER Metal3 ;\n      RECT 0.000 1.400 120.500 80.250 ;" in lef and "LAYER Metal1 ;\n      RECT 0.000 0.000" in lef and lef.rstrip().endswith("END LIBRARY"), "the LEF: size, pins, blocked metal with the pins left open")
+rp = os.path.join(tmp, "r.lyrdb")
+open(rp, "w").write("<report-database><categories><category><name>M1.b</name><description>Min. Metal1 space = 0.18 &lt; x</description></category></categories><items>"
+                    "<item><category>'M1.b'</category><cell>amp</cell><values><value>edge-pair: (20.1,15.5;20.1,15.9)|(20.2,15.9;20.2,15.5)</value></values></item>"
+                    "<item><category>'M1.b'</category><cell>amp</cell><values><value>edge-pair: (100,70;100,71)|(100.1,71;100.1,70)</value></values></item></items></report-database>")
+dr = c._drc_report(rp, info)
+ok(len(dr) == 1 and dr[0]["rule"] == "M1.b" and dr[0]["count"] == 2 and dr[0]["text"] == "Min. Metal1 space = 0.18 < x" and dr[0]["where"][0] == {"x": 20.1, "y": 15.5, "near": "xm1"} and dr[0]["where"][1]["near"] == "the wiring", "a DRC report is read, with the device next to each place")
+refuses(lambda: c.layout({"netlist": ""}), "no netlist", "no netlist, no layout")
+refuses(lambda: c.layout({"netlist": LAY.replace(".ends", "Cc out n1 1p\n.ends")}), "plain capacitor", "a netlist that cannot be drawn is refused before anything runs")
+refuses(lambda: c.layout_file({"name": "../x", "kind": "gds"}), "unknown file", "no file outside the blocks")
+ok(c.blocks() == {"blocks": []}, "no blocks yet")
+import chiplayout
+ok("create_cell" in chiplayout.GEN and "save_image" in chiplayout.RENDER, "the KLayout scripts are there")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

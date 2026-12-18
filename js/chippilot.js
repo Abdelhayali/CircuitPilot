@@ -494,7 +494,8 @@ Do not claim that something passed unless the tool's result says so. If a result
   // ---------- the workspace ----------
   function open(root, P) {
     const esc = P.esc, saved = P.settings('chip');
-    const cfg = Object.assign({ files: null, name: '', top: '', clock: '', period: 20, pdk: 'sky130A', util: 40, die: '', last: '', kind: 'core', drive: 16, chat: [], chatAuto: true, magicDrc: false, ownRoot: '', ownPdk: '', ownScl: '', ownPad: '', folder: '', extra: '', blocks: [] }, saved);
+    const cfg = Object.assign({ files: null, name: '', top: '', clock: '', period: 20, pdk: 'sky130A', util: 40, die: '', last: '', kind: 'core', drive: 16, chat: [], chatAuto: true, magicDrc: false, ownRoot: '', ownPdk: '', ownScl: '', ownPad: '', folder: '', extra: '', blocks: [], mode: 'digital', analog: {} }, saved);
+    if (!cfg.analog || typeof cfg.analog !== 'object') cfg.analog = {};
     if (!cfg.files || !Object.keys(cfg.files).length) { const s = SAMPLES.counter; cfg.files = JSON.parse(JSON.stringify(s.files)); cfg.top = s.name; cfg.clock = 'clk'; }
     let cur = Object.keys(cfg.files)[0], st = null, job = null, timer = 0, closed = false, png = '', pngFor = '', runsList = [], viewer = null, simBusy = false, chatBusy = null, chatNote = '';
     const base = (typeof AI !== 'undefined' && AI.websiteLocalOrigin) || '';
@@ -510,7 +511,9 @@ Do not claim that something passed unless the tool's result says so. If a result
     const save = () => P.saveSettings('chip', cfg);
     const fmt = (v, d = 2) => v == null ? '–' : (+v).toFixed(d);
 
-    root.innerHTML = `<div class="pilot-side">
+    const modeHtml = m => `<div class="seg" style="margin-bottom:10px">${[['digital', 'Digital: Verilog to GDS'], ['analog', 'Analog: SPICE']].map(([k, n]) => `<button data-cpmode="${k}" class="${k === m ? 'on' : ''}" style="flex:1">${n}</button>`).join('')}</div>`;
+    let analogUi = null;
+    root.innerHTML = `<div class="pilot-side" id="cpSideD">${modeHtml('digital')}
       <div class="card"><h3>Design</h3>
         <div class="field"><label>Start from</label><select id="cpSample"><option value="">an example…</option>${Object.entries(SAMPLES).map(([k, s]) => `<option value="${k}">${esc(s.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Top module</label><select id="cpTop"></select></div>
@@ -548,7 +551,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       <div class="card"><h3>Earlier builds</h3><div id="cpRuns" class="note">None yet.</div></div>
       <div class="card"><h3>Layout viewer</h3><button id="cpGds">Open a GDS file…</button><input id="cpGdsFile" type="file" accept=".gds,.gds2,.gdsii" class="hidden"><div class="note">Shows any GDS file from this computer. Nothing is uploaded.</div></div>
     </div>
-    <div class="pilot-main">
+    <div class="pilot-main" id="cpMainD">
       <div id="cpSetup"></div>
       <div class="card" id="cpChatCard"><h3>AI assistant <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400" id="cpChatModel"></span></h3>
         <div id="cpChat" class="small" style="max-height:260px;overflow:auto"></div>
@@ -562,7 +565,16 @@ Do not claim that something passed unless the tool's result says so. If a result
       <div id="cpRun"></div>
       <div id="cpAny"></div>
       <div id="cpOut"></div>
-    </div>`;
+    </div>
+    <div class="pilot-side hidden" id="cpSideA"></div><div class="pilot-main hidden" id="cpMainA"></div>`;
+    function setMode(m) {
+      cfg.mode = m === 'analog' && typeof ChipAnalog !== 'undefined' ? 'analog' : 'digital'; save();
+      const an = cfg.mode === 'analog';
+      $('#cpSideD').classList.toggle('hidden', an); $('#cpMainD').classList.toggle('hidden', an); $('#cpSideA').classList.toggle('hidden', !an); $('#cpMainA').classList.toggle('hidden', !an);
+      if (an && !analogUi) analogUi = ChipAnalog.mount({ side: $('#cpSideA'), main: $('#cpMainA'), P, api, status: () => st, refresh: async () => { try { st = await api('status'); } catch (e) { st = { offline: true, message: e.message }; } drawSetup(); }, modeHtml: modeHtml('analog'), a: cfg.analog, save });
+      else if (an) { analogUi.status(); analogUi.redraw(); }
+    }
+    root.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-cpmode]'); if (b) setMode(b.dataset.cpmode); });
 
     function drawTabs() {
       $('#cpTabs').innerHTML = Object.keys(cfg.files).map(n => `<button data-f="${esc(n)}" class="${n === cur ? 'on' : ''}"${isTb(n) ? ' title="Testbench: simulated, not built into the chip"' : ''}>${isTb(n) ? '▶ ' : ''}${esc(n)}</button>`).join('') + `<button id="cpAdd" title="Add a Verilog file">+</button><button id="cpOpen" title="Load .v files from this computer">Open…</button>${Object.keys(cfg.files).length > 1 ? '<button id="cpDel" title="Remove this file">Remove</button>' : ''}<input id="cpFile" type="file" accept=".v,.sv,.vh,.svh,text/plain" multiple class="hidden">`;
@@ -694,7 +706,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (!st.offline) { try { runsList = (await api('runs')).runs || []; } catch (e) { } }
       if (!st.offline && !job) { const id = st.job || cfg.last; if (id) { try { job = await api('job', { id, metrics: 1 }); } catch (e) { job = null; } } }
       if (closed) return;
-      drawAll(); drawRuns();
+      drawAll(); drawRuns(); if (analogUi) analogUi.status();
       if ((st.setting_up || (job && job.state === 'running')) && !timer) timer = setInterval(tick, 1500);
     }
     async function tick() {
@@ -870,11 +882,12 @@ Do not claim that something passed unless the tool's result says so. If a result
     });
     $('#cpAsk').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#cpSend').click(); } });
     drawTabs(); drawDesign(); drawChat(); refresh();
-    return () => { closed = true; if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
+    if (cfg.mode === 'analog') setMode('analog');
+    return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
   return { open, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES };
 })();
-if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS (experimental)',
-  long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks.', open: ChipPilot.open });
+if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS, analog SPICE (experimental)',
+  long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks. Analog: simulate and size a SPICE netlist with the foundry models of the IHP 130 nm process.', open: ChipPilot.open });
 if (typeof module !== 'undefined') module.exports = ChipPilot;

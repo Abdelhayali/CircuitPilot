@@ -331,6 +331,87 @@ ok(not c.analog_check(".subckt comp a b y vdd vss clk\n.ends\n", free=True)["pro
 refuses(lambda: c.analog({"netlist": ".subckt comp a y vdd vss\n.ends\n", "tests": [], "own": "=== TEST: t ===\nshell ls\nop\n=== END ==="}), "not an element", "a bad own test is refused before anything runs")
 ok(c._cond({"f1": 1e6, "f2": 4e7, "fmid": 21e6})["f2"] == 4e7, "radio-frequency bands are allowed")
 
+# ---------- process profiles ----------
+P = c.cproc
+ok(P.problems(P.IHP) == [] and P.problems(P.TEMPLATE) == [], "the built-in profile and the template are valid: " + str(P.problems(P.IHP) + P.problems(P.TEMPLATE)))
+ok(list(P.load(tmp)) == ["ihp-sg13g2"] and P.get(tmp, "")["id"] == "ihp-sg13g2" and P.get(tmp, None)["id"] == "ihp-sg13g2", "without private files there is the built-in process")
+pub = P.public(P.IHP)
+ok(pub["corners"] == ["tt", "ss", "ff", "sf", "fs"] and pub["layout"] and not pub["private"] and len(pub["devices"]) == 8 and pub["devices"][0] == {"name": "sg13_lv_nmos", "type": "nmos", "thick": False, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "ng", "mult": "m"}, "use": "thin oxide, 1.2 V", "drawn": True}, "what the page is told about a process")
+ok("sim" not in pub and "checks" not in pub and "/pdk" not in json.dumps(pub), "no paths or rule values leave the server")
+ok(P.lib_lines(P.IHP, "ss")[2].endswith("cornerRES.lib res_wcs") and P.lib_lines(P.IHP, "tt")[0].endswith("cornerMOSlv.lib mos_tt"), "model lines for a corner")
+refuses(lambda: P.lib_lines(P.IHP, "zz"), "corners", "an unknown corner")
+pdir = P.folder(tmp)
+tf = P.write_template(tmp)
+ok(os.path.exists(tf) and tf.endswith("my-process.template.json") and list(P.load(tmp)) == ["ihp-sg13g2"], "the template is written, and is not itself a process")
+mine = {"id": "demo65", "name": "Demo", "sim": {"models_dir": tmp, "lib": [".lib /models/demo.lib {mos}"], "corners": {"tt": {"mos": "tt"}, "ss": {"mos": "ss"}}, "init": ["set ngbehavior=hs"], "options": ".options reltol=1e-4"},
+        "devices": {"nch": {"type": "nmos", "prefix": "M", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "nf", "mult": "m"}, "lvs": "M{name} {d} {g} {s} {b} {model} w={w}u l={l}u nf={fingers} m={mult}"},
+                    "mimcap": {"type": "cap", "prefix": "X", "pins": ["plus", "minus"], "params": {"w": "wt", "l": "lt", "mult": "mf"}, "lvs": "X{name} {plus} {minus} {model} wt={w}u lt={l}u mf={mult}"}},
+        "layout": {"generator": ""}, "checks": {"run": {"how": "local"}, "drc": {"tool": "calibre", "rules": "/pdk/drc.rul", "command": "calibre -drc -hier {header}"}}}
+json.dump(mine, open(os.path.join(pdir, "demo65.json"), "w"))
+open(os.path.join(pdir, "broken.json"), "w").write("{ not json")
+json.dump(dict(mine, id="two words", devices={}), open(os.path.join(pdir, "bad.json"), "w"))
+json.dump(dict(mine, id="ihp-sg13g2"), open(os.path.join(pdir, "steal.json"), "w"))
+allp = P.load(tmp)
+ok("demo65" in allp and allp["demo65"]["private"] and not allp["demo65"].get("broken") and allp["ihp-sg13g2"].get("builtin"), "a private profile is found")
+ok(any(v.get("broken") and "not valid JSON" in v["broken"][0] for v in allp.values()) and any("at least one device" in " ".join(v.get("broken") or []) for v in allp.values()) and any("built-in" in " ".join(v.get("broken") or []) for v in allp.values()), "broken files are listed with what is wrong, and cannot replace the built-in process")
+refuses(lambda: P.get(tmp, "nothere"), "no process", "an unknown process")
+demo = P.get(tmp, "demo65")
+MN = ".param wn=2u\n.subckt amp in out vdd vss\nM1 out in vss vss nch w={wn} l=0.2u nf=2 m=3\nXC1 out vss mimcap wt=10u lt=10u mf=2\nR1 out vdd 10k\n.ends\n"
+fl = c.analog_flatten(MN, "", demo)
+ok([(d["name"], d["type"], d.get("ng"), d["m"]) for d in fl["devices"]] == [("m1", "nmos", 2.0, 3.0), ("xc1", "cap", None, 2.0)] and any("plain resistor" in p and "nch, mimcap" in p for p in fl["problems"]), "devices are recognised by the profile: " + str(fl["problems"]))
+cd2 = c.analog_cdl(dict(fl, problems=[]), demo)
+ok("M1 out in vss vss nch w=2u l=0.2u nf=2 m=3" in cd2 and "Xc1 out vss mimcap wt=10u lt=10u mf=2" in cd2, "the LVS netlist follows the profile's line formats:\n" + cd2)
+ok(any("has the pins d g s b" in p for p in c.analog_flatten(".subckt a in out vdd vss\nM1 out in vss nch w=1u l=1u\n.ends\n", "", demo)["problems"]), "a wrong number of nodes is named")
+dk = c.analog_deck("op", c.analog_check(".subckt a inp inn out vdd vss\n.ends\n"), c._cond({"corner": "ss"}, demo), "design.sp", demo)
+ok(".lib /models/demo.lib ss" in dk and "cornerMOSlv" not in dk and ".options reltol=1e-4" in dk, "the test decks use the profile's models")
+refuses(lambda: c._cond({"corner": "ff"}, demo), "tt, ss", "a corner the process does not have")
+refuses(lambda: c.layout({"netlist": MN, "process": "demo65"}), "no layout generator", "no layout without a generator in the profile")
+for bad, word in (({"sim": {"lib": ["shell rm"], "corners": {"tt": {}}}}, "sim.lib"), ({"sim": {"lib": [".lib a {x}"], "corners": {"tt": {}}}}, "{x}"), ({"sim": {"lib": [], "corners": {"tt": {}}, "init": ["shell ls"]}}, "sim.init"),
+                  ({"devices": {"N1": {"type": "nmos", "pins": ["d", "g", "s", "b"]}}}, "lower case"), ({"devices": {"n1": {"type": "fet"}}}, "type"), ({"devices": {"n1": {"type": "nmos", "pins": ["d", "g"]}}}, "d, g, s, b")):
+    ok(any(word in x for x in P.problems(dict(mine, **bad))), "a profile is refused for: " + word)
+# Calibre: the control file and the reports (written from the documented formats; Calibre itself is not run here)
+h = P.calibre_header("drc", "/pdk/drc.rul", "/run/amp.gds", "amp", "", "/run")
+ok('LAYOUT PATH "/run/amp.gds"' in h and 'LAYOUT PRIMARY "amp"' in h and 'DRC RESULTS DATABASE "/run/drc.results" ASCII' in h and h.rstrip().endswith('INCLUDE "/pdk/drc.rul"'), "the DRC control file")
+h = P.calibre_header("lvs", "/pdk/lvs.rul", "/run/amp.gds", "amp", "/run/amp.cdl", "/run")
+ok('SOURCE PATH "/run/amp.cdl"' in h and "SOURCE SYSTEM SPICE" in h and 'LVS REPORT "/run/lvs.report"' in h, "the LVS control file")
+SUM = """--- RULECHECK RESULTS STATISTICS
+RULECHECK M1.S.1 ................. TOTAL Result Count = 3    (3)
+RULECHECK M1.W.1 ................. TOTAL Result Count = 0    (0)
+RULECHECK PO.S.2 ................. TOTAL Result Count = 12   (40)
+--- SUMMARY
+TOTAL DRC Results Generated:   15 (43)
+"""
+rules, done = P.read_calibre_summary(SUM)
+ok(done and rules == [{"rule": "PO.S.2", "count": 12}, {"rule": "M1.S.1", "count": 3}] and P.read_calibre_summary("calibre: licence error")[1] is False, "the DRC summary: rules with results, most first")
+RES = """amp 1000
+M1.S.1
+3 3 2 Dec 18 20:00:00 2026
+Rule File Title: demo
+M1.S.1 { @ Metal1 space >= 0.09 um
+p 1 4
+1000 2000
+1500 2000
+1500 2090
+1000 2090
+e 2 2
+CN amp c 1 0 0 1 0 0 0
+3000 4000 3000 4500
+3090 4000 3090 4500
+PO.S.2
+1 1 1 Dec 18 20:00:00 2026
+PO.S.2 { @ Poly space
+p 1 4
+-500 250
+0 250
+0 400
+-500 400
+"""
+rr = P.read_calibre_results(RES)
+ok(set(rr) == {"M1.S.1", "PO.S.2"} and "Metal1 space" in rr["M1.S.1"]["text"] and rr["M1.S.1"]["where"] == [[1.0, 2.0], [3.0, 4.0]] and rr["PO.S.2"]["where"] == [[-0.5, 0.25]], "the DRC results database: rule text and places in um: " + str(rr))
+ok(P.read_calibre_lvs("   #   CORRECT   #\n") == {"match": True, "detail": ""} and P.read_calibre_lvs("  #  INCORRECT  #\nError: Different numbers of nets\n")["match"] is False and "Different numbers" in P.read_calibre_lvs("# INCORRECT #\nError: Different numbers of nets")["detail"] and P.read_calibre_lvs("no licence")["match"] is None, "the LVS report: correct, incorrect, or no verdict")
+refuses(lambda: c.check_layout({"process": "ihp-sg13g2", "gds": "x.gds", "top": "a"}), "no Calibre checks", "checking with Calibre needs a profile that names it")
+refuses(lambda: c.check_layout({"process": "demo65", "gds": os.path.join(tmp, "none.gds"), "top": "a"}), "layout file", "the layout file must exist")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

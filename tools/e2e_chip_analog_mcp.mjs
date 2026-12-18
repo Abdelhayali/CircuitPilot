@@ -54,7 +54,7 @@ try {
     const l = await call('chip_analog_layout', { use_in_chip: true });
     ok(l.clean === true && l.lvs === 'matches' && l.drc.violations === 0 && l.size_um[0] > 20 && /comp\.gds$/.test(l.files.gds) && fs.existsSync(l.files.gds) && fs.existsSync(l.files.lef), 'its layout is clean (DRC 0, LVS matches), ' + l.size_um.join(' x ') + ' um in ' + l.seconds + ' s' + (l.error ? ' ' + l.error : ''));
     const dd = await call('chip_get_design');
-    ok(/\(\* blackbox \*\)\nmodule comp \(inout wire inp, inout wire inn, inout wire out/.test((dd.files || {})['comp_block.v'] || ''), 'and the block is in the digital design as a module');
+    ok(/\(\* blackbox \*\)\nmodule comp \(inout wire inp, inout wire inn, output wire out/.test((dd.files || {})['comp_block.v'] || ''), 'and the block is in the digital design as a module');
   } else console.log('  (the analog tools are not set up: simulations skipped)');
 } catch (e) { failed++; console.log('  FAIL ' + e.message); }
 finally { for (const k of kids) { try { k.kill(); } catch (e) { } } await sleep(500); try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { } }

@@ -33,6 +33,8 @@ import threading
 import time
 import urllib.request
 
+import chipprocess as cproc
+
 DATA = os.environ.get("CP_DATA_DIR") or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "CircuitPilot")
 RUNS = os.path.join(DATA, "chip", "runs")
 IMAGE = os.environ.get("CP_CHIP_IMAGE") or "ghcr.io/librelane/librelane:3.0.17"
@@ -185,7 +187,8 @@ def status():
     j = _state["job"]
     return dict(_engine(), setting_up=_state["setting_up"], error=_state["error"], log=_state["log"][-1500:], image_name=IMAGE, progress=_state.get("progress") or 0,
                 busy=bool(j and _job_state(j) == "running"), job=j, runs_dir=RUNS, pdks=sorted(PDKS),
-                analog_defaults={"conditions": A_COND, "targets": A_TARGETS, "tests": A_TEST_NAMES})
+                analog_defaults={"conditions": A_COND, "targets": A_TARGETS, "tests": A_TEST_NAMES},
+                processes=[cproc.public(p) for p in cproc.load(DATA).values()], processes_dir=cproc.folder(DATA))
 
 
 def enable_wsl():
@@ -1249,13 +1252,14 @@ def analog_check(netlist, top="", free=False):
     return {"top": top, "ports": ports, "map": mp, "problems": sorted(set(problems))}
 
 
-def _cond(c):
+def _cond(c, proc=None):
     c = dict(A_COND, **{k: v for k, v in (c or {}).items() if k in A_COND and v not in (None, "")})
     for k in ("vdd", "vref", "ibias_ua", "temp", "f1", "f2", "fmid", "fmains", "offset_mv", "hum_mv", "ecg_mv", "mismatch_pct"):
         c[k] = float(c[k])
     c["vcm"] = c["vref"] if c["vcm"] in (None, "") else float(c["vcm"])
-    if c["corner"] not in ("tt", "ss", "ff", "sf", "fs"):
-        raise ValueError("the corner is one of tt, ss, ff, sf, fs")
+    corners = list((((proc or cproc.IHP).get("sim") or {}).get("corners") or {}))
+    if c["corner"] not in corners:
+        raise ValueError("the corner is one of " + ", ".join(corners))
     if not (0.5 <= c["vdd"] <= 3.6 and 0 <= c["vref"] <= c["vdd"] and 0 <= c["vcm"] <= c["vdd"]):
         raise ValueError("the supply is 0.5 to 3.6 V, with the reference and the input level inside it")
     if not (0 < c["f1"] < c["f2"] <= 1e11 and c["f1"] < c["fmid"] < c["f2"]):
@@ -1265,17 +1269,18 @@ def _cond(c):
     return c
 
 
-def analog_deck(test, chk, c, design="design.sp"):
+def _deck_head(title, c, design, proc):
+    """the lines every test starts with: the process' models for the corner, the design, the temperature, the solver options"""
+    p = proc or cproc.IHP
+    return [f"* CircuitPilot analog test: {title}"] + cproc.lib_lines(p, c["corner"]) + [f".include {design}", f".temp {c['temp']:g}", str((p.get("sim") or {}).get("options") or ".options reltol=1e-4")]
+
+
+def analog_deck(test, chk, c, design="design.sp", proc=None):
     """the ngspice input of one test"""
     mp, roles = chk["map"], set(chk["map"].values())
     res = {"tt": "typ", "ff": "bcs", "ss": "wcs"}.get(c["corner"], "typ")
     ac = {"d": 1 if test in ("ac", "noise", "cmrr", "psrr") else 0, "cm": 0, "dd": 0}
-    L = [f"* CircuitPilot analog test: {test}",
-         f".lib {IHP_MODELS}/cornerMOSlv.lib mos_{c['corner']}", f".lib {IHP_MODELS}/cornerMOShv.lib mos_{c['corner']}",
-         f".lib {IHP_MODELS}/cornerRES.lib res_{res}", f".lib {IHP_MODELS}/cornerCAP.lib cap_{res}",
-         f".lib {IHP_MODELS}/cornerHBT.lib hbt_{res}", f".lib {IHP_MODELS}/cornerDIO.lib dio_{c['corner'] if c['corner'] in ('tt', 'ss', 'ff') else 'tt'}",
-         f".include {design}", f".temp {c['temp']:g}", ".options gmin=1e-18 abstol=1e-16 reltol=1e-4",
-         f"Vdd vdd 0 dc {c['vdd']:g} ac {ac['dd']}", "Vss vss 0 0"]
+    L = _deck_head(test, c, design, proc) + [f"Vdd vdd 0 dc {c['vdd']:g} ac {ac['dd']}", "Vss vss 0 0"]
     if "vref" in roles:
         L.append(f"Vref vref 0 {c['vref']:g}")
     if "ibias" in roles:
@@ -1351,13 +1356,8 @@ def own_tests(text):
     return tests, sorted(set(problems))
 
 
-def own_deck(t, c, design="design.sp"):
-    res = {"tt": "typ", "ff": "bcs", "ss": "wcs"}.get(c["corner"], "typ")
-    L = [f"* CircuitPilot analog test: {t['name']}",
-         f".lib {IHP_MODELS}/cornerMOSlv.lib mos_{c['corner']}", f".lib {IHP_MODELS}/cornerMOShv.lib mos_{c['corner']}",
-         f".lib {IHP_MODELS}/cornerRES.lib res_{res}", f".lib {IHP_MODELS}/cornerCAP.lib cap_{res}",
-         f".lib {IHP_MODELS}/cornerHBT.lib hbt_{res}", f".lib {IHP_MODELS}/cornerDIO.lib dio_{c['corner'] if c['corner'] in ('tt', 'ss', 'ff') else 'tt'}",
-         f".include {design}", f".temp {c['temp']:g}", ".options gmin=1e-18 abstol=1e-16 reltol=1e-4"] + t["circuit"] + [".control"] + t["control"]
+def own_deck(t, c, design="design.sp", proc=None):
+    L = _deck_head(t["name"], c, design, proc) + t["circuit"] + [".control"] + t["control"]
     for i, p in enumerate(t["plots"]):
         L.append(f"wrdata own_{t['key']}_{i}.txt {p}")
     return "\n".join(L + [".endc", ".end"]) + "\n"
@@ -1430,7 +1430,8 @@ def analog(b):
     chk = analog_check(netlist, b.get("top"), free=not tests)
     if chk["problems"] or own_problems:
         raise ValueError(" ".join(chk["problems"] + own_problems))
-    c = _cond(b.get("conditions"))
+    proc = cproc.get(DATA, b.get("process"))
+    c = _cond(b.get("conditions"), proc)
     targets = b.get("targets") if isinstance(b.get("targets"), dict) else A_TARGETS
     e = _engine(True)
     if not e["ready"]:
@@ -1452,19 +1453,26 @@ def analog(b):
             put("design_mm.sp", spice_set_param(netlist.replace("\r", ""), "mismatch", "%g" % (c["mismatch_pct"] / 100)) + "\n")
             put("design_mn.sp", spice_set_param(netlist.replace("\r", ""), "mismatch", "%g" % (-c["mismatch_pct"] / 100)) + "\n")
         for t in tests:
-            put(t + ".sp", analog_deck(t, chk, c, "design_mm.sp" if mm and t in ("cmrr", "tran") else "design.sp"))
+            put(t + ".sp", analog_deck(t, chk, c, "design_mm.sp" if mm and t in ("cmrr", "tran") else "design.sp", proc))
         runs = list(tests)
         for t in own:
-            put("own_" + t["key"] + ".sp", own_deck(t, c))
+            put("own_" + t["key"] + ".sp", own_deck(t, c, "design.sp", proc))
             runs.append("own_" + t["key"])
         if mm and "cmrr" in tests:         # the other half larger: the worse of the two counts
-            put("cmrr_n.sp", analog_deck("cmrr", chk, c, "design_mn.sp"))
+            put("cmrr_n.sp", analog_deck("cmrr", chk, c, "design_mn.sp", proc))
             runs.append("cmrr_n")
         limit = max(30, min(600, int(b.get("seconds") or 240)))
-        cmd = "cp /opt/analog/spiceinit .spiceinit; export HOME=/sim; for t in %s; do timeout %d /opt/analog/ngspice -b $t.sp > $t.log 2>&1; echo \"[exit $?]\" >> $t.log; done" % (" ".join(runs), limit)
+        put(".spiceinit", "\n".join(str(l) for l in (proc.get("sim") or {}).get("init") or []) + "\n")
+        mounts = {"/sim": d}
+        md = str((proc.get("sim") or {}).get("models_dir") or "").strip()
+        if md:
+            if not os.path.isdir(md):
+                raise ValueError(f"the model folder of the process {proc['id']} is not on this PC: {md}")
+            mounts["/models"] = md
+        cmd = "export HOME=/sim; for t in %s; do timeout %d /opt/analog/ngspice -b $t.sp > $t.log 2>&1; echo \"[exit $?]\" >> $t.log; done" % (" ".join(runs), limit)
         t0 = time.time()
         try:
-            subprocess.run(_argv("cp-chip-analog", {"/sim": d}, "/sim", cmd, ANALOG_IMAGE), capture_output=True, timeout=limit * len(runs) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+            subprocess.run(_argv("cp-chip-analog", mounts, "/sim", cmd, ANALOG_IMAGE), capture_output=True, timeout=limit * len(runs) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
         except subprocess.TimeoutExpired:
             if _engine()["how"] == "docker":
                 _call(["kill", "cp-chip-analog"], 10)
@@ -1591,7 +1599,7 @@ def analog(b):
                    (k not in A_MEASURES and own and k not in vals and ((targets[k] or {}).get("min") not in (None, "") or (targets[k] or {}).get("max") not in (None, "")))]
         return {"ok": not failed, "rows": rows, "values": vals, "plots": plots, "logs": logs, "warnings": warnings, "failed": failed, "missing": missing,
                 "all_pass": bool(checked) and all(r["pass"] for r in checked) and not failed and not missing,
-                "tests": tests, "own_tests": [t["name"] for t in own], "conditions": c, "top": chk["top"], "seconds": round(time.time() - t0, 1), "mismatch_used": mm}
+                "tests": tests, "own_tests": [t["name"] for t in own], "conditions": c, "process": proc["id"], "top": chk["top"], "seconds": round(time.time() - t0, 1), "mismatch_used": mm}
     finally:
         _analog_lock.release()
 
@@ -1626,15 +1634,14 @@ def spice_eval(expr, params, depth=0):
         raise ValueError("this value cannot be worked out: " + str(expr))
 
 
-_TERMS = {"mos": ("d", "g", "s", "b"), "cap": ("plus", "minus"), "res": ("a", "b", "bn")}
-_MOS = ("sg13_lv_nmos", "sg13_lv_pmos", "sg13_hv_nmos", "sg13_hv_pmos")
-_RES = ("rhigh", "rppd", "rsil")
-
-
-def analog_flatten(netlist, top=""):
-    """the devices of the amplifier with numbers for their sizes: {top, pins, devices [{name, kind, nets, w, l, ng, m, b}], problems}"""
+def analog_flatten(netlist, top="", proc=None):
+    """the devices of the block with numbers for their sizes: {top, pins, devices [{name, kind, type, nets, w, l, ng, m, b}], problems}.
+    Which names are devices, their pins and how their sizes are called comes from the process profile."""
+    proc = proc or cproc.IHP
     chk = analog_check(netlist, top, free=True)
     params, devs, problems, inside = spice_params(netlist), [], list(chk["problems"]), False
+    drawn = ", ".join(n for n, d in (proc.get("devices") or {}).items() if isinstance(d, dict) and d.get("type") in ("nmos", "pmos", "cap", "res"))
+    ground = [p for p in chk["ports"] if chk["map"].get(p) == "vss"]
     for l in spice_lines(netlist):
         w = l.split()
         if w[0] == ".subckt":
@@ -1645,60 +1652,68 @@ def analog_flatten(netlist, top=""):
             continue
         if not inside or w[0].startswith("."):
             continue
-        if not w[0].startswith("x"):
-            what = {"r": "resistor", "c": "capacitor", "m": "transistor without the process' sub-circuit"}.get(w[0][0], "element")
-            problems.append(f"{w[0]} is a plain {what}: only devices of the process can be drawn. Use cap_cmim, rhigh, rppd or rsil (X lines).")
-            continue
         args = [x for x in w[1:] if "=" not in x]
         kv = dict(re.findall(r"([a-z_]\w*)\s*=\s*('[^']*'|\{[^}]*\}|\S+)", l))
-        kind, nodes = args[-1], args[:-1]
-        fam = "mos" if kind in _MOS else "cap" if kind == "cap_cmim" else "res" if kind in _RES else None
-        if not fam or len(nodes) != len(_TERMS[fam]):
-            problems.append(f"{w[0]}: no layout for {kind} yet (drawn: MOS transistors, cap_cmim, rhigh, rppd, rsil).")
+        kind, nodes = (args[-1] if args else ""), args[:-1]
+        dev = cproc.device(proc, kind)
+        if not dev or dev.get("type") not in ("nmos", "pmos", "cap", "res"):
+            if w[0][0] in "rc" and not dev:
+                problems.append(f"{w[0]} is a plain {'resistor' if w[0][0] == 'r' else 'capacitor'}: only devices of the process can be drawn. Devices: {drawn}.")
+            else:
+                problems.append(f"{w[0]}: no layout for {kind or 'this element'} yet. Devices that are drawn: {drawn}.")
             continue
-        d = {"name": w[0], "kind": kind, "nets": dict(zip(_TERMS[fam], nodes)), "m": 1}
+        pins = [str(x) for x in dev.get("pins") or []]
+        if len(nodes) != len(pins):
+            problems.append(f"{w[0]}: {kind} has the pins {' '.join(pins)}, but {len(nodes)} nodes are given.")
+            continue
+        d = {"name": w[0], "kind": kind, "type": dev["type"], "thick": bool(dev.get("thick")), "nets": dict(zip(pins, nodes)), "m": 1}
+        pm = dev.get("params") or {}
         try:
-            for k in ("w", "l", "ng", "m", "b"):
-                if k in kv:
-                    d[k] = spice_eval(kv[k], params)
+            for field, key in (("w", "w"), ("l", "l"), ("ng", "fingers"), ("m", "mult"), ("b", "bends")):
+                name = str(pm.get(key) or "").lower()
+                if name and name in kv:
+                    d[field] = spice_eval(kv[name], params)
         except ValueError as e:
             problems.append(f"{w[0]}: {e}")
             continue
         if "w" not in d or "l" not in d:
-            problems.append(f"{w[0]} needs w= and l=.")
+            problems.append(f"{w[0]} needs {pm.get('w', 'w')}= and {pm.get('l', 'l')}=.")
             continue
-        if fam == "mos":
+        if dev["type"] in ("nmos", "pmos"):
             d.setdefault("ng", 1)
-            if d["nets"]["b"] != d["nets"]["b"].strip() or kind.endswith("nmos") and d["nets"]["b"] not in [p for p in chk["ports"] if chk["map"].get(p) == "vss"]:
+            if dev["type"] == "nmos" and d["nets"]["b"] not in ground:
                 problems.append(f"{w[0]}: the body of an NMOS transistor is the substrate, so connect it to vss.")
         if abs(d["m"] - round(d["m"])) > 1e-6 or d["m"] < 1:
-            problems.append(f"{w[0]}: m must be a whole number for the layout (it is {d['m']:g}).")
+            problems.append(f"{w[0]}: the multiplier must be a whole number for the layout (it is {d['m']:g}).")
         devs.append(d)
     if not devs and not problems:
-        problems.append("The amplifier has no devices.")
+        problems.append("The block has no devices.")
     digital = {}
     for m in re.finditer(r"(?im)^\s*\*\s*digital\s*:\s*(.+)$", str(netlist)):      # "* digital: rst in, cmp out": logic pins of the block
-        for name, d in re.findall(r"([a-z_]\w*)\s+(in|out)\b", m.group(1).lower()):
+        for name, dd in re.findall(r"([a-z_]\w*)\s+(in|out)\b", m.group(1).lower()):
             if name in chk["ports"]:
-                digital[name] = "input" if d == "in" else "output"
-    return {"top": chk["top"], "pins": chk["ports"], "devices": devs, "digital": digital, "problems": sorted(set(problems))}
+                digital[name] = "input" if dd == "in" else "output"
+    return {"top": chk["top"], "pins": chk["ports"], "devices": devs, "digital": digital, "process": proc["id"], "problems": sorted(set(problems))}
 
 
-def analog_cdl(f):
-    """the netlist the LVS compares the layout with"""
+def analog_cdl(f, proc=None):
+    """the netlist the LVS compares the layout with, each device written as the process' LVS expects it"""
+    proc = proc or cproc.IHP
     L = [f".SUBCKT {f['top']} " + " ".join(f["pins"])]
+    um = lambda v: "%g" % round(v * 1e6, 4)
     for d in f["devices"]:
-        n, k, um = d["nets"], d["kind"], lambda v: "%gu" % round(v * 1e6, 4)
-        if k in _MOS:
-            L.append(f"M{d['name']} {n['d']} {n['g']} {n['s']} {n['b']} {k} w={um(d['w'])} l={um(d['l'])} ng={int(d['ng'])} m={int(round(d['m']))}")
-        elif k == "cap_cmim":
-            L.append(f"C{d['name']} {n['plus']} {n['minus']} cap_cmim w={um(d['w'])} l={um(d['l'])} m={int(round(d['m']))}")
-        else:                               # a bent resistor is drawn as straight strips in series
-            cnt = int(d.get("b", 0)) + 1
-            for i in range(cnt):
-                a = n["a"] if i == 0 else f"{d['name']}_s{i}"
-                b = n["b"] if i == cnt - 1 else f"{d['name']}_s{i + 1}"
-                L.append(f"R{d['name']}_{i} {a} {b} {k} w={um(d['w'])} l={um(d['l'])} b=0 m=1")
+        dev = cproc.device(proc, d["kind"]) or {}
+        tpl = str(dev.get("lvs") or "X{name} " + " ".join("{%s}" % p for p in dev.get("pins") or []) + " {model} w={w}u l={l}u")
+        vals = dict(d["nets"], model=d["kind"], w=um(d["w"]), l=um(d["l"]), fingers=int(d.get("ng", 1)), mult=int(round(d.get("m", 1))), bends=int(d.get("b", 0)))
+        cnt = int(d.get("b", 0)) + 1 if d["type"] == "res" and dev.get("bends") == "series" else 1
+        own = d["name"][1:] if tpl[:1].lower() == d["name"][:1] and tpl[1:7] == "{name}" and len(d["name"]) > 1 else d["name"]   # M{name} of m1 is M1, not Mm1
+        for i in range(cnt):                    # a bent resistor is drawn as straight strips in series
+            v = dict(vals, name=own + ("_%d" % i if cnt > 1 else ""))
+            if cnt > 1:
+                a, b = (dev.get("pins") or ["a", "b"])[:2]
+                v[a] = d["nets"][a] if i == 0 else f"{d['name']}_s{i}"
+                v[b] = d["nets"][b] if i == cnt - 1 else f"{d['name']}_s{i + 1}"
+            L.append(re.sub(r"\{(\w+)\}", lambda m: str(v.get(m.group(1), m.group(0))), tpl))
     return "\n".join(L + [".ENDS", ""])
 
 
@@ -1739,11 +1754,15 @@ def layout(b):
     netlist = str(b.get("netlist") or "")
     if not netlist.strip() or len(netlist) > MAX_NETLIST:
         raise ValueError("no netlist to draw" if not netlist.strip() else "the netlist is too large for this tool")
-    f = analog_flatten(netlist, b.get("top"))
+    proc = cproc.get(DATA, b.get("process"))
+    gen = (proc.get("layout") or {}).get("generator")
+    if gen != "ihp-pcells":
+        raise ValueError(f"the process {proc['id']} has no layout generator yet: its profile needs layout.generator")
+    f = analog_flatten(netlist, b.get("top"), proc)
     if f["problems"]:
         raise ValueError(" ".join(f["problems"]))
     if not re.fullmatch(r"[a-z_]\w{0,40}", f["top"]):
-        raise ValueError("the amplifier's name must be a plain word")
+        raise ValueError("the block's name must be a plain word")
     e = _engine(True)
     if not e["ready"]:
         raise ValueError("the chip tools are not set up yet: press Set up first")
@@ -1757,12 +1776,12 @@ def layout(b):
         d = os.path.join(BLOCKS, name)
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
-        spec = {"top": name, "pins": f["pins"], "devices": f["devices"]}
+        spec = {"top": name, "pins": f["pins"], "devices": [dict(x, pcell=(cproc.device(proc, x["kind"]) or {}).get("pcell")) for x in f["devices"]]}
         if isinstance(b.get("rows"), list):
             spec["rows"] = [[str(n) for n in r] for r in b["rows"] if isinstance(r, list)]
         if b.get("gap"):
             spec["gap"] = max(3.0, min(50.0, float(b["gap"])))
-        for n, t in (("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f)), (name + ".sp", netlist.replace("\r", ""))):
+        for n, t in (("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f, proc)), (name + ".sp", netlist.replace("\r", ""))):
             with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(t)
         drc = b.get("drc") is not False
@@ -1821,6 +1840,37 @@ def layout(b):
         _layout_lock.release()
 
 
+def check_layout(b):
+    """DRC and LVS of a layout file with the checks of a process profile (Calibre): {process, gds (a file on this PC), top, netlist (text) or netlist_file}.
+    For a process whose layout was drawn elsewhere, or to re-check a block."""
+    proc = cproc.get(DATA, b.get("process"))
+    checks = proc.get("checks") or {}
+    if not any((checks.get(k) or {}).get("tool") == "calibre" for k in ("drc", "lvs")):
+        raise ValueError(f"the process {proc['id']} has no Calibre checks in its profile (checks.drc, checks.lvs)")
+    gds, top = str(b.get("gds") or ""), str(b.get("top") or "")
+    if not os.path.isfile(gds) or not gds.lower().endswith((".gds", ".gds2", ".oas", ".gdsii")):
+        raise ValueError("name the layout file (GDS) on this PC")
+    if not re.fullmatch(r"[A-Za-z_]\w{0,60}", top):
+        raise ValueError("name the top cell")
+    d = os.path.join(DATA, "chip", "checks", top)
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    g2 = os.path.join(d, top + os.path.splitext(gds)[1].lower())
+    shutil.copyfile(gds, g2)
+    net = os.path.join(d, top + ".cdl")
+    text = str(b.get("netlist") or "")
+    if not text and b.get("netlist_file") and os.path.isfile(str(b["netlist_file"])):
+        text = _read(str(b["netlist_file"]), "") or ""
+    with open(net, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    what = [k for k in ("drc", "lvs") if (checks.get(k) or {}).get("tool") == "calibre" and (k == "drc" or text.strip())]
+    t0 = time.time()
+    res = cproc.run_checks(checks, d, g2, top, net, what, no_window=NO_WINDOW)
+    drc, lvs = res.get("drc"), res.get("lvs")
+    return {"ok": True, "process": proc["id"], "top": top, "drc": drc, "lvs": lvs, "folder": d, "seconds": round(time.time() - t0, 1),
+            "clean": bool((not drc or (drc["ran"] and drc["count"] == 0)) and (not lvs or (lvs["ran"] and lvs["match"])) and (drc or lvs))}
+
+
 def layout_file(b):
     """a file of a finished block for the page: {name, kind: gds | lef | netlist | png} -> {name, data (base64)}"""
     name, kind = str(b.get("name") or ""), str(b.get("kind") or "")
@@ -1854,6 +1904,12 @@ def api(op, body=None):
         return layout_file(b)
     if op == "blocks":
         return blocks()
+    if op == "check_layout":
+        return check_layout(b)
+    if op == "processes":
+        return {"processes": [cproc.public(p) for p in cproc.load(DATA).values()], "folder": cproc.folder(DATA)}
+    if op == "process_template":
+        return {"file": cproc.write_template(DATA), "folder": cproc.folder(DATA)}
     if op == "analog_setup":
         return analog_setup()
     if op == "analog":

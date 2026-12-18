@@ -92,6 +92,16 @@ ok(/^<svg [^>]*viewBox="0 0 \d+ \d+"/.test(svg) && />M1<\/text>/.test(svg) && />
 ok(A.schematicSvg('') === '' && A.schematicSvg('.subckt a in out vdd vss\n.ends\n') === '' && /R1/.test(A.schematicSvg('.subckt a in out vdd vss\nR1 in out 1k\nC1 out vss 1p\n.ends\n')), 'nothing to draw gives nothing; plain R and C are drawn too');
 for (const [k, t] of Object.entries(A.TEMPLATES)) ok(!/NaN|undefined/.test(A.schematicSvg(t.netlist)) && A.schematic(t.netlist).devices.length >= 8, `template ${k} has a schematic`);
 ok(JSON.stringify(A.parseReply('TESTS: none\nNEXT: simulate').builtin) === '[]' && A.parseReply('TESTS: op, ac noise\nNEXT: simulate').builtin.join() === 'op,ac,noise' && A.parseReply('NEXT: simulate').builtin === null && A.parseReply('TESTS: bogus').builtin === null, 'the assistant chooses which built-in tests run');
+// a process is a profile: device names and the assistant's device list come from it
+{ const demo = { id: 'demo65', name: 'Demo 65', layout: false, devices: [{ name: 'nch', type: 'nmos', prefix: 'M', pins: ['d', 'g', 's', 'b'], params: { w: 'w', l: 'l', fingers: 'nf', mult: 'm' }, use: 'core NMOS' }, { name: 'pch_25', type: 'pmos', thick: true, prefix: 'M', pins: ['d', 'g', 's', 'b'], params: { w: 'w', l: 'l', fingers: 'nf', mult: 'm' }, use: 'IO PMOS' }] };
+  const net = '.subckt a in out vdd vss\nM1 out in vss vss nch w=2u l=0.2u nf=2 m=3\nM2 out in vdd vdd pch_25 w=4u l=0.28u\nXM3 out in vss vss sg13_lv_nmos w=1u l=1u\n.ends\n';
+  const dv = A.devices(net, demo).devices;
+  ok(dv[0].type === 'nmos' && dv[0].size === '2u/0.2u ×3' && dv[0].nets.g === 'in' && dv[1].type === 'pmos' && dv[1].hv && dv[2].type === 'other', 'devices are recognised by the process: ' + JSON.stringify(dv.map(x => [x.name, x.type])));
+  ok(A.devices(net).devices[2].type === 'nmos' && A.devices(net).devices[0].type !== 'nmos', 'and by the built-in process when none is given');
+  const sys = A.aiSystem(demo);
+  ok(/for the Demo 65 process/.test(sys) && /M… d g s b nch  w= l= nf= m=   \(core NMOS\)/.test(sys) && !/sg13_/.test(sys) && !/%%/.test(sys) && /NEXT: simulate/.test(sys), 'the assistant is told the devices of that process, not IHP\'s');
+  ok(A.AI_SYSTEM === A.aiSystem(A.PROC_IHP) && A.PROC_IHP.devices.length === 8 && !/%%/.test(A.AI_SYSTEM), 'the built-in instructions are the IHP profile');
+  ok(/M1<\/text>/.test(A.schematicSvg(net, { proc: demo })) && /PROCESS: Demo 65 \(simulation only/.test(A.chatContext({ netlist: net }, { ready: true, proc: demo })), 'the schematic and the context follow the process'); }
 // the chart draws on anything canvas-like
 const calls = [], g = new Proxy({}, { get: (o, k) => k === 'measureText' ? () => ({ width: 50 }) : (...x) => { calls.push(k); }, set: () => true });
 const cv = { clientWidth: 500, clientHeight: 220, getContext: () => g };

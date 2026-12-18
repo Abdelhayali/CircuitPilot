@@ -170,6 +170,9 @@ XClp out vss cap_cmim w=30u l=30u m={m_clp}
   const COND_FIELDS = [['vdd', 'Supply (V)'], ['vref', 'Reference, input level (V)'], ['ibias_ua', 'Bias current (µA)'], ['temp', 'Temperature (°C)'], ['f1', 'Band from (Hz)'], ['f2', 'Band to (Hz)'],
     ['fmains', 'Mains frequency (Hz)'], ['hum_mv', 'Mains hum on both inputs (mV)'], ['offset_mv', 'Electrode offset (mV)'], ['ecg_mv', 'ECG R wave (mV)'], ['mismatch_pct', 'Capacitor mismatch (%)']];
 
+  // the built-in process, as the server describes it (so the page can draw and explain without the server)
+  const PROC_IHP = {"id": "ihp-sg13g2", "name": "IHP SG13G2, 130 nm (open)", "note": "The open IHP process: models, device generators and rule decks come with the chip tools.", "private": false, "broken": [], "supply": 1.2, "corners": ["tt", "ss", "ff", "sf", "fs"], "layout": true, "drc": "klayout-ihp", "lvs": "klayout-ihp", "devices": [{"name": "sg13_lv_nmos", "type": "nmos", "thick": false, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "ng", "mult": "m"}, "use": "thin oxide, 1.2 V", "drawn": true}, {"name": "sg13_lv_pmos", "type": "pmos", "thick": false, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "ng", "mult": "m"}, "use": "thin oxide, 1.2 V; huge gates leak, so do not use them for inputs biased through pseudo-resistors", "drawn": true}, {"name": "sg13_hv_nmos", "type": "nmos", "thick": true, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "ng", "mult": "m"}, "use": "thick oxide, 3.3 V, l >= 0.45u; no gate leakage", "drawn": true}, {"name": "sg13_hv_pmos", "type": "pmos", "thick": true, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "ng", "mult": "m"}, "use": "thick oxide, 3.3 V, l >= 0.45u; no gate leakage", "drawn": true}, {"name": "cap_cmim", "type": "cap", "thick": false, "prefix": "X", "pins": ["plus", "minus"], "params": {"w": "w", "l": "l", "mult": "m"}, "use": "MIM capacitor, 1.5 fF/um2; connect PLUS to the driven node and MINUS to the high-impedance node", "drawn": true}, {"name": "rhigh", "type": "res", "thick": false, "prefix": "X", "pins": ["a", "b", "bn"], "params": {"w": "w", "l": "l", "bends": "b"}, "use": "about 1360 ohm per square, w=0.5u; total length = (b+1)*l; the third pin is the substrate (vss)", "drawn": true}, {"name": "rppd", "type": "res", "thick": false, "prefix": "X", "pins": ["a", "b", "bn"], "params": {"w": "w", "l": "l", "bends": "b"}, "use": "260 ohm per square", "drawn": true}, {"name": "rsil", "type": "res", "thick": false, "prefix": "X", "pins": ["a", "b", "bn"], "params": {"w": "w", "l": "l", "bends": "b"}, "use": "7 ohm per square", "drawn": true}]};
+
   // ---------- netlist helpers ----------
   const lines = text => { const out = []; for (const raw of String(text || '').replace(/\r/g, '').split('\n')) { const l = raw.split('$ ')[0].split(';')[0].replace(/\s+$/, ''); if (!l.trim() || /^\s*\*/.test(l)) continue; if (/^\s*\+/.test(l) && out.length) out[out.length - 1] += ' ' + l.trim().slice(1).trim(); else out.push(l.trim()); } return out.map(l => l.toLowerCase()); };
   function subckts(text) { const r = {}; for (const l of lines(text)) if (l.startsWith('.subckt')) { const w = l.split(/\s+/); if (w[1]) r[w[1]] = w.slice(2).filter(x => !x.includes('=') && x !== 'params:'); } return r; }
@@ -211,19 +214,13 @@ XClp out vss cap_cmim w=30u l=30u m={m_clp}
   const targetText = r => r.min != null && r.max != null ? `${r.min} to ${r.max}` : r.min != null ? `at least ${r.min}` : r.max != null ? `at most ${r.max}` : '';
 
   // ---------- the assistant ----------
-  const AI_SYSTEM = `You are the analog design assistant inside ChipPilot. You write and size analog circuits as SPICE netlists for the IHP SG13G2 130 nm process; the tool simulates them with ngspice and the process' own device models and gives you measured results against the user's targets. You change sizes and re-simulate until every target passes, and you explain the trade-offs in plain words.
+  const AI_TEXT = `You are the analog design assistant inside ChipPilot. You write and size analog circuits as SPICE netlists for the %%PROCESS%% process; the tool simulates them with ngspice and the process' own device models and gives you measured results against the user's targets. You change sizes and re-simulate until every target passes, and you explain the trade-offs in plain words.
 
 The netlist (one file):
 - One .subckt for the amplifier. Its pins must be from: inp inn (or a single input in), out (or outp outn), vdd, vss, vref (a quiet reference voltage from outside), ibias (the tool pulls the bias current out of this pin to ground).
 - Every size that may change is a top-level .param, used as {name} in the devices. Keep the parameter names stable.
 - No .control, .include, .lib, .tran, .ac, .op or .end lines: the tool adds models and analyses. The tool's instance is named x1; a top-level ".nodeset v(x1.node)=0.6 …" line helps the DC solution and is needed for nodes held only by pseudo-resistors.
-- Devices (all sub-circuits, so the line starts with X):
-  sg13_lv_nmos / sg13_lv_pmos d g s b  w= l= ng= m=   (thin oxide, 1.2 V; huge gates leak, so do not use them for inputs biased through pseudo-resistors)
-  sg13_hv_nmos / sg13_hv_pmos d g s b  w= l= ng= m=   (thick oxide, 3.3 V, l >= 0.45u; no gate leakage)
-  cap_cmim plus minus  w= l= m=     (MIM capacitor, 1.5 fF/um2; connect PLUS to the driven node and MINUS to the high-impedance node)
-  rhigh a b bulk  w=0.5u l= b=<bends> m=    (about 1360 ohm per square; total length = (b+1)*l)
-  rppd, rsil a b bulk  w= l= b=   (260 and 7 ohm per square)
-  Plain R, C and controlled sources simulate, but they cannot be drawn: for a block that will get a layout use only the devices above, with whole numbers for m and ng.
+%%DEVICES%%
 - A pin that carries a logic signal to or from the digital part of the chip is named in a comment line: "* digital: rst in, cmp out" (in = driven by the logic, out = drives the logic).
 - A parameter named mismatch (default 0) that makes the two input halves unequal, for example m={m_cin*(1+mismatch)} on one input capacitor, lets the tool measure a realistic CMRR.
 
@@ -262,6 +259,15 @@ NEXT: ask        (you need an answer from the user, or the work is done)
 The layout: the tool draws every device with the foundry's generators, places them in rows and wires them, then checks with the foundry's DRC and LVS decks. You can set the floor plan with one line per row, bottom row first, devices left to right by their instance names: "ROW: xm1 xm2" (devices you leave out are placed automatically; a transistor with m copies moves as one name). Keep matched devices in the same row next to each other. If the result lists DRC violations near a device, change that device (size, ng, m) or the floor plan and draw again; if LVS does not match, compare the extracted netlist with yours. Never say the layout is clean unless the tool's result says CLEAN.
 
 Change a few parameters per round, by a factor you can justify, and read the results before the next change. Never claim a target is met unless the tool's result says so. When all targets pass, give the user the main figures and the cost (current, capacitor and transistor area) in three or four sentences and end with NEXT: ask. If a target cannot be met, say what it would cost and ask.`;
+  // the instructions for one process: its name and its devices, as the profile describes them
+  function aiSystem(proc) {
+    const p = proc || PROC_IHP, x = p.devices.some(d => d.prefix === 'X'), m = p.devices.some(d => d.prefix !== 'X');
+    const line = d => `  ${d.prefix === 'X' ? 'X…' : d.prefix + '…'} ${d.pins.join(' ')} ${d.name}  ${Object.values(d.params || {}).map(k => k + '=').join(' ')}${d.use ? '   (' + d.use + ')' : ''}${d.drawn || !p.layout ? '' : '   [simulated only: no layout yet]'}`;
+    const devs = `- Devices of this process, each on a line of its own (name the line with the letter shown; ${x ? 'X lines are sub-circuits' : 'M lines are transistor models'}${x && m ? ', the others are models' : ''}):\n` + p.devices.map(line).join('\n')
+      + '\n  Plain R, C and controlled sources simulate, but they cannot be drawn: for a block that will get a layout use only the devices above, with whole numbers for the multiplier and the fingers.\n';
+    return AI_TEXT.replace('%%PROCESS%%', p.name).replace('%%DEVICES%%\n', devs);
+  }
+  const AI_SYSTEM = aiSystem(PROC_IHP);
   function parseReply(text) {
     const out = { say: '', netlist: null, name: '', params: {}, set: {}, rows: null, tests: [], dropTests: [], targets: {}, builtin: null, next: 'ask' };
     let t = String(text || '').replace(/\r/g, '');
@@ -291,6 +297,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     const c = check(a.netlist, !(a.tests || Object.keys(TESTS)).length), parts = [];
     parts.push('CURRENT NETLIST' + ((a.netlist || '').trim() ? `\n--- ${a.name || 'design.sp'} ---\n${String(a.netlist).slice(0, 60000)}` : ': none yet'));
     if ((a.own || '').trim()) parts.push('OWN TESTS:\n' + String(a.own).slice(0, 20000));
+    if (extra.proc) parts.push('PROCESS: ' + extra.proc.name + (extra.proc.layout ? '' : ' (simulation only: no layout generator in its profile yet)'));
     parts.push('BUILT-IN TESTS SELECTED: ' + ((a.tests || []).join(', ') || 'none'));
     parts.push('TEST CONDITIONS: ' + Object.entries(Object.assign({}, COND, a.cond)).map(([k, v]) => `${k}=${v}`).join(', '));
     parts.push('TARGETS:\n' + Object.entries(a.targets || TARGETS).filter(([, t]) => t && (t.min != null || t.max != null)).map(([k, t]) => `- ${k}${LABELS[k] ? ' = ' + LABELS[k][0] + (LABELS[k][1] ? ' (' + LABELS[k][1] + ')' : '') : ''}: ${targetText(t)}`).join('\n'));
@@ -327,8 +334,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
 
   // ---------- the schematic, drawn from the netlist ----------
   // the devices of the block: [{ name, kind, type: pmos | nmos | cap | res | other, nets: { d, g, s, b } | { a, b }, size }]
-  function devices(text) {
-    const c = check(text, true), p = params(text), out = [];
+  function devices(text, proc) {
+    const c = check(text, true), p = params(text), out = [], known = Object.fromEntries(((proc || PROC_IHP).devices || []).map(d => [d.name, d]));
     let inside = false;
     const val = v => { const k = String(v || '').replace(/^[{']|[}']$/g, ''); return k in p ? p[k] : k; };
     for (const l of lines(text)) {
@@ -337,15 +344,17 @@ Change a few parameters per round, by a factor you can justify, and read the res
       if (w[0] === '.ends') { inside = false; continue; }
       if (!inside || w[0].startsWith('.')) continue;
       const kv = {}; for (const m of l.matchAll(/([a-z_]\w*)\s*=\s*('[^']*'|\{[^}]*\}|\S+)/g)) kv[m[1]] = m[2];
-      const args = w.slice(1).filter(x => !x.includes('=')), first = w[0][0];
+      const args = w.slice(1).filter(x => !x.includes('=')), first = w[0][0], kind = args[args.length - 1], dev = known[kind];
       let d = null;
-      if (first === 'x') {
-        const kind = args[args.length - 1], n = args.slice(0, -1);
-        if (/^sg13_(lv|hv)_[np]mos$/.test(kind) && n.length === 4) d = { kind, type: kind.endsWith('pmos') ? 'pmos' : 'nmos', hv: kind.includes('_hv_'), nets: { d: n[0], g: n[1], s: n[2], b: n[3] }, size: `${val(kv.w)}/${val(kv.l)}` + (kv.m && val(kv.m) !== '1' ? ` ×${val(kv.m)}` : '') };
-        else if (kind === 'cap_cmim' && n.length === 2) d = { kind, type: 'cap', nets: { a: n[0], b: n[1] }, size: `${val(kv.w)}×${val(kv.l)}` + (kv.m && val(kv.m) !== '1' ? ` ×${val(kv.m)}` : '') };
-        else if (/^(rhigh|rppd|rsil)$/.test(kind) && n.length >= 2) d = { kind, type: 'res', nets: { a: n[0], b: n[1] }, size: `${kind} ${val(kv.l)}` + (kv.b && val(kv.b) !== '0' ? ` ×${(+val(kv.b) + 1) || val(kv.b)}` : '') };
-        else d = { kind, type: 'other', nets: Object.fromEntries(n.map((x, i) => ['p' + (i + 1), x])), size: kind };
-      } else if (first === 'r' || first === 'c') d = { kind: first === 'r' ? 'R' : 'C', type: first === 'r' ? 'res' : 'cap', nets: { a: args[0], b: args[1] }, size: val(args[2]) };
+      if (dev && args.length - 1 === dev.pins.length) {
+        const n = Object.fromEntries(dev.pins.map((pin, i) => [pin, args[i]])), pm = dev.params || {}, g = k => (pm[k] && kv[pm[k]] != null ? val(kv[pm[k]]) : null);
+        const mult = g('mult') && g('mult') !== '1' ? ` ×${g('mult')}` : '';
+        if (dev.type === 'nmos' || dev.type === 'pmos') d = { kind, type: dev.type, hv: !!dev.thick, nets: { d: n.d, g: n.g, s: n.s, b: n.b }, size: `${g('w')}/${g('l')}` + mult };
+        else if (dev.type === 'cap') d = { kind, type: 'cap', nets: { a: args[0], b: args[1] }, size: `${g('w')}×${g('l')}` + mult };
+        else if (dev.type === 'res') d = { kind, type: 'res', nets: { a: args[0], b: args[1] }, size: `${kind} ${g('l')}` + (g('bends') && g('bends') !== '0' ? ` ×${(+g('bends') + 1) || g('bends')}` : '') };
+        else d = { kind, type: 'other', nets: Object.fromEntries(dev.pins.map((pin, i) => ['p' + (i + 1), args[i]])), size: kind };
+      } else if (first === 'x' || first === 'm' || first === 'd' || first === 'q') d = { kind, type: 'other', nets: Object.fromEntries(args.slice(0, -1).map((x, i) => ['p' + (i + 1), x])), size: kind };
+      else if (first === 'r' || first === 'c') d = { kind: first === 'r' ? 'R' : 'C', type: first === 'r' ? 'res' : 'cap', nets: { a: args[0], b: args[1] }, size: val(args[2]) };
       else if ('viegf'.includes(first)) d = { kind: first.toUpperCase(), type: 'other', nets: Object.fromEntries(args.slice(0, first === 'v' || first === 'i' ? 2 : 4).map((x, i) => ['p' + (i + 1), x])), size: args.slice(first === 'v' || first === 'i' ? 2 : 4).join(' ') };
       if (d) { d.name = w[0]; out.push(d); }
     }
@@ -354,8 +363,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
   // the schematic as blocks: the netlist's comment lines name groups of devices ("* first stage"); every group is drawn as a
   // small circuit of its own (PMOS above, NMOS below, pairs that share a gate facing each other) with wires inside it,
   // and the signals that leave a group are named. Returns { top, ports, devices, groups, width, height }.
-  function schematic(text) {
-    const f = devices(text), isVdd = n => /^(a?vdd\w*|vcc)$/.test(n), isVss = n => /^(a?vss\w*|gnd|0)$/.test(n);
+  function schematic(text, proc) {
+    const f = devices(text, proc), isVdd = n => /^(a?vdd\w*|vcc)$/.test(n), isVss = n => /^(a?vss\w*|gnd|0)$/.test(n);
     // group titles: the last comment line before a device, inside the block
     const c = check(text, true), title = {}; let inside = false, last = '', fresh = false;
     for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
@@ -395,7 +404,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     return { top: f.top, ports: f.ports, devices: f.devices, groups, width: width + 16, height: gy + rowH + 16, isVdd, isVss, outside: n => f.ports.includes(n) || (use[n] && use[n].size > 1) };
   }
   function schematicSvg(text, o = {}) {
-    const m = schematic(text), e = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const m = schematic(text, o.proc), e = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     if (!m.devices.length) return '';
     const ink = o.ink || 'currentColor', P = [], T = [], B = [], D = [];
     const line = (...pts) => P.push(`<polyline points="${pts.map(q => q.map(v => +v.toFixed(1)).join(',')).join(' ')}"/>`);
@@ -441,7 +450,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         else P.push(`<rect x="${cx - 18}" y="${cy - 24}" width="36" height="48" fill="none" stroke-dasharray="3 3"/>`);
         const pas = d.type === 'cap' || d.type === 'res', size = String(d.size).length > 16 ? String(d.size).replace(/ ×.*$/, ' ×…').slice(0, 16) : d.size;
         const lx = pas ? cx + 17 : X(27), anc = pas ? 'start' : d.flip ? 'end' : 'start', ly = pas ? cy - 1 : cy + 1;
-        T.push(`<text x="${lx}" y="${ly}" class="d" text-anchor="${anc}">${e(d.name.replace(/^x/, '').toUpperCase())}</text><text x="${lx}" y="${ly + 12}" class="s" text-anchor="${anc}">${e(size)}</text>`);
+        T.push(`<text x="${lx}" y="${ly}" class="d" text-anchor="${anc}">${e(d.name.replace(/^x(?=.)/, '').toUpperCase())}</text><text x="${lx}" y="${ly + 12}" class="s" text-anchor="${anc}">${e(size)}</text>`);
         for (const [k, [x, y]] of Object.entries(d.term)) {
           const n = d.nets[k], up = y < cy - 20, down = y > cy + 20;
           if (m.isVdd(n) && up) { line([x, y], [x, y - 8]); line([x - 9, y - 8], [x + 9, y - 8]); T.push(`<text x="${x}" y="${y - 12}" class="s" text-anchor="middle">${e(n)}</text>`); }
@@ -508,13 +517,17 @@ Change a few parameters per round, by a factor you can justify, and read the res
     const $ = s => side.querySelector(s) || main.querySelector(s);
     const save = () => host.save();
     const cond = () => Object.assign({}, COND, a.cond);
+    const procs = () => { const st = host.status(); return (st && st.processes && st.processes.length ? st.processes : [PROC_IHP]); };
+    const proc = () => procs().find(p => p.id === a.process && !(p.broken || []).length) || procs()[0] || PROC_IHP;
     const aiReady = () => typeof AI !== 'undefined' && AI.modelReady && AI.modelReady();
 
     side.innerHTML = `${host.modeHtml}
       <div class="card"><h3>Analog design</h3>
         <div class="field"><label>Start from</label><select id="caSample"><option value="">an example…</option><option value="draft">ECG amplifier, first draft (too noisy)</option><option value="sized">ECG amplifier, sized</option>${Object.entries(TEMPLATES).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}<option value="empty">Empty netlist</option></select></div>
+        <div class="field"><label>Process</label><select id="caProc"></select></div>
         <div class="note" id="caPins"></div>
-        <div class="note">Process: IHP 130 nm (SG13G2). Simulated on this PC with ngspice and the foundry's own transistor, resistor and capacitor models.</div>
+        <div class="note" id="caProcNote"></div>
+        <div class="note"><a href="#" id="caProcHelp">Use another process…</a></div>
       </div>
       <div class="card"><h3>Sizes</h3><div id="caParams"></div><div class="note">Every <code>.param</code> of the netlist. Change one and run the tests again.</div></div>
       <div class="card"><h3>Test conditions</h3>
@@ -557,6 +570,18 @@ Change a few parameters per round, by a factor you can justify, and read the res
         <div class="note">It installs ngspice and the OpenVAF-reloaded model compiler, and compiles the transistor models of the IHP open process once. Simulations run on this PC; nothing of your design is sent anywhere. The tools keep their own licences: <a href="https://pcbgo.site/third-party-licenses.html" target="_blank" rel="noopener">third-party licences</a>.</div></div>`;
       if (st.setting_up && !poll) poll = setInterval(async () => { if (closed) return; await host.refresh(); drawSetup(); const s = host.status(); if (!s || !s.setting_up) { clearInterval(poll); poll = 0; } }, 2000);
     }
+    function drawProc() {
+      const all = procs(), p = proc();
+      $('#caProc').innerHTML = all.map(x => `<option value="${esc(x.id)}"${x.id === p.id ? ' selected' : ''}${(x.broken || []).length ? ' disabled' : ''}>${esc(x.name)}${x.private ? ' · private' : ''}${(x.broken || []).length ? ' · file has errors' : ''}</option>`).join('');
+      const bad = all.filter(x => (x.broken || []).length);
+      $('#caProcNote').innerHTML = esc(p.private ? `Private process profile on this PC. Simulated with ngspice and the models named in the profile${p.layout ? '' : '; no layout generator in the profile yet'}${p.drc === 'calibre' ? '; DRC and LVS by Calibre' : ''}.` : 'Simulated on this PC with ngspice and the foundry\'s own transistor, resistor and capacitor models.')
+        + bad.map(x => `<div class="warnbox" style="margin-top:4px">${esc(x.name)}: ${esc(x.broken.slice(0, 3).join('; '))}</div>`).join('');
+      const cs = $('#caCorner'), names = { tt: 'Typical', ss: 'Slow', ff: 'Fast', sf: 'Slow N, fast P', fs: 'Fast N, slow P' };
+      cs.innerHTML = (p.corners && p.corners.length ? p.corners : ['tt']).map(k => `<option value="${esc(k)}">${esc(names[k] ? names[k] + ' (' + k + ')' : k)}</option>`).join('');
+      if (!(p.corners || []).includes(cond().corner)) { a.cond = Object.assign({}, a.cond, { corner: (p.corners || ['tt'])[0] }); }
+      cs.value = cond().corner;
+      $('#caLayBtn').title = p.layout ? 'Draws the block with the process\' device generators and checks it with its DRC and LVS rules' : 'This process has no layout generator in its profile yet';
+    }
     function drawDesign() {
       const c = check(a.netlist, !(a.tests || []).length), p = params(a.netlist);
       $('#caFileName').textContent = a.name || 'design.sp';
@@ -569,13 +594,13 @@ Change a few parameters per round, by a factor you can justify, and read the res
     let view = 'net';
     function drawSch() {
       const box = $('#caSch'); if (view !== 'sch') return;
-      const css = getComputedStyle(box), svg = schematicSvg($('#caCode').value, { ink: css.getPropertyValue('--strong').trim() || css.color, muted: css.getPropertyValue('--muted').trim() || '#888', accent: css.getPropertyValue('--accent').trim() || '#2563eb' });
+      const css = getComputedStyle(box), svg = schematicSvg($('#caCode').value, { proc: proc(), ink: css.getPropertyValue('--strong').trim() || css.color, muted: css.getPropertyValue('--muted').trim() || '#888', accent: css.getPropertyValue('--accent').trim() || '#2563eb' });
       box.innerHTML = svg || '<div class="muted small">Nothing to draw yet: the netlist needs a .subckt with devices.</div>';
       if (svg) box.insertAdjacentHTML('beforeend', '<div class="note">Drawn from the netlist. Each box is one part of the circuit, named by the comment line above its devices in the netlist. Inside a box the wires are drawn; signals that go to another box carry a name, and equal names are connected. Names in colour are the pins of the block. A thick channel is a thick-oxide (3.3 V) transistor.</div>');
     }
     function setView(v) { view = v; main.querySelectorAll('#caView button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); $('#caSch').classList.toggle('hidden', v !== 'sch'); $('#caCode').classList.toggle('hidden', v === 'sch'); $('#caSchDl').classList.toggle('hidden', v !== 'sch'); drawSch(); }
     function drawCond() {
-      const c = cond(); $('#caCorner').value = c.corner;
+      drawProc(); const c = cond(); $('#caCorner').value = c.corner;
       side.querySelectorAll('[data-cond]').forEach(i => { i.value = c[i.dataset.cond]; });
       $('#caTargets').innerHTML = `<div style="display:grid;grid-template-columns:1fr 62px 62px;gap:4px 6px;align-items:center" class="small"><span></span><span class="muted">at least</span><span class="muted">at most</span>${[...new Set(Object.keys(LABELS).filter(k => k !== 'vout_dc' && k !== 'ecg_out_avg' && ((a.tests || []).length || (a.targets || {})[k])).concat(Object.keys(a.targets || {}), ((res && res.rows) || []).map(r => r.key)))].map(k => { const t = (a.targets || {})[k] || {}, lb = LABELS[k] || [k, '']; return `<span>${esc(lb[0])}${lb[1] ? ` <span class="muted">${esc(lb[1])}</span>` : ''}</span><input data-tmin="${k}" type="number" step="any" value="${t.min ?? ''}"><input data-tmax="${k}" type="number" step="any" value="${t.max ?? ''}">`; }).join('')}</div>`;
       $('#caTests').innerHTML = Object.entries(TESTS).map(([k, n]) => `<label style="display:block"><input type="checkbox" data-test="${k}"${(a.tests || []).includes(k) ? ' checked' : ''}> ${esc(n)}</label>`).join('');
@@ -618,7 +643,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       a.netlist = $('#caCode').value; save();
       layBusy = true; drawLay();
       try {
-        const r = await api('layout', { netlist: a.netlist, rows: a.rows || undefined });
+        const r = await api('layout', { netlist: a.netlist, rows: a.rows || undefined, process: proc().id });
         r.when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         lay = r; a.lay = Object.assign({}, r, { picture: undefined }); save();
         P.toast(r.ok ? (r.clean ? 'Layout ready: DRC clean, LVS matches' : 'Layout drawn, but not clean yet') : 'The layout failed', 6000);
@@ -633,7 +658,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const c = check(a.netlist, !(a.tests || []).length); if (c.problems.length) { P.toast(c.problems[0], 6000); return null; }
       busy = true; drawRes(); drawDesign(); $('#caRunNote').textContent = 'Simulating…';
       try {
-        const r = await api('analog', { netlist: a.netlist, conditions: cond(), targets: a.targets, tests: a.tests, own: a.own || '' });
+        const r = await api('analog', { netlist: a.netlist, conditions: cond(), targets: a.targets, tests: a.tests, own: a.own || '', process: proc().id });
         r.when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         res = r; drawCond(); a.last = { rows: r.rows, missing: r.missing, warnings: r.warnings, all_pass: r.all_pass, seconds: r.seconds, when: r.when, conditions: r.conditions, failed: r.failed, mismatch_used: r.mismatch_used }; save();
         $('#caRunNote').textContent = `Done in ${r.seconds} s.`;
@@ -665,8 +690,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
           if (ctl.signal.aborted) break;
           chatNote = 'Thinking…'; drawChat();
           const st = host.status(), ready = !!(st && st.ready && st.analog);
-          const prompt = chatContext(a, { ready }) + (res ? '\n\nLAST ' + resultText(res) : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
-          const r = parseReply(await AI.complete(AI_SYSTEM, prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
+          const prompt = chatContext(a, { ready, proc: proc() }) + (res ? '\n\nLAST ' + resultText(res) : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
+          const r = parseReply(await AI.complete(aiSystem(proc()), prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
           const notes = [];
           if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.rows = null; a.own = ''; for (const k of Object.keys(a.targets || {})) if (!MEASURE_TEST[k]) delete a.targets[k]; drawRes(); drawLay(); }      // another block: results, layout, own tests and their targets start empty
           if (r.builtin) { a.tests = r.builtin; for (const k of Object.keys(a.targets || {})) if (MEASURE_TEST[k] && !r.builtin.includes(MEASURE_TEST[k])) delete a.targets[k]; notes.push('built-in tests: ' + (r.builtin.join(', ') || 'none')); }
@@ -719,8 +744,15 @@ Change a few parameters per round, by a factor you can justify, and read the res
       if (t.dataset.param) { a.netlist = setParam($('#caCode').value, t.dataset.param, t.value.trim() || '0'); $('#caCode').value = a.netlist; save(); drawDesign(); }
       else if (t.dataset.cond) { if (t.value === '' || !isFinite(+t.value)) { delete a.cond[t.dataset.cond]; t.value = COND[t.dataset.cond]; } else a.cond[t.dataset.cond] = +t.value; save(); }
       else if (t.id === 'caCorner') { a.cond.corner = t.value; save(); }
+      else if (t.id === 'caProc') { a.process = t.value; res = null; a.last = null; lay = null; a.lay = null; save(); drawProc(); drawDesign(); drawRes(); drawLay(); }
       else if (t.dataset.tmin || t.dataset.tmax) { const k = t.dataset.tmin || t.dataset.tmax, w = t.dataset.tmin ? 'min' : 'max'; a.targets = a.targets || {}; a.targets[k] = a.targets[k] || {}; if (t.value === '' || !isFinite(+t.value)) delete a.targets[k][w]; else a.targets[k][w] = +t.value; save(); }
       else if (t.dataset.test) { a.tests = [...side.querySelectorAll('[data-test]')].filter(i => i.checked).map(i => i.dataset.test); save(); drawDesign(); drawCond(); }
+    });
+    $('#caProcHelp').addEventListener('click', async e => {
+      e.preventDefault();
+      try { const r = await api('process_template'); await host.refresh(); drawProc();
+        alert('A process is described by one file (a profile) in this folder on your PC:\n\n' + r.folder + '\n\nAn example was put there: my-process.template.json. Copy it to a new name ending in .json (not .template.json), fill in the model files, the device names and how the checks are run, then choose Check again. The file stays on this PC: it is not uploaded and not part of any project.\n\nEvery field is explained in docs/PROCESS_PROFILE.md of CircuitPilot.'); }
+      catch (er) { P.toast(er.message, 7000); }
     });
     $('#caRun').addEventListener('click', () => run().catch(() => { }));
     $('#caLayBtn').addEventListener('click', () => makeLayout().catch(() => { }));
@@ -738,7 +770,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       else if (id === 'caRowsGo') { const rows = $('#caRows').value.split('\n').map(l => l.trim().toLowerCase().split(/\s+/).filter(Boolean)).filter(r => r.length); a.rows = rows.length ? rows : null; save(); makeLayout().catch(() => { }); }
       else if (id === 'caRowsAuto') { a.rows = null; save(); makeLayout().catch(() => { }); }
       else if (e.target.closest('#caView button')) setView(e.target.closest('#caView button').dataset.v);
-      else if (id === 'caSchDl') download((a.name || 'design').replace(/\.\w+$/, '') + '-schematic.svg', schematicSvg($('#caCode').value, { ink: '#111', muted: '#666', accent: '#1d4ed8' }), 'image/svg+xml');
+      else if (id === 'caSchDl') download((a.name || 'design').replace(/\.\w+$/, '') + '-schematic.svg', schematicSvg($('#caCode').value, { proc: proc(), ink: '#111', muted: '#666', accent: '#1d4ed8' }), 'image/svg+xml');
       else if (id === 'caSend') { const t = $('#caAsk').value; $('#caAsk').value = ''; chatSend(t); }
       else if (id === 'caStop' && chatBusy) chatBusy.abort();
     });
@@ -748,9 +780,9 @@ Change a few parameters per round, by a factor you can justify, and read the res
     if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
 
     drawSetup(); drawDesign(); drawCond(); drawRes(); drawLay(); drawChat();
-    return { status: drawSetup, redraw: onResize, close() { closed = true; clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
+    return { status: () => { drawSetup(); drawProc(); }, redraw: onResize, close() { closed = true; clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
   }
 
-  return { mount, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES };
+  return { mount, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES };
 })();
 if (typeof module !== 'undefined') module.exports = ChipAnalog;

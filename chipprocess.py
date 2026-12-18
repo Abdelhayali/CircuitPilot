@@ -1,0 +1,314 @@
+"""Process profiles for ChipPilot's analog side: everything that belongs to one chip process (device models, device
+names, how a device is written in a netlist, the layout rules, how DRC and LVS are run) is data, not code.
+
+The IHP SG13G2 profile is built in. A process under NDA gets its own profile as a JSON file in
+<data>/chip/processes/ on the user's PC: that folder is never part of the program or of its repository, and nothing
+in a profile is sent anywhere. See docs/PROCESS_PROFILE.md for every field.
+
+Also here: running Calibre (Siemens) for DRC and LVS on the machine that has it, and reading its reports."""
+import json
+import os
+import re
+import shutil
+import subprocess
+
+IHP_MODELS = "/pdk/ihp-sg13g2/libs.tech/ngspice/models"
+_MOS_LVS = "M{name} {d} {g} {s} {b} {model} w={w}u l={l}u ng={fingers} m={mult}"
+_MOS_PARAMS = {"w": "w", "l": "l", "fingers": "ng", "mult": "m"}
+
+IHP = {
+    "id": "ihp-sg13g2", "name": "IHP SG13G2, 130 nm (open)", "builtin": True,
+    "note": "The open IHP process: models, device generators and rule decks come with the chip tools.",
+    "supply": 1.2,
+    "sim": {
+        "models_dir": "",
+        "lib": [f".lib {IHP_MODELS}/cornerMOSlv.lib mos_{{mos}}", f".lib {IHP_MODELS}/cornerMOShv.lib mos_{{mos}}", f".lib {IHP_MODELS}/cornerRES.lib res_{{rc}}",
+                f".lib {IHP_MODELS}/cornerCAP.lib cap_{{rc}}", f".lib {IHP_MODELS}/cornerHBT.lib hbt_{{rc}}", f".lib {IHP_MODELS}/cornerDIO.lib dio_{{dio}}"],
+        "corners": {"tt": {"mos": "tt", "rc": "typ", "dio": "tt"}, "ss": {"mos": "ss", "rc": "wcs", "dio": "ss"}, "ff": {"mos": "ff", "rc": "bcs", "dio": "ff"},
+                    "sf": {"mos": "sf", "rc": "typ", "dio": "tt"}, "fs": {"mos": "fs", "rc": "typ", "dio": "tt"}},
+        "init": ["set ngbehavior=hsa", "set noinit", "osdi /opt/analog/osdi/psp103.osdi", "osdi /opt/analog/osdi/psp103_nqs.osdi", "osdi /opt/analog/osdi/r3_cmc.osdi", "osdi /opt/analog/osdi/mosvar.osdi"],
+        "options": ".options gmin=1e-18 abstol=1e-16 reltol=1e-4",
+    },
+    "devices": {
+        "sg13_lv_nmos": {"type": "nmos", "prefix": "X", "pins": ["d", "g", "s", "b"], "params": _MOS_PARAMS, "lvs": _MOS_LVS, "pcell": "nmos", "use": "thin oxide, 1.2 V"},
+        "sg13_lv_pmos": {"type": "pmos", "prefix": "X", "pins": ["d", "g", "s", "b"], "params": _MOS_PARAMS, "lvs": _MOS_LVS, "pcell": "pmos",
+                         "use": "thin oxide, 1.2 V; huge gates leak, so do not use them for inputs biased through pseudo-resistors"},
+        "sg13_hv_nmos": {"type": "nmos", "thick": True, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": _MOS_PARAMS, "lvs": _MOS_LVS, "pcell": "nmosHV", "use": "thick oxide, 3.3 V, l >= 0.45u; no gate leakage"},
+        "sg13_hv_pmos": {"type": "pmos", "thick": True, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": _MOS_PARAMS, "lvs": _MOS_LVS, "pcell": "pmosHV", "use": "thick oxide, 3.3 V, l >= 0.45u; no gate leakage"},
+        "cap_cmim": {"type": "cap", "prefix": "X", "pins": ["plus", "minus"], "params": {"w": "w", "l": "l", "mult": "m"}, "lvs": "C{name} {plus} {minus} {model} w={w}u l={l}u m={mult}", "pcell": "cmim",
+                     "use": "MIM capacitor, 1.5 fF/um2; connect PLUS to the driven node and MINUS to the high-impedance node"},
+        "rhigh": {"type": "res", "prefix": "X", "pins": ["a", "b", "bn"], "params": {"w": "w", "l": "l", "bends": "b"}, "bends": "series", "lvs": "R{name} {a} {b} {model} w={w}u l={l}u b=0 m=1", "pcell": "rhigh",
+                  "use": "about 1360 ohm per square, w=0.5u; total length = (b+1)*l; the third pin is the substrate (vss)"},
+        "rppd": {"type": "res", "prefix": "X", "pins": ["a", "b", "bn"], "params": {"w": "w", "l": "l", "bends": "b"}, "bends": "series", "lvs": "R{name} {a} {b} {model} w={w}u l={l}u b=0 m=1", "pcell": "rppd", "use": "260 ohm per square"},
+        "rsil": {"type": "res", "prefix": "X", "pins": ["a", "b", "bn"], "params": {"w": "w", "l": "l", "bends": "b"}, "bends": "series", "lvs": "R{name} {a} {b} {model} w={w}u l={l}u b=0 m=1", "pcell": "rsil", "use": "7 ohm per square"},
+    },
+    "layout": {"generator": "ihp-pcells"},
+    "checks": {"drc": {"tool": "klayout-ihp"}, "lvs": {"tool": "klayout-ihp"}},
+}
+
+# what a new private profile starts from: every value here is a placeholder to be replaced from the process' own documents
+TEMPLATE = {
+    "id": "my-process", "name": "My process (private)",
+    "note": "Fill this in from your process documents. This file stays on this PC.",
+    "supply": 1.2,
+    "sim": {
+        "models_dir": "D:\\pdk\\models",
+        "lib": [".lib /models/your_models.lib {mos}"],
+        "corners": {"tt": {"mos": "tt"}, "ss": {"mos": "ss"}, "ff": {"mos": "ff"}, "sf": {"mos": "sf"}, "fs": {"mos": "fs"}},
+        "init": ["set ngbehavior=hs"],
+        "options": ".options gmin=1e-15 abstol=1e-14 reltol=1e-4",
+    },
+    "devices": {
+        "nch": {"type": "nmos", "prefix": "M", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "nf", "mult": "m"},
+                "lvs": "M{name} {d} {g} {s} {b} {model} w={w}u l={l}u nf={fingers} m={mult}", "use": "core NMOS"},
+        "pch": {"type": "pmos", "prefix": "M", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "nf", "mult": "m"},
+                "lvs": "M{name} {d} {g} {s} {b} {model} w={w}u l={l}u nf={fingers} m={mult}", "use": "core PMOS"},
+    },
+    "layout": {"generator": ""},
+    "checks": {"run": {"how": "wsl", "distro": "Ubuntu"},
+               "drc": {"tool": "calibre", "rules": "/path/on/that/machine/to/the/DRC/rule/file", "command": "calibre -drc -hier {header}"},
+               "lvs": {"tool": "calibre", "rules": "/path/on/that/machine/to/the/LVS/rule/file", "command": "calibre -lvs -hier {header}"}},
+}
+TYPES = ("nmos", "pmos", "cap", "res", "diode", "other")
+
+
+def folder(data):
+    return os.path.join(data, "chip", "processes")
+
+
+def problems(p):
+    """what is wrong with a profile: [text]; empty when it can be used"""
+    out = []
+    if not isinstance(p, dict):
+        return ["a profile is a JSON object"]
+    if not re.fullmatch(r"[A-Za-z0-9][\w.-]{1,40}", str(p.get("id") or "")):
+        out.append("id: a short name without spaces (letters, digits, - _ .)")
+    sim = p.get("sim") if isinstance(p.get("sim"), dict) else {}
+    if not isinstance(sim.get("lib"), list) or not all(isinstance(l, str) and l.strip().startswith((".lib", ".include", ".inc", ".model", ".param", "*")) for l in sim.get("lib") or []):
+        out.append("sim.lib: a list of .lib / .include lines for the device models")
+    if not isinstance(sim.get("corners"), dict) or not sim.get("corners"):
+        out.append("sim.corners: at least one corner, for example { \"tt\": { \"mos\": \"tt\" } }")
+    for l in sim.get("lib") or []:
+        for k in re.findall(r"\{(\w+)\}", str(l)):
+            if any(k not in (c or {}) for c in (sim.get("corners") or {}).values()):
+                out.append(f"sim.lib uses {{{k}}}, which not every corner defines")
+    for l in sim.get("init") or []:
+        if not re.match(r"\s*(set|unset|osdi|option|\*)\b", str(l)):
+            out.append(f"sim.init: only set, unset, osdi and option lines are allowed, not: {str(l)[:40]}")
+    devs = p.get("devices") if isinstance(p.get("devices"), dict) else {}
+    if not devs:
+        out.append("devices: at least one device")
+    for name, d in devs.items():
+        if not re.fullmatch(r"[a-z_][\w.]*", str(name)):
+            out.append(f"devices: the name {name} must be lower case, as it is written in a netlist")
+        if not isinstance(d, dict) or d.get("type") not in TYPES:
+            out.append(f"devices.{name}.type: one of " + ", ".join(TYPES))
+            continue
+        if not isinstance(d.get("pins"), list) or len(d["pins"]) < 2:
+            out.append(f"devices.{name}.pins: the pins in netlist order")
+        if d["type"] in ("nmos", "pmos") and [x for x in ("d", "g", "s", "b") if x not in (d.get("pins") or [])]:
+            out.append(f"devices.{name}.pins: a transistor has the pins d, g, s, b")
+        if str(d.get("prefix") or "X").upper() not in ("X", "M", "R", "C", "D", "Q"):
+            out.append(f"devices.{name}.prefix: the first letter of its netlist line (X, M, R, C, D or Q)")
+    return sorted(set(out))
+
+
+def load(data):
+    """every usable profile: {id: profile}; the built-in one first. Private profiles are read from <data>/chip/processes/*.json"""
+    out = {IHP["id"]: IHP}
+    d = folder(data)
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if not n.lower().endswith(".json") or n.lower().endswith(".template.json"):
+            continue
+        try:
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                p = json.load(f)
+        except (OSError, ValueError) as e:
+            out["?" + n] = {"id": "?" + n, "name": n, "broken": [f"not valid JSON: {e}"], "file": os.path.join(d, n)}
+            continue
+        bad = problems(p)
+        pid = str(p.get("id") or "?" + n) if isinstance(p, dict) else "?" + n
+        if pid == IHP["id"]:
+            bad.append("this id belongs to the built-in process")
+            pid = "?" + n
+        q = dict(p if isinstance(p, dict) else {}, id=pid, file=os.path.join(d, n), private=True)
+        if bad:
+            q["broken"] = bad
+        out[pid] = q
+    return out
+
+
+def get(data, pid):
+    """the profile to work with; raises ValueError with what to do"""
+    all_ = load(data)
+    p = all_.get(str(pid or IHP["id"]))
+    if not p:
+        raise ValueError(f"there is no process '{pid}' on this PC. Processes: " + ", ".join(k for k in all_ if not k.startswith("?")))
+    if p.get("broken"):
+        raise ValueError(f"the process file {os.path.basename(p.get('file', ''))} cannot be used: " + "; ".join(p["broken"][:4]))
+    return p
+
+
+def public(p):
+    """what the page and the assistant are told about a process (no paths, no rule values)"""
+    return {"id": p["id"], "name": p.get("name") or p["id"], "note": p.get("note") or "", "private": bool(p.get("private")), "broken": p.get("broken") or [],
+            "supply": p.get("supply"), "corners": list(((p.get("sim") or {}).get("corners") or {}).keys()),
+            "layout": bool((p.get("layout") or {}).get("generator")), "drc": ((p.get("checks") or {}).get("drc") or {}).get("tool") or "", "lvs": ((p.get("checks") or {}).get("lvs") or {}).get("tool") or "",
+            "devices": [{"name": n, "type": d.get("type"), "thick": bool(d.get("thick")), "prefix": str(d.get("prefix") or "X").upper(), "pins": d.get("pins") or [],
+                         "params": d.get("params") or {}, "use": d.get("use") or "", "drawn": bool(d.get("pcell") or d.get("draw"))} for n, d in (p.get("devices") or {}).items() if isinstance(d, dict)]}
+
+
+def write_template(data):
+    """puts an example file into the processes folder (never over an existing one); returns its path"""
+    d = folder(data)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "my-process.template.json")
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(TEMPLATE, f, indent=1)
+    return path
+
+
+def lib_lines(p, corner):
+    c = ((p.get("sim") or {}).get("corners") or {}).get(corner)
+    if c is None:
+        raise ValueError("this process has the corners " + ", ".join((p.get("sim") or {}).get("corners") or {}))
+    return [re.sub(r"\{(\w+)\}", lambda m: str(c.get(m.group(1), m.group(0))), l) for l in (p.get("sim") or {}).get("lib") or []]
+
+
+def device(p, name):
+    d = (p.get("devices") or {}).get(str(name).lower())
+    return d if isinstance(d, dict) else None
+
+
+# ---------- Calibre ----------
+def calibre_header(kind, rules, gds, top, netlist="", rundir="."):
+    """the small control file that points Calibre at this layout and then includes the foundry's rule file.
+    A foundry rule file that sets LAYOUT PATH or the result files itself must have those lines commented out."""
+    L = [f'LAYOUT PATH "{gds}"', f'LAYOUT PRIMARY "{top}"', "LAYOUT SYSTEM GDSII"]
+    if kind == "drc":
+        L += [f'DRC RESULTS DATABASE "{rundir}/drc.results" ASCII', f'DRC SUMMARY REPORT "{rundir}/drc.summary" REPLACE HIER', "DRC MAXIMUM RESULTS 1000"]
+    else:
+        L += [f'SOURCE PATH "{netlist}"', f'SOURCE PRIMARY "{top}"', "SOURCE SYSTEM SPICE", f'LVS REPORT "{rundir}/lvs.report"', "LVS REPORT MAXIMUM 50"]
+    return "\n".join(L + [f'INCLUDE "{rules}"', ""])
+
+
+def read_calibre_summary(text):
+    """the rule checks with results of a DRC summary report: [{rule, count}], and whether the report is complete"""
+    rules = []
+    for m in re.finditer(r"(?m)^\s*RULECHECK\s+(\S+)\s*\.*\s*TOTAL Result Count\s*=\s*(\d+)", str(text or "")):
+        if int(m.group(2)):
+            rules.append({"rule": m.group(1), "count": int(m.group(2))})
+    done = bool(re.search(r"TOTAL DRC Results Generated|TOTAL RESULTS GENERATED|RULECHECK RESULTS STATISTICS", str(text or ""), re.I))
+    return sorted(rules, key=lambda r: -r["count"]), done
+
+
+def read_calibre_results(text, limit=8):
+    """rule text and first places of an ASCII results database: {rule: {text, where: [[x, y]]}} (coordinates in um)"""
+    lines = str(text or "").replace("\r", "").split("\n")
+    out, i = {}, 0
+    m = re.match(r"\s*(\S+)\s+(\d+)\s*$", lines[0]) if lines else None
+    prec = float(m.group(2)) if m else 1000.0
+    i = 1 if m else 0
+    while i < len(lines):
+        name = lines[i].strip()
+        h = re.match(r"\s*(\d+)\s+(\d+)\s+(\d+)\b", lines[i + 1]) if i + 1 < len(lines) else None
+        if not name or not h:
+            i += 1
+            continue
+        n_text = int(h.group(3))
+        r = out.setdefault(name, {"text": " ".join(x.strip() for x in lines[i + 2:i + 2 + n_text] if x.strip())[:300], "where": []})
+        i += 2 + n_text
+        while i < len(lines):
+            s = re.match(r"\s*([pe])\s+\d+\s+(\d+)\s*$", lines[i])
+            if not s:
+                if re.match(r"\s*(CN|\w+\s*:)", lines[i]):      # cell name and property lines of a shape
+                    i += 1
+                    continue
+                break
+            n = int(s.group(2))
+            i += 1
+            while i < len(lines) and re.search(r"[A-Za-z]", lines[i]):          # the cell name and property lines of this shape
+                i += 1
+            c = re.findall(r"-?\d+", lines[i]) if i < len(lines) else []
+            if len(c) >= 2 and len(r["where"]) < limit:
+                r["where"].append([round(int(c[0]) / prec, 3), round(int(c[1]) / prec, 3)])
+            i += n
+    return out
+
+
+def read_calibre_lvs(text):
+    """{match: True | False | None (no verdict found), detail}"""
+    t = str(text or "")
+    if re.search(r"#\s+INCORRECT\s+#|\bINCORRECT\b", t):
+        bad = [l.strip() for l in t.splitlines() if re.search(r"Error:|INCORRECT|DISCREPANC|Incorrect (Nets|Instances|Ports)|not matched|Property errors", l, re.I)]
+        return {"match": False, "detail": "\n".join(bad[:30])[:2500]}
+    if re.search(r"#\s+CORRECT\s+#", t):
+        return {"match": True, "detail": ""}
+    return {"match": None, "detail": t.strip()[-600:]}
+
+
+def _mnt(path):
+    m = re.match(r"^([A-Za-z]):[\\/]*(.*)$", os.path.abspath(path))
+    return "/mnt/" + m.group(1).lower() + "/" + m.group(2).replace("\\", "/") if m else path.replace("\\", "/")
+
+
+def run_checks(checks, rundir, gds, top, netlist, what=("drc", "lvs"), timeout=3600, no_window=0):
+    """runs Calibre as the profile says and returns {drc: {ran, count, rules, log}, lvs: {ran, match, log}}.
+    checks.run.how: "wsl" (a Linux of this PC, with checks.run.distro), "local" (this machine's own shell) or
+    "ssh" (checks.run.host, checks.run.dir: files are copied there with scp and the reports fetched back)."""
+    run = checks.get("run") or {}
+    how = run.get("how") or ("local" if os.name != "nt" else "wsl")
+    out = {}
+
+    def sh(cmd, cwd_there):
+        script = f"cd '{cwd_there}' && {cmd}"
+        if how == "wsl":
+            args = ["wsl.exe"] + (["-d", str(run["distro"])] if run.get("distro") else []) + ["--", "bash", "-lc", script]
+        elif how == "ssh":
+            args = ["ssh", "-o", "BatchMode=yes", str(run["host"]), script]
+        else:
+            args = ["bash", "-lc", script]
+        r = subprocess.run(args, capture_output=True, timeout=timeout, creationflags=no_window)
+        return r.returncode, ((r.stdout or b"") + (r.stderr or b"")).decode("utf-8", "replace").replace("\x00", "")
+
+    if how == "ssh":
+        if not run.get("host") or not run.get("dir"):
+            raise ValueError("checks.run needs host and dir for ssh")
+        there = str(run["dir"]).rstrip("/") + "/" + top
+        sh(f"mkdir -p '{there}'", "/")
+    else:
+        there = _mnt(rundir) if how == "wsl" else rundir
+    for kind in what:
+        c = checks.get(kind) or {}
+        if c.get("tool") != "calibre":
+            continue
+        if not c.get("rules") or not c.get("command"):
+            out[kind] = {"ran": False, "log": f"checks.{kind} needs rules (the rule file, as that machine sees it) and command"}
+            continue
+        header = calibre_header(kind, c["rules"], f"{there}/{os.path.basename(gds)}", top, f"{there}/{os.path.basename(netlist)}", there)
+        hname = f"calibre_{kind}.header"
+        with open(os.path.join(rundir, hname), "w", encoding="utf-8", newline="\n") as f:
+            f.write(header)
+        try:
+            if how == "ssh":
+                subprocess.run(["scp", "-o", "BatchMode=yes", gds, netlist, os.path.join(rundir, hname), f"{run['host']}:{there}/"], capture_output=True, timeout=600, creationflags=no_window)
+            rc, log = sh(str(c["command"]).replace("{header}", hname).replace("{top}", top) + f" > calibre_{kind}.log 2>&1; echo \"[exit $?]\"", there)
+            if how == "ssh":
+                for n in (("drc.summary", "drc.results") if kind == "drc" else ("lvs.report",)) + (f"calibre_{kind}.log",):
+                    subprocess.run(["scp", "-o", "BatchMode=yes", f"{run['host']}:{there}/{n}", os.path.join(rundir, n)], capture_output=True, timeout=600, creationflags=no_window)
+        except (OSError, subprocess.TimeoutExpired, KeyError) as e:
+            out[kind] = {"ran": False, "log": f"Calibre could not be started ({how}): {e}"}
+            continue
+        rd = lambda n: (open(os.path.join(rundir, n), encoding="utf-8", errors="replace").read() if os.path.exists(os.path.join(rundir, n)) else "")
+        tail = rd(f"calibre_{kind}.log")[-1500:] or log[-800:]
+        if kind == "drc":
+            rules, done = read_calibre_summary(rd("drc.summary"))
+            more = read_calibre_results(rd("drc.results"))
+            for r in rules:
+                r.update(text=(more.get(r["rule"]) or {}).get("text", ""), where=[{"x": x, "y": y} for x, y in (more.get(r["rule"]) or {}).get("where", [])])
+            out[kind] = {"ran": done, "count": sum(r["count"] for r in rules), "rules": rules, "tool": "Calibre", "log": "" if done else tail}
+        else:
+            v = read_calibre_lvs(rd("lvs.report"))
+            out[kind] = {"ran": v["match"] is not None, "match": bool(v["match"]), "tool": "Calibre", "log": v["detail"] if v["match"] is not None else tail}
+    return out

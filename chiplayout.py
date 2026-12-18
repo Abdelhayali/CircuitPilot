@@ -60,11 +60,10 @@ def place(cell, x, y):
 
 # ---------- device builders: each returns {"w", "h", "draw": f(x, y) -> [(terminal, net, ax, ay, layer)]} ----------
 # a terminal's access point is a spot (ax, ay) on `layer` where a stack up to Metal3 may land
-MOS = {"sg13_lv_nmos": ("nmos", "n", 0), "sg13_lv_pmos": ("pmos", "p", 0), "sg13_hv_nmos": ("nmosHV", "n", 1), "sg13_hv_pmos": ("pmosHV", "p", 1)}
 
 
 def mos(d):
-    pc, kind, hv = MOS[d["kind"]]
+    pc, kind, hv = d["pcell"], ("n" if d["type"] == "nmos" else "p"), (1 if d.get("thick") else 0)
     cell = ly.create_cell(pc, "SG13_dev", {"w": d["w"], "l": d["l"], "ng": int(d["ng"])})
     strips = sorted(shapes_of(cell, "Metal1"), key=lambda b: b[0])
     gates = sorted(shapes_of(cell, "GatPoly"), key=lambda b: b[0])
@@ -125,7 +124,7 @@ def mos(d):
 def cap(d):
     """m equal MIM capacitors in parallel: a grid of PCells, bottom plates joined in Metal5, top plates in TopMetal1"""
     m = max(1, int(round(d.get("m", 1))))
-    cell = ly.create_cell("cmim", "SG13_dev", {"w": d["w"], "l": d["l"]})
+    cell = ly.create_cell(d["pcell"], "SG13_dev", {"w": d["w"], "l": d["l"]})
     bb = cell.dbbox()
     cw, ch = bb.width(), bb.height()
     tm = max(shapes_of(cell, "TopMetal1"), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
@@ -170,7 +169,7 @@ def cap(d):
 def res(d):
     """a poly resistor: b + 1 straight strips in series (a bent one is measured differently by the LVS deck), joined in Metal1"""
     n = int(d.get("b", 0)) + 1
-    cell = ly.create_cell(d["kind"], "SG13_dev", {"w": d["w"], "l": d["l"], "b": 0})
+    cell = ly.create_cell(d["pcell"], "SG13_dev", {"w": d["w"], "l": d["l"], "b": 0})
     bb = cell.dbbox()
     lo, hi = sorted(shapes_of(cell, "Metal1.pin") or shapes_of(cell, "Metal1"), key=lambda b: (b[1], b[0]))[:2]
     pitch = bb.width() + 0.7
@@ -214,10 +213,10 @@ def tap(d):
 items = []
 for d in spec["devices"]:
     k = d["kind"]
-    one = mos if k in MOS else cap if k == "cap_cmim" else res if k in ("rhigh", "rppd", "rsil") else tap if k == "tap" else None
+    one = {"nmos": mos, "pmos": mos, "cap": cap, "res": res}.get(d.get("type")) if d.get("pcell") else None
     if one is None:
         raise RuntimeError("no layout for device type " + k)
-    n = max(1, int(round(d.get("m", 1)))) if k in MOS else 1
+    n = max(1, int(round(d.get("m", 1)))) if d.get("type") in ("nmos", "pmos") else 1
     for i in range(n):
         it = one(d)
         it["name"] = d["name"] + ("_%d" % i if n > 1 else "")

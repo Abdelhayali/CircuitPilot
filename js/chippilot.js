@@ -627,7 +627,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         ${st.setting_up ? `<div style="height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:8px 0"><div style="height:100%;width:${pct || 3}%;background:var(--accent)"></div></div>` : ''}
         <div style="margin:8px 0">${wslOff ? '<button id="cpWslOn" class="primary">Turn on WSL</button> ' : ''}<button id="cpSetupBtn" class="${wslOff ? '' : 'primary'}"${st.setting_up ? ' disabled' : ''}>Set up</button> <button id="cpRecheck">Check again</button></div>
         ${last ? `<pre class="small" style="max-height:110px;overflow:auto;white-space:pre-wrap;margin:0">${esc(last)}</pre>` : ''}
-        <div class="note">It installs LibreLane, the free Verilog-to-GDS flow (Yosys, OpenROAD, Magic, KLayout, Icarus Verilog). Builds run on this PC; nothing of your design is sent anywhere. A lost connection is no problem: Set up continues where it stopped.</div></div>`;
+        <div class="note">It installs LibreLane, the free Verilog-to-GDS flow (Yosys, OpenROAD, Magic, KLayout, Icarus Verilog). Builds run on this PC; nothing of your design is sent anywhere. A lost connection is no problem: Set up continues where it stopped. The tools keep their own licences: <a href="https://pcbgo.site/third-party-licenses.html" target="_blank" rel="noopener">third-party licences</a>.</div></div>`;
     }
     function drawRun() {
       const box = $('#cpRun');

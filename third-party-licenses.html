@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CircuitPilot third-party licences</title>
+<style>
+  :root { --bg: #ffffff; --text: #1d232b; --muted: #5b6573; --line: #e3e7ee; --accent: #3a6df0; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #12161c; --text: #e6e9ef; --muted: #9aa4b2; --line: #2a313b; --accent: #7aa2ff; } }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 820px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 28px; margin: 0 0 4px; } h2 { font-size: 19px; margin: 28px 0 6px; }
+  p, li { color: var(--text); } .muted { color: var(--muted); font-size: 14px; }
+  a { color: var(--accent); } ul { padding-left: 20px; } hr { border: 0; border-top: 1px solid var(--line); margin: 28px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; margin: 8px 0; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Third-party licences</h1>
+  <p class="muted">CircuitPilot (pcbgo.site, the desktop app, PCBgo for Android, FirmwarePilot and ChipPilot) · last updated 18 December 2026</p>
+
+  <p>CircuitPilot itself is licensed under the <a href="https://github.com/Abdelhayali/CircuitPilot/blob/main/LICENSE">PolyForm Strict License 1.0.0</a>. The components below are made by others. Each keeps its own licence, which is <b>not</b> replaced or changed by CircuitPilot's licence.</p>
+
+  <h2>Included in CircuitPilot</h2>
+  <p>These are shipped with the app or the website:</p>
+  <table>
+    <tr><th>Component</th><th>Used for</th><th>Licence</th></tr>
+    <tr><td><a href="https://threejs.org">three.js</a></td><td>3D board and enclosure view</td><td>MIT</td></tr>
+    <tr><td><a href="https://github.com/elalish/manifold">Manifold</a></td><td>3D geometry kernel (enclosures)</td><td>Apache 2.0</td></tr>
+    <tr><td><a href="https://github.com/espressif/esptool-js">esptool-js</a></td><td>FirmwarePilot: flashing ESP32 boards from the browser</td><td>Apache 2.0</td></tr>
+  </table>
+  <p>Part data from the KiCad, SparkFun and Digi-Key libraries, JLCPCB / LCSC and EasyEDA is used under their own terms; see <a href="https://github.com/Abdelhayali/CircuitPilot#readme">“Data sources &amp; licenses” in the README</a>.</p>
+
+  <h2>ChipPilot chip tools (installed separately)</h2>
+  <p>The chip tools are <b>not part of the CircuitPilot download</b>. When you press <i>Set up</i> in ChipPilot, the app downloads the unmodified public <a href="https://github.com/librelane/librelane">LibreLane</a> image (<code>ghcr.io/librelane/librelane</code>) from its own registry onto your PC. LibreLane then fetches the process files (PDKs) itself. CircuitPilot runs these tools as separate programs; it does not link them into its own code.</p>
+  <table>
+    <tr><th>Tool</th><th>Used for</th><th>Licence</th></tr>
+    <tr><td><a href="https://github.com/librelane/librelane">LibreLane</a></td><td>The Verilog-to-GDS flow that runs the tools below</td><td>Apache 2.0</td></tr>
+    <tr><td><a href="https://github.com/YosysHQ/yosys">Yosys</a></td><td>Synthesis (Verilog to gates)</td><td>ISC</td></tr>
+    <tr><td><a href="https://github.com/The-OpenROAD-Project/OpenROAD">OpenROAD</a> (with OpenSTA)</td><td>Floorplan, placement, routing, timing</td><td>BSD 3-Clause (OpenSTA: GPL 3.0)</td></tr>
+    <tr><td><a href="https://github.com/RTimothyEdwards/magic">Magic</a></td><td>Layout, DRC, GDS output</td><td>Historical Permission Notice (University of California, BSD-style)</td></tr>
+    <tr><td><a href="https://github.com/RTimothyEdwards/netgen">Netgen</a></td><td>LVS (layout vs. schematic)</td><td>GPL</td></tr>
+    <tr><td><a href="https://github.com/KLayout/klayout">KLayout</a></td><td>Layout viewer, DRC, bond pads</td><td>GPL 2.0 or later</td></tr>
+    <tr><td><a href="https://github.com/verilator/verilator">Verilator</a></td><td>Lint (code checks)</td><td>LGPL 3.0 or Artistic 2.0</td></tr>
+    <tr><td><a href="https://github.com/steveicarus/iverilog">Icarus Verilog</a></td><td>Simulation of your testbench</td><td>GPL 2.0 or later</td></tr>
+    <tr><td><a href="https://github.com/fossi-foundation/ciel">Ciel</a></td><td>Downloads the process files</td><td>Apache 2.0</td></tr>
+  </table>
+  <p>The image also contains many supporting Linux packages (Python, Tcl and others), each under its own licence. The full list and their source code are published by the LibreLane project.</p>
+
+  <h2>Process design kits (PDKs)</h2>
+  <table>
+    <tr><th>Process</th><th>Licence</th></tr>
+    <tr><td><a href="https://github.com/IHP-GmbH/IHP-Open-PDK">IHP SG13G2, 130 nm</a> (cells, I/O pads, bond pads, seal ring)</td><td>Apache 2.0</td></tr>
+    <tr><td><a href="https://github.com/google/skywater-pdk">SkyWater SKY130, 130 nm</a></td><td>Apache 2.0</td></tr>
+    <tr><td><a href="https://github.com/google/gf180mcu-pdk">GlobalFoundries GF180MCU, 180 nm</a></td><td>Apache 2.0</td></tr>
+  </table>
+
+  <h2>Your designs</h2>
+  <p>The licences of the tools above cover the tools, not what you make with them. Your schematics, boards, Verilog, gate netlists and GDS layouts are yours. Having real chips made goes through the foundry's or broker's own terms (for example IHP's multi-project wafer runs). Cells, pads or memories you add from other sources keep their own licences: check them before using them in a product.</p>
+
+  <h2>Licence texts and source code</h2>
+  <p>Each name above links to the project, where its full licence text and source code are available. The licence files of the components shipped with CircuitPilot are also in the repository: <a href="https://github.com/Abdelhayali/CircuitPilot/blob/main/NOTICE">NOTICE</a>, <code>js/vendor/three-LICENSE.txt</code>, <code>js/vendor/manifold-LICENSE.txt</code> and <code>firmwarepilot/web/esptool.LICENSE.txt</code>.</p>
+  <p class="muted">This page lists the licences as published by each project. It is information, not legal advice. Something missing or wrong? Open an issue at <a href="https://github.com/Abdelhayali/CircuitPilot/issues">github.com/Abdelhayali/CircuitPilot/issues</a>.</p>
+  <hr>
+  <p class="muted"><a href="/">← Back to CircuitPilot</a> · <a href="privacy.html">Privacy policy</a></p>
+</main>
+</body>
+</html>

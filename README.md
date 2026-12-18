@@ -112,7 +112,7 @@ PCB Bench scores the design left by the model on 14 tasks: eight new designs and
 
 ## License
 
-CircuitPilot is source-available under the [PolyForm Strict License 1.0.0](LICENSE). See the license for permitted uses and restrictions. For commercial licensing, contact [Abdelhay Ali](mailto:abdelhay@eng.aun.edu.eg). Copyright © 2026 Abdelhay Ali.
+CircuitPilot is source-available under the [PolyForm Strict License 1.0.0](LICENSE). See the license for permitted uses and restrictions. For commercial licensing, contact [Abdelhay Ali](mailto:abdelhay@eng.aun.edu.eg). Copyright © 2026 Abdelhay Ali. Third-party components and tools keep their own licences: see [third-party licences](https://pcbgo.site/third-party-licenses.html).
 
 ## Data sources & licenses
 

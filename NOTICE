@@ -16,5 +16,11 @@ CircuitPilot licence:
 - esptool-js, firmwarepilot/web/esptool.js (Apache License 2.0,
   firmwarepilot/web/esptool.LICENSE.txt)
 - three.js, loaded from cdnjs and in js/vendor (MIT, js/vendor/three-LICENSE.txt)
+- ChipPilot's chip tools are not shipped with CircuitPilot: Set up downloads the
+  public LibreLane image (Yosys, OpenROAD, Magic, Netgen, KLayout, Verilator,
+  Icarus Verilog) and the IHP / SkyWater / GF180 process kits, each under its own
+  licence
 - KiCad, SparkFun and Digi-Key part libraries, JLCPCB / LCSC part data and the
   EasyEDA library: see "Data sources & licenses" in README.md
+
+Full list: third-party-licenses.html (https://pcbgo.site/third-party-licenses.html)

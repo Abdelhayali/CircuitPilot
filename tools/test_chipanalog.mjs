@@ -81,6 +81,15 @@ for (const [k, t] of Object.entries(A.TEMPLATES)) {
   ok(own.every(o => new RegExp('X1 .* ' + c2.top + '\\b', 'i').test(o.text) && /^(tran|ac|dc|op|noise) /m.test(o.text)), `template ${k}: every own test holds the block and an analysis`);
 }
 ok(Object.keys(A.TEMPLATES).join() === 'comp,env_det,rx_amp' && /OWN TESTS:\n=== TEST: trip points/.test(A.chatContext({ netlist: A.TEMPLATES.comp.netlist, own: A.TEMPLATES.comp.own, tests: [], targets: A.TEMPLATES.comp.targets }, { ready: true })) && /=== TEST: delay ===/.test(A.AI_SYSTEM), 'three more templates; the assistant sees and can write own tests');
+// the schematic drawn from the netlist
+const sm = A.schematic(A.ECG_DRAFT), byName = Object.fromEntries(sm.devices.map(x => [x.name, x]));
+ok(sm.devices.length === 20 && byName.xm5.band === 0 && byName.xm1.band === 1 && byName.xcin1.band === 2 && byName.xm3.band === 4 && byName.xm1.hv && !byName.xm3.hv, 'devices in bands: supply PMOS on top, passives between, NMOS at the bottom');
+ok(byName.xm1.size === '600u/1.5u' && byName.xm5.size === '60u/4u ×12' && byName.xrlp.size === 'rhigh 100u ×61' && byName.xm1.nets.g === 'gn' && byName.xcfb1.nets.a === 'o2', 'sizes come from the parameters, terminals by name');
+ok(new Set(sm.devices.map(x => x.cx + ',' + x.cy)).size === 20 && sm.width > 600 && sm.height > 400, 'no two devices on the same spot');
+const svg = A.schematicSvg(A.ECG_DRAFT, { ink: '#111' });
+ok(/^<svg [^>]*viewBox="0 0 \d+ \d+"/.test(svg) && />M1<\/text>/.test(svg) && />CIN1<\/text>/.test(svg) && /class="p"[^>]*>inp<\/text>/.test(svg) && /class="n"[^>]*>tail<\/text>/.test(svg) && />vdd<\/text>/.test(svg) && !/NaN|undefined/.test(svg), 'the schematic as SVG: device names, pins in colour, net names, rails');
+ok(A.schematicSvg('') === '' && A.schematicSvg('.subckt a in out vdd vss\n.ends\n') === '' && /R1/.test(A.schematicSvg('.subckt a in out vdd vss\nR1 in out 1k\nC1 out vss 1p\n.ends\n')), 'nothing to draw gives nothing; plain R and C are drawn too');
+for (const [k, t] of Object.entries(A.TEMPLATES)) ok(!/NaN|undefined/.test(A.schematicSvg(t.netlist)) && A.schematic(t.netlist).devices.length >= 8, `template ${k} has a schematic`);
 // the chart draws on anything canvas-like
 const calls = [], g = new Proxy({}, { get: (o, k) => k === 'measureText' ? () => ({ width: 50 }) : (...x) => { calls.push(k); }, set: () => true });
 const cv = { clientWidth: 500, clientHeight: 220, getContext: () => g };

@@ -63,6 +63,12 @@ try {
   ok(/\.control/.test(await text('#caIssues')) && await ev(`document.querySelector('#caRun').disabled`), 'a .control block blocks the run');
   await ev(`(() => { const a = document.querySelector('#caCode'); a.value = a.value.replace('.control\\nquit\\n.endc\\n', ''); a.dispatchEvent(new Event('input')); })()`); await sleep(900);
   ok(!(await ev(`document.querySelector('#caRun').disabled`)), 'and the run is allowed again');
+  // the schematic view
+  await click('#caView [data-v="sch"]', 500);
+  ok(await ev(`!document.querySelector('#caSch').classList.contains('hidden') && document.querySelector('#caCode').classList.contains('hidden') && document.querySelectorAll('#caSch svg text.d').length === 20 && /M1/.test(document.querySelector('#caSch svg').textContent)`), 'the Schematic view draws the 20 devices of the amplifier');
+  await shot('analog-0-schematic');
+  await click('#caView [data-v="net"]', 300);
+  ok(await ev(`document.querySelector('#caSch').classList.contains('hidden') && !document.querySelector('#caCode').classList.contains('hidden')`), 'and Netlist brings the text back');
   // the mode is remembered
   await ev(`(() => { Pilots.close(); Pilots.open('chip'); })()`); await sleep(1500);
   ok(await ev(`!document.querySelector('#cpSideA').classList.contains('hidden') && !!document.querySelector('#caCode')`), 'reopening ChipPilot comes back to Analog');

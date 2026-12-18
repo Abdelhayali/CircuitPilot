@@ -298,6 +298,98 @@ Change a few parameters per round, by a factor you can justify, and read the res
     return L.join('\n');
   }
 
+  // ---------- the schematic, drawn from the netlist ----------
+  // the devices of the block: [{ name, kind, type: pmos | nmos | cap | res | other, nets: { d, g, s, b } | { a, b }, size }]
+  function devices(text) {
+    const c = check(text, true), p = params(text), out = [];
+    let inside = false;
+    const val = v => { const k = String(v || '').replace(/^[{']|[}']$/g, ''); return k in p ? p[k] : k; };
+    for (const l of lines(text)) {
+      const w = l.split(/\s+/);
+      if (w[0] === '.subckt') { inside = w[1] === c.top; continue; }
+      if (w[0] === '.ends') { inside = false; continue; }
+      if (!inside || w[0].startsWith('.')) continue;
+      const kv = {}; for (const m of l.matchAll(/([a-z_]\w*)\s*=\s*('[^']*'|\{[^}]*\}|\S+)/g)) kv[m[1]] = m[2];
+      const args = w.slice(1).filter(x => !x.includes('=')), first = w[0][0];
+      let d = null;
+      if (first === 'x') {
+        const kind = args[args.length - 1], n = args.slice(0, -1);
+        if (/^sg13_(lv|hv)_[np]mos$/.test(kind) && n.length === 4) d = { kind, type: kind.endsWith('pmos') ? 'pmos' : 'nmos', hv: kind.includes('_hv_'), nets: { d: n[0], g: n[1], s: n[2], b: n[3] }, size: `${val(kv.w)}/${val(kv.l)}` + (kv.m && val(kv.m) !== '1' ? ` ×${val(kv.m)}` : '') };
+        else if (kind === 'cap_cmim' && n.length === 2) d = { kind, type: 'cap', nets: { a: n[0], b: n[1] }, size: `${val(kv.w)}×${val(kv.l)}` + (kv.m && val(kv.m) !== '1' ? ` ×${val(kv.m)}` : '') };
+        else if (/^(rhigh|rppd|rsil)$/.test(kind) && n.length >= 2) d = { kind, type: 'res', nets: { a: n[0], b: n[1] }, size: `${kind} ${val(kv.l)}` + (kv.b && val(kv.b) !== '0' ? ` ×${(+val(kv.b) + 1) || val(kv.b)}` : '') };
+        else d = { kind, type: 'other', nets: Object.fromEntries(n.map((x, i) => ['p' + (i + 1), x])), size: kind };
+      } else if (first === 'r' || first === 'c') d = { kind: first === 'r' ? 'R' : 'C', type: first === 'r' ? 'res' : 'cap', nets: { a: args[0], b: args[1] }, size: val(args[2]) };
+      else if ('viegf'.includes(first)) d = { kind: first.toUpperCase(), type: 'other', nets: Object.fromEntries(args.slice(0, first === 'v' || first === 'i' ? 2 : 4).map((x, i) => ['p' + (i + 1), x])), size: args.slice(first === 'v' || first === 'i' ? 2 : 4).join(' ') };
+      if (d) { d.name = w[0]; out.push(d); }
+    }
+    return { top: c.top, ports: c.ports, devices: out };
+  }
+  // where every device goes: supply-connected PMOS at the top, NMOS at the bottom, the rest between; columns follow shared nets
+  function schematic(text) {
+    const f = devices(text), ds = f.devices, isVdd = n => /^(a?vdd\w*|vcc)$/.test(n), isVss = n => /^(a?vss\w*|gnd|0)$/.test(n);
+    const band = d => d.type === 'pmos' ? (isVdd(d.nets.s) ? 0 : 1) : d.type === 'nmos' ? (isVss(d.nets.s) ? 4 : 3) : 2;
+    ds.forEach((d, i) => { d.band = band(d); d.x = i; });
+    const sig = d => Object.entries(d.nets).filter(([k, n]) => k !== 'b' && !isVdd(n) && !isVss(n)).map(([, n]) => n);
+    for (let it = 0; it < 12; it++) for (const d of ds) {            // pull devices that share nets towards each other
+      const mine = sig(d), near = ds.filter(o => o !== d && sig(o).some(n => mine.includes(n)));
+      if (near.length) d.x = (d.x + near.reduce((a, o) => a + o.x, 0) / near.length) / 2;
+    }
+    const CW = 140, RH = 128, rows = [0, 1, 2, 3, 4].map(b => ds.filter(d => d.band === b).sort((a, b2) => a.x - b2.x)).filter(r => r.length);
+    const cols = Math.max(1, ...rows.map(r => r.length));
+    rows.forEach((r, ri) => r.forEach((d, i) => { d.cx = 70 + (i + (cols - r.length) / 2) * CW; d.cy = 70 + ri * RH; d.row = ri; }));
+    for (const d of ds) {                 // terminal positions
+      const t = d.term = {};
+      if (d.type === 'pmos' || d.type === 'nmos') { const up = d.type === 'pmos' ? 's' : 'd', dn = d.type === 'pmos' ? 'd' : 's'; t.g = [d.cx - 26, d.cy]; t[up] = [d.cx + 22, d.cy - 36]; t[dn] = [d.cx + 22, d.cy + 36]; }
+      else if (d.type === 'cap' || d.type === 'res') { t.a = [d.cx + 22, d.cy - 36]; t.b = [d.cx + 22, d.cy + 36]; }
+      else Object.keys(d.nets).forEach((k, i) => { t[k] = [d.cx - 26 + (i % 2) * 52, d.cy - 14 + Math.floor(i / 2) * 28]; });
+    }
+    return { top: f.top, ports: f.ports, devices: ds, width: 140 + (cols - 1) * CW + 60, height: 140 + (rows.length - 1) * RH, isVdd, isVss };
+  }
+  function schematicSvg(text, o = {}) {
+    const m = schematic(text), e = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    if (!m.devices.length) return '';
+    const ink = o.ink || 'currentColor', P = [], T = [];
+    const line = (...pts) => P.push(`<polyline points="${pts.map(q => q.join(',')).join(' ')}"/>`);
+    // nets joined by a wire: a terminal straight above another of the same net, one row apart
+    const wired = new Set();
+    for (const a of m.devices) for (const [ka, na] of Object.entries(a.nets)) for (const b of m.devices) for (const [kb, nb] of Object.entries(b.nets)) {
+      if (a === b || na !== nb || ka === 'b' || kb === 'b' || m.isVdd(na) || m.isVss(na) || !a.term[ka] || !b.term[kb]) continue;
+      const [x1, y1] = a.term[ka], [x2, y2] = b.term[kb];
+      if (Math.abs(x1 - x2) < 1 && b.row === a.row + 1 && y1 > a.cy && y2 < b.cy) { line([x1, y1], [x2, y2]); wired.add(a.name + ka); wired.add(b.name + kb); }
+    }
+    for (const d of m.devices) {
+      const { cx, cy } = d, isP = d.type === 'pmos';
+      if (d.type === 'pmos' || d.type === 'nmos') {
+        line([cx - 26, cy], [cx + (isP ? -7 : 0), cy]); line([cx, cy - 13], [cx, cy + 13]);
+        P.push(`<line x1="${cx + 6}" y1="${cy - 16}" x2="${cx + 6}" y2="${cy + 16}" stroke-width="${d.hv ? 3.4 : 2}"/>`);
+        line([cx + 6, cy - 10], [cx + 22, cy - 10], [cx + 22, cy - 36]); line([cx + 6, cy + 10], [cx + 22, cy + 10], [cx + 22, cy + 36]);
+        if (isP) P.push(`<circle cx="${cx - 4}" cy="${cy}" r="3" fill="none"/>`);
+        const ay = isP ? cy - 10 : cy + 10;       // the arrow marks the source
+        P.push(`<path d="M${cx + (isP ? 9 : 16)} ${ay - 4} L${cx + (isP ? 16 : 9)} ${ay} L${cx + (isP ? 9 : 16)} ${ay + 4} Z" fill="${ink}" stroke="none"/>`);
+        const bulkOwn = d.nets.b !== d.nets.s && !m.isVdd(d.nets.b) && !m.isVss(d.nets.b);
+        if (bulkOwn) T.push(`<text x="${cx + 10}" y="${cy + 3}" class="n">b:${e(d.nets.b)}</text>`);
+      } else if (d.type === 'cap') {
+        line([cx + 22, cy - 36], [cx + 22, cy - 4]); line([cx + 10, cy - 4], [cx + 34, cy - 4]); line([cx + 10, cy + 4], [cx + 34, cy + 4]); line([cx + 22, cy + 4], [cx + 22, cy + 36]);
+      } else if (d.type === 'res') {
+        line([cx + 22, cy - 36], [cx + 22, cy - 16]); P.push(`<rect x="${cx + 16}" y="${cy - 16}" width="12" height="32" fill="none"/>`); line([cx + 22, cy + 16], [cx + 22, cy + 36]);
+      } else P.push(`<rect x="${cx - 18}" y="${cy - 24}" width="36" height="48" fill="none" stroke-dasharray="3 3"/>`);
+      const pas = d.type === 'cap' || d.type === 'res', lx = pas ? cx + 5 : cx - 2, ly = pas ? cy - 1 : cy + 28, size = String(d.size).length > 18 ? String(d.size).replace(/ ×.*$/, ' ×…').slice(0, 18) : d.size;
+      T.push(`<text x="${lx}" y="${ly}" class="d" text-anchor="end">${e(d.name.replace(/^x/, '').toUpperCase())}</text><text x="${lx}" y="${ly + 13}" class="s" text-anchor="end">${e(size)}</text>`);
+      for (const [k, [x, y]] of Object.entries(d.term)) {
+        const n = d.nets[k], up = y < cy - 20, down = y > cy + 20;
+        if (m.isVdd(n) && up) { line([x, y], [x, y - 8]); line([x - 9, y - 8], [x + 9, y - 8]); T.push(`<text x="${x}" y="${y - 12}" class="n" text-anchor="middle">${e(n)}</text>`); }
+        else if (m.isVss(n) && down) { line([x, y], [x, y + 6]); P.push(`<path d="M${x - 9} ${y + 6} H${x + 9} M${x - 6} ${y + 10} H${x + 6} M${x - 3} ${y + 14} H${x + 3}"/>`); }
+        else if (!wired.has(d.name + k)) {
+          const port = m.ports.includes(n), cls = port ? 'p' : 'n';
+          P.push(`<circle cx="${x}" cy="${y}" r="2" fill="${ink}" stroke="none"/>`);
+          if (k === 'g' || (!up && !down)) T.push(`<text x="${x - 4}" y="${y - 5}" class="${cls}" text-anchor="end">${e(n)}</text>`);
+          else T.push(`<text x="${x + 5}" y="${up ? y + 3 : y + 4}" class="${cls}">${e(n)}</text>`);
+        }
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${m.width} ${m.height}" width="${m.width}" height="${m.height}" font-family="system-ui, sans-serif"><style>.d{font-size:11px;font-weight:600;fill:${ink}}.s{font-size:9.5px;fill:${o.muted || '#888'}}.n{font-size:10px;fill:${o.muted || '#888'}}.p{font-size:10.5px;font-weight:700;fill:${o.accent || '#2563eb'}}</style><g fill="none" stroke="${ink}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${P.join('')}</g>${T.join('')}</svg>`;
+  }
+
   // ---------- one line chart on a canvas (one series, one axis), with a hover read-out ----------
   const nice = (lo, hi, n) => { const span = hi - lo || 1, step0 = Math.pow(10, Math.floor(Math.log10(span / n))), step = [1, 2, 5, 10].map(k => k * step0).find(s => span / s <= n) || step0 * 10; const t = []; for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) t.push(+v.toPrecision(12)); return t; };
   const eng = v => { const a = Math.abs(v); return a === 0 ? '0' : a >= 1e6 ? (v / 1e6) + 'M' : a >= 1e3 ? (v / 1e3) + 'k' : a >= 1 ? String(+v.toPrecision(4)) : a >= 1e-3 ? (+(v * 1e3).toPrecision(3)) + 'm' : (+(v * 1e6).toPrecision(3)) + 'µ'; };
@@ -379,7 +471,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
       </div>
       <div class="card" id="caResCard"><h3>Results</h3><div id="caRes"></div></div>
       <div class="card" id="caLayCard"><h3>Layout</h3><div id="caLay"></div></div>
-      <div class="card" style="padding-bottom:6px"><h3 id="caFileName"></h3>
+      <div class="card" style="padding-bottom:6px"><div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><h3 id="caFileName" style="margin:0"></h3><div class="seg" id="caView"><button data-v="net" class="on">Netlist</button><button data-v="sch">Schematic</button></div><button id="caSchDl" class="small hidden">Download SVG</button></div>
+        <div id="caSch" class="hidden" style="overflow:auto;max-height:560px;border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--panel2)"></div>
         <textarea id="caCode" spellcheck="false" autocapitalize="off" autocomplete="off" style="width:100%;height:340px;box-sizing:border-box;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:4;resize:vertical"></textarea>
         <div class="note" id="caIssues"></div></div>`;
 
@@ -404,8 +497,16 @@ Change a few parameters per round, by a factor you can justify, and read the res
       $('#caIssues').innerHTML = c.problems.map(x => `<div class="warnbox" style="margin:4px 0">${esc(x)}</div>`).join('') || 'The tests add the process models, the supplies and the analyses around this netlist. Its amplifier is called x1 there.';
       const keys = Object.keys(p);
       $('#caParams').innerHTML = keys.length ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px">${keys.map(k => `<label class="small" style="display:flex;align-items:center;gap:6px;justify-content:space-between"><code>${esc(k)}</code><input data-param="${esc(k)}" value="${esc(p[k])}" spellcheck="false" style="width:86px"></label>`).join('')}</div>` : '<div class="note">No .param lines yet.</div>';
-      $('#caRun').disabled = busy || !!c.problems.length;
+      $('#caRun').disabled = busy || !!c.problems.length; drawSch();
     }
+    let view = 'net';
+    function drawSch() {
+      const box = $('#caSch'); if (view !== 'sch') return;
+      const css = getComputedStyle(box), svg = schematicSvg($('#caCode').value, { ink: css.getPropertyValue('--strong').trim() || css.color, muted: css.getPropertyValue('--muted').trim() || '#888', accent: css.getPropertyValue('--accent').trim() || '#2563eb' });
+      box.innerHTML = svg || '<div class="muted small">Nothing to draw yet: the netlist needs a .subckt with devices.</div>';
+      if (svg) box.insertAdjacentHTML('beforeend', '<div class="note">Drawn from the netlist: supply-connected PMOS at the top, NMOS at the bottom. A thick channel is a thick-oxide (3.3 V) transistor. Names in colour are the pins of the block; equal names are connected.</div>');
+    }
+    function setView(v) { view = v; main.querySelectorAll('#caView button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); $('#caSch').classList.toggle('hidden', v !== 'sch'); $('#caCode').classList.toggle('hidden', v === 'sch'); $('#caSchDl').classList.toggle('hidden', v !== 'sch'); drawSch(); }
     function drawCond() {
       const c = cond(); $('#caCorner').value = c.corner;
       side.querySelectorAll('[data-cond]').forEach(i => { i.value = c[i.dataset.cond]; });
@@ -567,6 +668,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
       else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ width: lay.width, height: lay.height }, lay.block), lay.pins || []); }
       else if (id === 'caRowsGo') { const rows = $('#caRows').value.split('\n').map(l => l.trim().toLowerCase().split(/\s+/).filter(Boolean)).filter(r => r.length); a.rows = rows.length ? rows : null; save(); makeLayout().catch(() => { }); }
       else if (id === 'caRowsAuto') { a.rows = null; save(); makeLayout().catch(() => { }); }
+      else if (e.target.closest('#caView button')) setView(e.target.closest('#caView button').dataset.v);
+      else if (id === 'caSchDl') download((a.name || 'design').replace(/\.\w+$/, '') + '-schematic.svg', schematicSvg($('#caCode').value, { ink: '#111', muted: '#666', accent: '#1d4ed8' }), 'image/svg+xml');
       else if (id === 'caSend') { const t = $('#caAsk').value; $('#caAsk').value = ''; chatSend(t); }
       else if (id === 'caStop' && chatBusy) chatBusy.abort();
     });
@@ -579,6 +682,6 @@ Change a few parameters per round, by a factor you can justify, and read the res
     return { status: drawSetup, redraw: onResize, close() { closed = true; clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
   }
 
-  return { mount, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES };
+  return { mount, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES };
 })();
 if (typeof module !== 'undefined') module.exports = ChipAnalog;

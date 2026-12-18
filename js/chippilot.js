@@ -130,7 +130,11 @@ endmodule
   const isTb = name => /(^tb_|_tb\.|^test_|_test\.|^testbench)/i.test(String(name));
   const designOnly = files => Object.fromEntries(Object.entries(files || {}).filter(([n]) => !isTb(n)));
   // the testbench to run: the one of the top module (counter_tb.v) when there are several
-  const benchOf = (files, top) => { const all = Object.keys(files || {}).filter(isTb), tb = all.find(n => top && new RegExp('^(tb_|test_)?' + String(top).replace(/\$/g, '\\$') + '(_tb|_test)?\\.', 'i').test(n)) || all[0]; if (!tb) return null; const m = /\bmodule\s+([A-Za-z_][\w$]*)/.exec(strip(files[tb])); return m ? { file: tb, top: m[1] } : null; };
+  const benchOf = (files, top) => { const all = Object.keys(files || {}).filter(isTb), tb = all.find(n => top && new RegExp('^(tb_|test_)?' + String(top).replace(/\$/g, '\\$') + '(_tb|_test)?\\.', 'i').test(n)) || all[0]; if (!tb) return null;
+    // its module: the one named like the file, else one named ..._tb, else the first (the file may also hold simulation models of cells)
+    const names = [...strip(files[tb]).matchAll(/\bmodule\s+([A-Za-z_][\w$]*)/g)].map(m => m[1]), stem = tb.replace(/\.\w+$/, '');
+    const pick = names.find(n => n === stem) || names.find(n => /(_tb|_test)$|^(tb_|test_|testbench)/i.test(n)) || names[0];
+    return pick ? { file: tb, top: pick } : null; };
   // a first testbench for a module: clock, reset, a waveform file and a place for the checks
   function makeBench(mod, clock, period) {
     const ps = mod.ports, ins = ps.filter(p => p.dir === 'input'), outs = ps.filter(p => p.dir !== 'input'), half = Math.max(1, Math.round((+period || 20) / 2));
@@ -422,7 +426,8 @@ How you answer, every time:
 (the whole file)
 === END ===
    To delete a file: === DELETE: name.v ===  (delete files that no longer belong to the design, for example the example that was there before)
-3. Optional settings lines, one per line: "TOP: module_name", "CLOCK: port_name" (or "CLOCK: none"), "PERIOD: 20" (ns), "BUILD: core" or "BUILD: chip" (chip = full chip with IO pads, bond pads and seal ring; needs the IHP process), "PROCESS: sky130A" or "gf180mcuD" or "ihp-sg13g2".
+3. Optional settings lines, one per line: "TOP: module_name", "CLOCK: port_name" (or "CLOCK: none"), "PERIOD: 20" (ns), "BUILD: core" or "BUILD: chip" (chip = full chip with IO pads, bond pads and seal ring; needs the IHP process), "PROCESS: sky130A" or "gf180mcuD" or "ihp-sg13g2", and for a LibreLane variable "SETTING: NAME = value" (value as JSON).
+   When the design instantiates library cells by hand that must stay exactly as written (a ring oscillator, a delay line), mark them (* keep *) and add SETTING: RSZ_DONT_TOUCH_RX = "regex matching their instance and net names", or the flow will resize and buffer them. Such cells have no behaviour in simulation: give the testbench file small models of them with typical delays.
 4. The last line says what the tool should do next, exactly one of:
 NEXT: simulate   (run the testbench and show you the result)
 NEXT: check      (synthesize only: finds Verilog errors and counts cells, under a minute)
@@ -432,7 +437,7 @@ NEXT: ask        (you need an answer from the user, or the work is done)
 Do not claim that something passed unless the tool's result says so. If a result shows an error, find the cause in the Verilog and send the corrected file. When the build is finished, tell the user the main figures (cells, die size, fastest clock, any check that failed) in two or three sentences and end with NEXT: ask.`;
   // what the assistant answered: { say, files: { name: text }, remove: [names], set: { top, clock, period, kind, pdk }, next }
   function parseReply(text) {
-    const out = { say: '', files: {}, remove: [], set: {}, next: 'ask' };
+    const out = { say: '', files: {}, remove: [], set: {}, extra: {}, next: 'ask' };
     let t = String(text || '').replace(/\r/g, '');
     t = t.replace(/^[ \t]*=== FILE: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, name, body) => {
       const n = name.trim().replace(/[^\w.-]/g, '_'); body = body.replace(/^```\w*\n/, '').replace(/\n```\s*$/, '');
@@ -441,6 +446,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     // a model that used fenced blocks with the file name on the fence line or just above
     t = t.replace(/(?:^|\n)(?:\*\*|`)?([\w.-]+\.(?:v|sv))(?:\*\*|`)?:?[ \t]*\n```(?:verilog|systemverilog|v)?[ \t]*\n([\s\S]*?)\n```/g, (m, name, body) => { if (!out.files[name]) out.files[name] = body.replace(/\s+$/, '') + '\n'; return ''; });
     t = t.replace(/^[ \t]*=== DELETE: *([^\n=]+?) *===[ \t]*$/gm, (m, name) => { out.remove.push(name.trim()); return ''; });
+    t = t.replace(/^[ \t]*SETTING:[ \t]*([A-Z][A-Z0-9_]{1,60})[ \t]*=[ \t]*([^\n]+)$/gm, (m, k, v) => { try { out.extra[k] = JSON.parse(v.trim()); } catch (e) { out.extra[k] = v.trim().replace(/^["'`]|["'`]$/g, ''); } return ''; });
     t = t.replace(/^[ \t]*(TOP|CLOCK|PERIOD|BUILD|PROCESS|NEXT):[ \t]*([^\n]*)$/gm, (m, k, v) => {
       v = v.trim().replace(/[`*.]+$/g, '').replace(/^[`*]+/, '');
       if (k === 'TOP' && /^[A-Za-z_][\w$]*$/.test(v)) out.set.top = v;
@@ -464,6 +470,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     for (const [n, t] of Object.entries(files)) parts.push(`--- ${n}${isTb(n) ? ' (testbench)' : ''} ---\n` + (total > 90000 ? String(t).slice(0, Math.floor(90000 / Object.keys(files).length)) + '\n(cut)' : t));
     const kind = cfg.kind === 'chip' ? 'full chip with pads' : cfg.kind === 'mine' ? 'full chip, own top' : 'core block';
     parts.push(`SETTINGS: top module ${cfg.top || '(none)'}, clock ${cfg.clock || 'none'}, period ${cfg.period} ns, process ${cfg.pdk}, build: ${kind}`);
+    if ((cfg.extra || '').trim()) parts.push('EXTRA LIBRELANE SETTINGS: ' + String(cfg.extra).replace(/\s+/g, ' ').slice(0, 600));
     const issues = check(cfg); if (issues.length) parts.push('THE TOOL\'S FINDINGS BEFORE ANY RUN:\n' + issues.map(i => `- ${i.level}: ${i.text}`).join('\n'));
     parts.push('TOOLS: ' + (extra.ready ? 'simulation and build are available' : 'the chip tools are NOT set up on this PC yet: you can write the files, but simulate / check / build cannot run until the user presses Set up. Say so and end with NEXT: ask.'));
     return parts.join('\n\n');
@@ -756,6 +763,7 @@ Do not claim that something passed unless the tool's result says so. If a result
           for (const n of r.remove) if (cfg.files[n] != null && Object.keys(cfg.files).length > 1) delete cfg.files[n];
           if (r.set.top) cfg.top = r.set.top; if ('clock' in r.set) cfg.clock = r.set.clock; if (r.set.period) cfg.period = r.set.period;
           if (r.set.pdk && cfg.pdk !== 'own') cfg.pdk = r.set.pdk; if (r.set.kind) { cfg.kind = r.set.kind; if (cfg.kind === 'chip' && !PADS[cfg.pdk]) cfg.pdk = 'ihp-sg13g2'; }
+          if (Object.keys(r.extra).length) { let x = {}; try { x = (cfg.extra || '').trim() ? JSON.parse(cfg.extra) : {}; } catch (e) { } cfg.extra = JSON.stringify(Object.assign(x, r.extra), null, 1); const ex = $('#cpExtra'); if (ex) ex.value = cfg.extra; }
           if (wrote.length) { const first = wrote.find(n => !isTb(n)) || wrote[0]; if (cfg.files[first] != null) cur = first; }
           if (!cfg.files[cur]) cur = Object.keys(cfg.files)[0];
           save(); drawTabs(); drawDesign(); $('#cpKind').value = cfg.kind; if (cfg.pdk !== 'own') $('#cpPdk').value = cfg.pdk; $('#cpPeriod').value = cfg.period;

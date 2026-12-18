@@ -41,7 +41,7 @@ WSL_DIR = os.path.join(DATA, "chip", "wsl")
 DOWNLOADS = os.path.join(DATA, "chip", "download")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PDKS = {"sky130A": "sky130_fd_sc_hd", "gf180mcuD": "gf180mcu_fd_sc_mcu7t5v0", "ihp-sg13g2": "sg13g2_stdcell"}
-STOP_AT = {"lint": "Verilator.Lint", "synth": "Yosys.Synthesis", "place": "OpenROAD.DetailedPlacement", "route": "OpenROAD.DetailedRouting"}
+STOP_AT = {"lint": "Verilator.Lint", "synth": "Yosys.Synthesis", "place": "OpenROAD.DetailedPlacement", "route": "OpenROAD.DetailedRouting", "sta": "OpenROAD.STAPostPNR"}
 MAX_SRC = 2_000_000      # bytes of Verilog per build
 MAX_FILE = 300_000_000   # largest result file sent to the page (a chip with pads is some 40 MB)
 

@@ -51,6 +51,14 @@ try {
   ok(await ev(`document.querySelector('#welChip').classList.contains('hidden') && document.querySelector('#welFilm').classList.contains('hidden') && document.querySelector('#welFilm video').paused`) && /Welcome to CircuitPilot/.test(await text('#welTitle')), 'back to CircuitPilot: the 3D board again, the film paused');
   await click('#welProd [data-p="chip"]', 500); await click('#welChipOpen', 1500);
   ok(await ev(`document.querySelector('#welModal').classList.contains('hidden') && !!document.querySelector('#cpCode')`), 'Open ChipPilot closes the dialog and opens the tool');
+  // the website's first dialog: two big buttons
+  await ev(`(() => { Pilots.close(); Welcome.pick(); })()`); await sleep(500);
+  ok((await ev(`document.querySelectorAll('#welPick button[data-p]').length`)) === 2 && /ChipPilot\s*beta/i.test(await text('#welPick')) && /CircuitPilot/.test(await text('#welPick')) && (await ev(`document.querySelector('#welPick button').getBoundingClientRect().height`)) >= 200, 'the first dialog has two big buttons: CircuitPilot and ChipPilot (beta)');
+  await shot('welcome-0-pick');
+  await click('#welPick [data-p="chip"]', 900);
+  ok(await ev(`!document.querySelector('#welPick') && !document.querySelector('#welModal').classList.contains('hidden') && !document.querySelector('#welChip').classList.contains('hidden') && !document.querySelector('#welFilm').classList.contains('hidden')`), 'ChipPilot goes on to its film');
+  await ev(`(() => { Welcome.close(); Welcome.pick(); })()`); await sleep(400); await click('#welPick [data-p="board"]', 800);
+  ok(await ev(`!document.querySelector('#welPick') && !document.querySelector('#welModal').classList.contains('hidden') && document.querySelector('#welChip').classList.contains('hidden')`), 'CircuitPilot goes on to the usual welcome');
   ok(errors.length === 0, 'no script errors' + (errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''));
 } catch (e) { failed++; console.log('  FAIL ' + e.message); }
 finally { try { ws.close(); } catch (e) { } for (const k of kids) { try { k.kill(); } catch (e) { } } await sleep(500); try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { } }

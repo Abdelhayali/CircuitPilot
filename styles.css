@@ -209,6 +209,16 @@ button.copy:hover { color: var(--fg, inherit); border-color: var(--muted); }
 .wel-film.hidden { display: none; }
 .wel-film video { width: 100%; max-height: 100%; border-radius: 8px; background: #0b0d12; }
 .wel-media { align-self: center; margin-top: 6px; }
+.wel-pick { max-width: 720px; width: calc(100% - 32px); text-align: center; padding: 26px 22px 28px; }
+.wel-pick h2 { margin: 0 0 18px; }
+.wel-pick-row { display: flex; gap: 16px; }
+.wel-pick-row button { flex: 1; min-height: 210px; border-radius: 16px; border: 2px solid var(--line); background: var(--panel2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 18px 14px; cursor: pointer; }
+.wel-pick-row button:hover, .wel-pick-row button:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.wel-pick-row button b { font-size: 24px; color: var(--strong); }
+.wel-pick-row button b em { font-style: normal; font-size: 12px; font-weight: 600; vertical-align: middle; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: #fff; margin-left: 4px; }
+.wel-pick-row button span { font-size: 13px; color: var(--muted); }
+.wel-pick-row .wel-pick-ic { font-size: 46px; color: var(--accent); line-height: 1; }
+@media (max-width: 520px) { .wel-pick-row button { min-height: 170px; } .wel-pick-row button b { font-size: 19px; } }
 .wel-prod { display: flex; gap: 8px; margin-bottom: 10px; }
 .wel-prod button { flex: 1; text-align: left; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); display: flex; flex-direction: column; gap: 2px; }
 .wel-prod button span { font-size: 12px; color: var(--muted); }

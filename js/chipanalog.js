@@ -668,7 +668,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
           const prompt = chatContext(a, { ready }) + (res ? '\n\nLAST ' + resultText(res) : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
           const r = parseReply(await AI.complete(AI_SYSTEM, prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
           const notes = [];
-          if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.rows = null; drawRes(); drawLay(); }      // another block: its results and layout start empty
+          if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.rows = null; a.own = ''; for (const k of Object.keys(a.targets || {})) if (!MEASURE_TEST[k]) delete a.targets[k]; drawRes(); drawLay(); }      // another block: results, layout, own tests and their targets start empty
           if (r.builtin) { a.tests = r.builtin; for (const k of Object.keys(a.targets || {})) if (MEASURE_TEST[k] && !r.builtin.includes(MEASURE_TEST[k])) delete a.targets[k]; notes.push('built-in tests: ' + (r.builtin.join(', ') || 'none')); }
           if (r.netlist != null) { a.netlist = r.netlist; if (r.name) a.name = /\.\w+$/.test(r.name) ? r.name : r.name + '.sp'; notes.push('wrote ' + a.name); }
           const known = params(a.netlist), changed = [], unknown = [];

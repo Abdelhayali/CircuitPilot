@@ -318,11 +318,29 @@ const Welcome = (() => {
   // the web version (pcbgo.site) opens the welcome on every visit; the desktop app on the first visit. A newer version than
   // this browser has seen opens on What's new. Then `after` (the AI chooser)
   const web = () => document.body.classList.contains('static-web') || /(^|\.)pcbgo\.site$/i.test(location.hostname);
+  // the website's first question: two big buttons, a circuit board or a chip
+  function pick() {
+    if (document.querySelector('#welPick')) return;
+    const d = document.createElement('div'); d.id = 'welPick'; d.className = 'modal';
+    d.innerHTML = `<div class="dlg wel-pick"><h2>What would you like to design?</h2>
+      <div class="wel-pick-row">
+        <button data-p="board"><span class="wel-pick-ic">▦</span><b>CircuitPilot</b><span>Circuit boards: schematic, PCB, enclosure, ordering</span></button>
+        <button data-p="chip"><span class="wel-pick-ic">▣</span><b>ChipPilot <em>beta</em></b><span>Chips: analog blocks, Verilog, full chip layout</span></button>
+      </div></div>`;
+    document.body.appendChild(d);
+    d.onclick = e => {
+      const b = e.target.closest('button[data-p]'); if (!b) return;
+      d.remove();
+      const chip = b.dataset.p === 'chip', fresh = store.get('cp.seenVersion') !== VERSION;
+      open(!chip && fresh && store.get('cp.welcome') ? 'new' : 'start');
+      if (chip) product('chip');
+    };
+  }
   function start(after) {
     if (after) afterClose.push(after);
     if (busy()) return;
     const fresh = store.get('cp.seenVersion') !== VERSION;
-    if (web()) open(fresh && store.get('cp.welcome') ? 'new' : 'start');
+    if (web()) pick();
     else if (!store.get('cp.welcome')) open('start');
     else if (store.get('cp.seenVersion') !== VERSION) open('new');
     else runAfter();
@@ -508,6 +526,6 @@ const Welcome = (() => {
     const fb = $('#btnFeedback'); if (fb) fb.onclick = feedback;
     const nw = $('#btnNews'); if (nw) nw.onclick = () => open('start');
   }
-  return { init, start, open, close, media, product, tour, feedback, busy, after: fn => { afterClose.push(fn); }, VERSION, CHANGELOG };
+  return { init, start, open, close, media, product, pick, tour, feedback, busy, after: fn => { afterClose.push(fn); }, VERSION, CHANGELOG };
 })();
 if (typeof window !== 'undefined') window.Welcome = Welcome;

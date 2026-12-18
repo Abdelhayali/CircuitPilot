@@ -1554,6 +1554,9 @@ def analog(b):
                 continue
             if "Transient op started" in log:
                 warnings.append(f"{t['name']}: the DC operating point did not converge, so these numbers are not reliable. Add .nodeset or .ic lines.")
+            err = next((l.strip() for l in keep if re.match(r"\s*Error:", l) and "measure" not in l), "")
+            if err:                             # a let or print that could not be worked out
+                warnings.append(f"{t['name']}: {err[:200]}")
             for name, v in _values(log).items():
                 if name in ("temp", "tnom") or not math.isfinite(v):
                     continue

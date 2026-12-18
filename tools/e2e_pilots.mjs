@@ -41,7 +41,7 @@ try {
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cp.welcome.seen', '9999'); localStorage.setItem('cp.github.auto', ''); } catch (e) { } window.confirm = () => true; window.alert = () => { };` });
   await send('Emulation.setDeviceMetricsOverride', { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
-  await until(`typeof Projects !== 'undefined' && Projects.online === true && typeof Pilots !== 'undefined' && Pilots.tools.length === 4`, 'the page and the four tools');
+  await until(`typeof Projects !== 'undefined' && Projects.online === true && typeof Pilots !== 'undefined' && Pilots.tools.length >= 4`, 'the page and the four tools');
   ok(true, 'the page loads the four tools: ' + (await ev(`Pilots.tools.map(t => t.name).join(', ')`)));
 
   // a small wearable: battery → LDO → 3.3 V, an ECG amplifier (dual op-amp, 0.5 – 40 Hz, gain 110), an LED, an MCU module

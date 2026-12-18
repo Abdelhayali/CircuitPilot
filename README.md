@@ -20,12 +20,13 @@ CircuitPilot is an AI-assisted schematic and PCB editor. Describe a circuit in p
 
 ## Tools
 
-Four tools work on the design that is open (press **Tools** in the app). Each keeps its settings in the design.
+Five tools work on the design that is open (press **Tools** in the app). Each keeps its settings in the design.
 
 - **SimPilot**: circuit simulation. The voltage of every net, the current of every supply rail, gain and filter corners of an analog front end, and how the supplies come up. Op-amps and regulators use simple models; a SPICE netlist can be saved for ngspice or LTspice.
 - **PowerPilot**: battery life from the parts and the share of time asleep, sampling and transmitting, with the changes that would help most. It can also read a USB current meter.
 - **CostPilot**: cost per unit at 10, 100 and 1000 pieces across parts, board, assembly, case and battery, and which lines drive the cost. Board and assembly figures are estimates.
 - **AppPilot**: a phone or web app for your device under your own name, with live plots, recording and firmware update over BLE.
+- **ChipPilot** (experimental): chip design. Write Verilog, run a testbench (Icarus Verilog, with waveforms) and build a GDS layout with cell count, fastest clock, power and the layout checks; a layout viewer shows the result layer by layer. Simulation and build run on your PC with LibreLane (Yosys, OpenROAD, Magic, KLayout) in Docker, on the SkyWater 130 nm, GF 180 nm or IHP 130 nm open process. It needs Docker Desktop and about 2.5 GB of downloads on the first use (8 GB on disk).
 
 ## Saving and sync
 

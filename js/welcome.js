@@ -8,6 +8,13 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.18.6', date: '2026-12-18', items: [
+      '▣ ChipPilot, a new film and a complete example: an ECG-to-UART chip. An ECG amplifier and a ramp converter (analog) feed a counter and a UART transmitter (Verilog); the full chip is 1.76 mm with 15 pads and seal ring, with LVS, antenna, density and timing clean. Open it in Digital → Start from → ECG to UART; its two analog blocks are in Analog → Start from.',
+      '▣ ChipPilot, Schematic view for analog designs: the netlist is drawn as a schematic, one titled box per part of the circuit (the comment lines of the netlist name the boxes), with wires inside each box and names on the signals between them.',
+      '▣ ChipPilot, Block diagram for the chip: the ▦ Block diagram button next to the Verilog files draws the top module as blocks, analog blocks and logic, with their connections and the pins of the chip.',
+      '▣ ChipPilot, Ramp ADC front end as a new analog starting point: a ramp, a reset switch and a comparator; a counter in the logic measures the time (8 bits). An analog block can now have logic pins: a comment line such as "* digital: rst in, cmp out" names them.',
+      '▣ ChipPilot, smaller things: a block without a layout is named before a build; a testbench may hold simple models of the analog blocks; the assistant can choose which built-in tests run for a new block.',
+    ]},
     { v: '2026.12.18.5', date: '2026-12-18', items: [
       '▣ ChipPilot, Analog mode (experimental): switch from Digital to Analog at the top of ChipPilot to design analog blocks on the IHP 130 nm process. You write (or ask for) a SPICE netlist; the tool adds the foundry’s own transistor, resistor and capacitor models and simulates with ngspice on your PC. Results are shown against your targets with pass or fail, with curves and a report. One click (Add the analog tools, about 550 MB) installs what is needed; nothing of your design leaves the PC.',
       '▣ ChipPilot, analog layout: Make the layout draws the block from its netlist (every device from the foundry’s generators, placed in rows and wired) and checks it with the foundry’s DRC and LVS rules, in about two minutes. You get the GDS and the LEF of the block, a picture, and every violation with the device next to it. You can set the floor plan (which devices sit in which row) and draw again.',

@@ -741,7 +741,7 @@ async function callTool(name, input = {}) {
         const { c, a: cur } = analogCfg(); cur.lay = Object.assign({}, r, { when });
         if (input.use_in_chip) {
           c.blocks = (c.blocks || []).filter(b => b.name !== r.block.name).concat([{ name: r.block.name, gds: r.block.gds, lef: r.block.lef, spice: r.block.spice, inst: 'u_' + r.block.name, x: 405, y: 405, rot: 'N', bw: r.width, bh: r.height }]);
-          c.files[r.block.name + '_block.v'] = `(* blackbox *)\nmodule ${r.block.name} (${r.pins.map(p => 'inout wire ' + p).join(', ')});\nendmodule\n`;
+          c.files[r.block.name + '_block.v'] = `(* blackbox *)\nmodule ${r.block.name} (${r.pins.map(p => ((r.digital || {})[p] || 'inout') + ' wire ' + p).join(', ')});\nendmodule\n`;
         }
         analogSave(c);
       });

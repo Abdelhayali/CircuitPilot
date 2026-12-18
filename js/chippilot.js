@@ -585,7 +585,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         useBlock: (blk, pins) => {      // an analog block made here becomes an own block of the digital design
           cfg.blocks = (cfg.blocks || []).filter(b => b.name !== blk.name).concat([{ name: blk.name, gds: blk.gds, lef: blk.lef, spice: blk.spice, inst: 'u_' + blk.name, x: 405, y: 405, rot: 'N', bw: blk.width, bh: blk.height }]);
           const f = blk.name + '_block.v';
-          cfg.files[f] = `// ${blk.name}: analog block made in ChipPilot (Analog mode). Its layout comes from the block's GDS and LEF.\n// Use it in your top module:  ${blk.name} u_${blk.name} (${pins.map(p => '.' + p + '(' + p + ')').join(', ')});\n// Connect its pins to inout ports of the top module: each becomes an analog pad in a full chip.\n(* blackbox *)\nmodule ${blk.name} (${pins.map(p => 'inout wire ' + p).join(', ')});\nendmodule\n`;
+          cfg.files[f] = `// ${blk.name}: analog block made in ChipPilot (Analog mode). Its layout comes from the block's GDS and LEF.\n// Use it in your top module:  ${blk.name} u_${blk.name} (${pins.map(p => '.' + p + '(' + p + ')').join(', ')});\n// Connect its pins to inout ports of the top module: each becomes an analog pad in a full chip.\n(* blackbox *)\nmodule ${blk.name} (${pins.map(p => ((blk.digital || {})[p] || 'inout') + ' wire ' + p).join(', ')});\nendmodule\n`;
           save(); setMode('digital'); cur = f; drawTabs(); drawDesign(); drawBlocks(); const dt = root.querySelector('details.card'); if (dt) dt.open = true;
           P.toast(`${blk.name} is now a block of the digital design: see ${f} and "Own blocks".`, 8000);
         } });

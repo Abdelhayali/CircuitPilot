@@ -988,6 +988,9 @@ def sim(b):
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(os.path.join(d, "src"))
         names = []
+        stub = r"\(\*\s*blackbox\s*\*\)\s*module\s+([A-Za-z_]\w*)\b[\s\S]*?\bendmodule"
+        plain = {m for t in files.values() for m in re.findall(r"\bmodule\s+([A-Za-z_]\w*)", re.sub(stub, "", str(t)))}
+        files = {n: re.sub(stub, lambda m: "" if m.group(1) in plain else m.group(0), str(t)) for n, t in files.items()}   # an analog block's empty module gives way to a model of it (in the testbench)
         for name, text in files.items():
             n = re.sub(r"[^\w.-]", "_", os.path.basename(str(name)))[:60] or "design.v"
             with open(os.path.join(d, "src", n), "w", encoding="utf-8", newline="\n") as f:
@@ -1666,7 +1669,12 @@ def analog_flatten(netlist, top=""):
         devs.append(d)
     if not devs and not problems:
         problems.append("The amplifier has no devices.")
-    return {"top": chk["top"], "pins": chk["ports"], "devices": devs, "problems": sorted(set(problems))}
+    digital = {}
+    for m in re.finditer(r"(?im)^\s*\*\s*digital\s*:\s*(.+)$", str(netlist)):      # "* digital: rst in, cmp out": logic pins of the block
+        for name, d in re.findall(r"([a-z_]\w*)\s+(in|out)\b", m.group(1).lower()):
+            if name in chk["ports"]:
+                digital[name] = "input" if d == "in" else "output"
+    return {"top": chk["top"], "pins": chk["ports"], "devices": devs, "digital": digital, "problems": sorted(set(problems))}
 
 
 def analog_cdl(f):
@@ -1687,14 +1695,14 @@ def analog_cdl(f):
     return "\n".join(L + [".ENDS", ""])
 
 
-def analog_lef(info, power=()):
+def analog_lef(info, digital=None):
     """the outline and pins of a block for the chip build: pins on Metal3 at the lower edge, everything else blocked"""
     x0, y0, x1, y1 = info["box"]
     w, h, name = x1 - x0, y1 - y0, info["top"]
     L = ["VERSION 5.8 ;", 'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;', "", f"MACRO {name}", "  CLASS BLOCK ;", "  ORIGIN 0 0 ;", f"  FOREIGN {name} 0 0 ;",
          f"  SIZE {w:.3f} BY {h:.3f} ;", "  SYMMETRY X Y ;"]
     for p, r in info["pins"].items():
-        L += [f"  PIN {p}", "    DIRECTION INOUT ;", "    USE SIGNAL ;", "    PORT", f"      LAYER {info['layer']} ;",
+        L += [f"  PIN {p}", "    DIRECTION %s ;" % {"input": "INPUT", "output": "OUTPUT"}.get((digital or {}).get(p), "INOUT"), "    USE SIGNAL ;", "    PORT", f"      LAYER {info['layer']} ;",
               "        RECT %.3f %.3f %.3f %.3f ;" % tuple(r), "    END", f"  END {p}"]
     L.append("  OBS")
     for m in ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5", "TopMetal1"):
@@ -1776,14 +1784,14 @@ def layout(b):
             why = next((l.strip() for l in reversed(log.splitlines()) if "Error" in l or "error" in l), log.strip()[-300:] or "no layout was written")
             return {"ok": False, "error": "The layout could not be drawn: " + re.sub(r"^.*?(RuntimeError|ValueError|Error):\s*", "", why)[:400], "seconds": round(time.time() - t0, 1)}
         with open(os.path.join(d, name + ".lef"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(analog_lef(info))
+            fh.write(analog_lef(info, f.get("digital")))
         lvs_log = _plain(_read(os.path.join(d, "lvs.log"), "") or "")
         lvs = {"match": "Netlists match" in lvs_log and "don't match" not in lvs_log, "ran": "LVS Total Run time" in lvs_log or "Netlists" in lvs_log}
         if not lvs["match"]:
             lvs["extracted"] = "\n".join(l for l in (_read(os.path.join(d, name + "_extracted.cir"), "") or "").splitlines() if not l.startswith("*"))[:6000]
             lvs["log"] = "\n".join(l.split(" : ", 1)[-1] for l in lvs_log.splitlines() if re.search(r"ERROR|WARN|mismatch|not match", l))[-1500:]
         res = {"ok": True, "name": name, "width": round(info["box"][2], 2), "height": round(info["box"][3], 2), "devices": info["devices"], "nets": info["nets"],
-               "rows": info.get("row_names"), "pins": [p for p in f["pins"] if p in info["pins"]], "lvs": lvs, "seconds": 0,
+               "rows": info.get("row_names"), "pins": [p for p in f["pins"] if p in info["pins"]], "digital": f.get("digital") or {}, "lvs": lvs, "seconds": 0,
                "files": {k: os.path.join(d, name + x) for k, x in (("gds", ".gds"), ("lef", ".lef"), ("netlist", ".cdl"), ("png", ".png")) if os.path.exists(os.path.join(d, name + x))},
                "block": {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef", "spice": f"/blocks/{name}/{name}.cdl"}}
         if drc:

@@ -200,6 +200,7 @@ The netlist (one file):
   rhigh a b bulk  w=0.5u l= b=<bends> m=    (about 1360 ohm per square; total length = (b+1)*l)
   rppd, rsil a b bulk  w= l= b=   (260 and 7 ohm per square)
   Plain R, C and controlled sources simulate, but they cannot be drawn: for a block that will get a layout use only the devices above, with whole numbers for m and ng.
+- A pin that carries a logic signal to or from the digital part of the chip is named in a comment line: "* digital: rst in, cmp out" (in = driven by the logic, out = drives the logic).
 - A parameter named mismatch (default 0) that makes the two input halves unequal, for example m={m_cin*(1+mismatch)} on one input capacitor, lets the tool measure a realistic CMRR.
 
 What usually matters for a low-frequency biomedical amplifier: flicker (1/f) noise dominates, so the input pair and above all the mirror load need a large gate area and the load a long channel; input capacitors must be larger than the gate capacitance of the input pair; the bias current sets the thermal floor; the pseudo-resistors and the feedback capacitor set the high-pass corner.
@@ -324,70 +325,110 @@ Change a few parameters per round, by a factor you can justify, and read the res
     }
     return { top: c.top, ports: c.ports, devices: out };
   }
-  // where every device goes: supply-connected PMOS at the top, NMOS at the bottom, the rest between; columns follow shared nets
+  // the schematic as blocks: the netlist's comment lines name groups of devices ("* first stage"); every group is drawn as a
+  // small circuit of its own (PMOS above, NMOS below, pairs that share a gate facing each other) with wires inside it,
+  // and the signals that leave a group are named. Returns { top, ports, devices, groups, width, height }.
   function schematic(text) {
-    const f = devices(text), ds = f.devices, isVdd = n => /^(a?vdd\w*|vcc)$/.test(n), isVss = n => /^(a?vss\w*|gnd|0)$/.test(n);
+    const f = devices(text), isVdd = n => /^(a?vdd\w*|vcc)$/.test(n), isVss = n => /^(a?vss\w*|gnd|0)$/.test(n);
+    // group titles: the last comment line before a device, inside the block
+    const c = check(text, true), title = {}; let inside = false, last = '', fresh = false;
+    for (const raw of String(text || '').replace(/\r/g, '').split('\n')) {
+      const l = raw.trim(), w = l.toLowerCase().split(/\s+/);
+      if (w[0] === '.subckt') { inside = w[1] === c.top; last = ''; continue; }
+      if (w[0] === '.ends') { inside = false; continue; }
+      if (!inside || !l) continue;
+      if (l.startsWith('*')) { const t = l.replace(/^\*+\s*/, ''); if (t && !/^digital\s*:/i.test(t)) { last = fresh ? last + ' ' + t : t; fresh = true; } continue; }
+      if (l.startsWith('+') || l.startsWith('.')) continue;
+      fresh = false; title[w[0]] = last;
+    }
+    const groups = [];
+    for (const d of f.devices) { const t = title[d.name] || ''; let g = groups[groups.length - 1]; if (!g || g.title !== t) groups.push(g = { title: t, devices: [] }); g.devices.push(d); d.group = groups.length - 1; }
     const band = d => d.type === 'pmos' ? (isVdd(d.nets.s) ? 0 : 1) : d.type === 'nmos' ? (isVss(d.nets.s) ? 4 : 3) : 2;
-    ds.forEach((d, i) => { d.band = band(d); d.x = i; });
-    const sig = d => Object.entries(d.nets).filter(([k, n]) => k !== 'b' && !isVdd(n) && !isVss(n)).map(([, n]) => n);
-    for (let it = 0; it < 12; it++) for (const d of ds) {            // pull devices that share nets towards each other
-      const mine = sig(d), near = ds.filter(o => o !== d && sig(o).some(n => mine.includes(n)));
-      if (near.length) d.x = (d.x + near.reduce((a, o) => a + o.x, 0) / near.length) / 2;
+    const use = {}; for (const d of f.devices) for (const [k, n] of Object.entries(d.nets)) if (k !== 'b') (use[n] = use[n] || new Set()).add(d.group);
+    const CW = 132, RH = 132, PAD = 30, MAXW = 1180;
+    let gx = 16, gy = 16, rowH = 0, width = 0;
+    for (const g of groups) {
+      const rows = [0, 1, 2, 3, 4].map(b => g.devices.filter(d => (d.band = band(d)) === b)).filter(r => r.length);
+      const cols = Math.max(...rows.map(r => r.length));
+      g.w = PAD * 2 + cols * CW; g.h = 40 + rows.length * RH + 16;
+      if (gx > 16 && gx + g.w > MAXW) { gx = 16; gy += rowH + 18; rowH = 0; }
+      g.x = gx; g.y = gy; g.rows = rows;
+      rows.forEach((r, ri) => {
+        // two neighbours that share a gate face each other
+        for (let i = 0; i + 1 < r.length; i++) { const a = r[i], b = r[i + 1]; if (a.term0 === undefined && (a.type === 'pmos' || a.type === 'nmos') && a.type === b.type && a.nets.g === b.nets.g && !a.flip && !a.paired) { a.flip = true; a.paired = b.paired = true; i++; } }
+        r.forEach((d, i) => {
+          d.row = ri; d.cx = g.x + PAD + (i + (cols - r.length) / 2) * CW + CW / 2; d.cy = g.y + 40 + ri * RH + RH / 2;
+          const t = d.term = {}, sx = d.flip ? -1 : 1;
+          if (d.type === 'pmos' || d.type === 'nmos') { const up = d.type === 'pmos' ? 's' : 'd', dn = d.type === 'pmos' ? 'd' : 's'; t.g = [d.cx - 26 * sx, d.cy]; t[up] = [d.cx + 20 * sx, d.cy - 34]; t[dn] = [d.cx + 20 * sx, d.cy + 34]; }
+          else if (d.type === 'cap' || d.type === 'res') { t.a = [d.cx, d.cy - 34]; t.b = [d.cx, d.cy + 34]; }
+          else Object.keys(d.nets).forEach((k, q) => { t[k] = [d.cx - 26 + (q % 2) * 52, d.cy - 14 + Math.floor(q / 2) * 28]; });
+        });
+      });
+      gx += g.w + 18; rowH = Math.max(rowH, g.h); width = Math.max(width, g.x + g.w);
     }
-    const CW = 140, RH = 128, rows = [0, 1, 2, 3, 4].map(b => ds.filter(d => d.band === b).sort((a, b2) => a.x - b2.x)).filter(r => r.length);
-    const cols = Math.max(1, ...rows.map(r => r.length));
-    rows.forEach((r, ri) => r.forEach((d, i) => { d.cx = 70 + (i + (cols - r.length) / 2) * CW; d.cy = 70 + ri * RH; d.row = ri; }));
-    for (const d of ds) {                 // terminal positions
-      const t = d.term = {};
-      if (d.type === 'pmos' || d.type === 'nmos') { const up = d.type === 'pmos' ? 's' : 'd', dn = d.type === 'pmos' ? 'd' : 's'; t.g = [d.cx - 26, d.cy]; t[up] = [d.cx + 22, d.cy - 36]; t[dn] = [d.cx + 22, d.cy + 36]; }
-      else if (d.type === 'cap' || d.type === 'res') { t.a = [d.cx + 22, d.cy - 36]; t.b = [d.cx + 22, d.cy + 36]; }
-      else Object.keys(d.nets).forEach((k, i) => { t[k] = [d.cx - 26 + (i % 2) * 52, d.cy - 14 + Math.floor(i / 2) * 28]; });
-    }
-    return { top: f.top, ports: f.ports, devices: ds, width: 140 + (cols - 1) * CW + 60, height: 140 + (rows.length - 1) * RH, isVdd, isVss };
+    return { top: f.top, ports: f.ports, devices: f.devices, groups, width: width + 16, height: gy + rowH + 16, isVdd, isVss, outside: n => f.ports.includes(n) || (use[n] && use[n].size > 1) };
   }
   function schematicSvg(text, o = {}) {
     const m = schematic(text), e = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     if (!m.devices.length) return '';
-    const ink = o.ink || 'currentColor', P = [], T = [];
-    const line = (...pts) => P.push(`<polyline points="${pts.map(q => q.join(',')).join(' ')}"/>`);
-    // nets joined by a wire: a terminal straight above another of the same net, one row apart
-    const wired = new Set();
-    for (const a of m.devices) for (const [ka, na] of Object.entries(a.nets)) for (const b of m.devices) for (const [kb, nb] of Object.entries(b.nets)) {
-      if (a === b || na !== nb || ka === 'b' || kb === 'b' || m.isVdd(na) || m.isVss(na) || !a.term[ka] || !b.term[kb]) continue;
-      const [x1, y1] = a.term[ka], [x2, y2] = b.term[kb];
-      if (Math.abs(x1 - x2) < 1 && b.row === a.row + 1 && y1 > a.cy && y2 < b.cy) { line([x1, y1], [x2, y2]); wired.add(a.name + ka); wired.add(b.name + kb); }
-    }
-    for (const d of m.devices) {
-      const { cx, cy } = d, isP = d.type === 'pmos';
-      if (d.type === 'pmos' || d.type === 'nmos') {
-        line([cx - 26, cy], [cx + (isP ? -7 : 0), cy]); line([cx, cy - 13], [cx, cy + 13]);
-        P.push(`<line x1="${cx + 6}" y1="${cy - 16}" x2="${cx + 6}" y2="${cy + 16}" stroke-width="${d.hv ? 3.4 : 2}"/>`);
-        line([cx + 6, cy - 10], [cx + 22, cy - 10], [cx + 22, cy - 36]); line([cx + 6, cy + 10], [cx + 22, cy + 10], [cx + 22, cy + 36]);
-        if (isP) P.push(`<circle cx="${cx - 4}" cy="${cy}" r="3" fill="none"/>`);
-        const ay = isP ? cy - 10 : cy + 10;       // the arrow marks the source
-        P.push(`<path d="M${cx + (isP ? 9 : 16)} ${ay - 4} L${cx + (isP ? 16 : 9)} ${ay} L${cx + (isP ? 9 : 16)} ${ay + 4} Z" fill="${ink}" stroke="none"/>`);
-        const bulkOwn = d.nets.b !== d.nets.s && !m.isVdd(d.nets.b) && !m.isVss(d.nets.b);
-        if (bulkOwn) T.push(`<text x="${cx + 10}" y="${cy + 3}" class="n">b:${e(d.nets.b)}</text>`);
-      } else if (d.type === 'cap') {
-        line([cx + 22, cy - 36], [cx + 22, cy - 4]); line([cx + 10, cy - 4], [cx + 34, cy - 4]); line([cx + 10, cy + 4], [cx + 34, cy + 4]); line([cx + 22, cy + 4], [cx + 22, cy + 36]);
-      } else if (d.type === 'res') {
-        line([cx + 22, cy - 36], [cx + 22, cy - 16]); P.push(`<rect x="${cx + 16}" y="${cy - 16}" width="12" height="32" fill="none"/>`); line([cx + 22, cy + 16], [cx + 22, cy + 36]);
-      } else P.push(`<rect x="${cx - 18}" y="${cy - 24}" width="36" height="48" fill="none" stroke-dasharray="3 3"/>`);
-      const pas = d.type === 'cap' || d.type === 'res', lx = pas ? cx + 5 : cx - 2, ly = pas ? cy - 1 : cy + 28, size = String(d.size).length > 18 ? String(d.size).replace(/ ×.*$/, ' ×…').slice(0, 18) : d.size;
-      T.push(`<text x="${lx}" y="${ly}" class="d" text-anchor="end">${e(d.name.replace(/^x/, '').toUpperCase())}</text><text x="${lx}" y="${ly + 13}" class="s" text-anchor="end">${e(size)}</text>`);
-      for (const [k, [x, y]] of Object.entries(d.term)) {
-        const n = d.nets[k], up = y < cy - 20, down = y > cy + 20;
-        if (m.isVdd(n) && up) { line([x, y], [x, y - 8]); line([x - 9, y - 8], [x + 9, y - 8]); T.push(`<text x="${x}" y="${y - 12}" class="n" text-anchor="middle">${e(n)}</text>`); }
-        else if (m.isVss(n) && down) { line([x, y], [x, y + 6]); P.push(`<path d="M${x - 9} ${y + 6} H${x + 9} M${x - 6} ${y + 10} H${x + 6} M${x - 3} ${y + 14} H${x + 3}"/>`); }
-        else if (!wired.has(d.name + k)) {
-          const port = m.ports.includes(n), cls = port ? 'p' : 'n';
-          P.push(`<circle cx="${x}" cy="${y}" r="2" fill="${ink}" stroke="none"/>`);
-          if (k === 'g' || (!up && !down)) T.push(`<text x="${x - 4}" y="${y - 5}" class="${cls}" text-anchor="end">${e(n)}</text>`);
-          else T.push(`<text x="${x + 5}" y="${up ? y + 3 : y + 4}" class="${cls}">${e(n)}</text>`);
+    const ink = o.ink || 'currentColor', P = [], T = [], B = [], D = [];
+    const line = (...pts) => P.push(`<polyline points="${pts.map(q => q.map(v => +v.toFixed(1)).join(',')).join(' ')}"/>`);
+    const dot = (x, y) => D.push(`<circle cx="${x}" cy="${y}" r="2.4"/>`);
+    const label = (x, y, n, anchor) => T.push(`<text x="${x}" y="${y}" class="${m.ports.includes(n) ? 'p' : 'n'}" text-anchor="${anchor || 'start'}">${e(n)}</text>`);
+    for (const g of m.groups) {
+      B.push(`<rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="8"/>`);
+      T.push(`<text x="${g.x + 10}" y="${g.y + 17}" class="t">${e((g.title || 'Devices').replace(/\s*\(.*$/, '').replace(/:.*$/, '').slice(0, Math.max(14, Math.floor(g.w / 6.3))))}</text>`);
+      const done = new Set(), key = (d, k) => d.name + '.' + k, sig = n => !m.isVdd(n) && !m.isVss(n);
+      // 1. pairs that face each other: one line between the gates; a transistor with gate and drain joined
+      for (const r of g.rows) for (let i = 0; i + 1 < r.length; i++) { const a = r[i], b = r[i + 1]; if (a.flip && a.nets.g === b.nets.g && b.term.g) { line(a.term.g, b.term.g); done.add(key(a, 'g')); done.add(key(b, 'g')); const mx = (a.term.g[0] + b.term.g[0]) / 2; a.gmid = b.gmid = [mx, a.cy]; } }
+      for (const d of g.devices) if ((d.type === 'pmos' || d.type === 'nmos') && (d.nets.g === d.nets.d || d.nets.g === d.nets.s) && sig(d.nets.g)) {
+        const [gx0, gy0] = d.term.g, [dx0, dy0] = d.term[d.nets.g === d.nets.d ? 'd' : 's'], yy = dy0 < d.cy ? d.cy - 26 : d.cy + 26;
+        if (d.gmid) { line([d.gmid[0], gy0], [d.gmid[0], yy], [dx0, yy]); dot(d.gmid[0], gy0); } else line([gx0, gy0], [gx0, yy], [dx0, yy]);
+        dot(dx0, yy); done.add(key(d, 'g'));
+      }
+      // 2. in every gap between two rows (and above the first, below the last): one rail per net that has two or more ends there
+      for (let ch = 0; ch <= g.rows.length; ch++) {
+        const ends = {};
+        for (const d of g.rows[ch - 1] || []) for (const [k, q] of Object.entries(d.term)) if (q[1] > d.cy + 20 && sig(d.nets[k])) (ends[d.nets[k]] = ends[d.nets[k]] || []).push([d, k, q]);
+        for (const d of g.rows[ch] || []) for (const [k, q] of Object.entries(d.term)) if (q[1] < d.cy - 20 && sig(d.nets[k])) (ends[d.nets[k]] = ends[d.nets[k]] || []).push([d, k, q]);
+        const nets = Object.keys(ends).filter(n => ends[n].length > 1), y0 = g.y + 40 + ch * 132 + (ch === 0 ? 10 : 0);
+        nets.forEach((n, i) => {
+          const y = y0 + (i - (nets.length - 1) / 2) * 9, xs = ends[n].map(t => t[2][0]);
+          line([Math.min(...xs), y], [Math.max(...xs), y]);
+          for (const [d, k, q] of ends[n]) { line(q, [q[0], y]); if (ends[n].length > 2 || true) dot(q[0], y); done.add(key(d, k)); }
+          if (m.outside(n) || nets.length > 1) label(Math.max(...xs) + 5, y + 3.5, n);
+        });
+      }
+      // 3. the devices themselves, supplies, and a name on every end that is not wired
+      for (const d of g.devices) {
+        const { cx, cy } = d, isP = d.type === 'pmos', sx = d.flip ? -1 : 1, X = v => cx + v * sx;
+        if (d.type === 'pmos' || d.type === 'nmos') {
+          line([X(-26), cy], [X(isP ? -8 : -1), cy]); line([X(-1), cy - 13], [X(-1), cy + 13]);
+          P.push(`<line x1="${X(5)}" y1="${cy - 16}" x2="${X(5)}" y2="${cy + 16}" stroke-width="${d.hv ? 3.6 : 2}"/>`);
+          line([X(5), cy - 10], [X(20), cy - 10], [X(20), cy - 34]); line([X(5), cy + 10], [X(20), cy + 10], [X(20), cy + 34]);
+          if (isP) P.push(`<circle cx="${X(-5)}" cy="${cy}" r="3" fill="none"/>`);
+          const ay = isP ? cy - 10 : cy + 10, tip = isP ? 8 : 15, tail = isP ? 15 : 8;       // the arrow marks the source
+          P.push(`<path d="M${X(tail)} ${ay - 4} L${X(tip)} ${ay} L${X(tail)} ${ay + 4} Z" fill="${ink}" stroke="none"/>`);
+          if (d.nets.b !== d.nets.s && !m.isVdd(d.nets.b) && !m.isVss(d.nets.b)) T.push(`<text x="${X(27)}" y="${cy + 25}" class="s" text-anchor="${d.flip ? 'end' : 'start'}">body: ${e(d.nets.b)}</text>`);
+        } else if (d.type === 'cap') { line([cx, cy - 34], [cx, cy - 4]); line([cx - 12, cy - 4], [cx + 12, cy - 4]); line([cx - 12, cy + 4], [cx + 12, cy + 4]); line([cx, cy + 4], [cx, cy + 34]); }
+        else if (d.type === 'res') { line([cx, cy - 34], [cx, cy - 16]); P.push(`<rect x="${cx - 6}" y="${cy - 16}" width="12" height="32" fill="none"/>`); line([cx, cy + 16], [cx, cy + 34]); }
+        else P.push(`<rect x="${cx - 18}" y="${cy - 24}" width="36" height="48" fill="none" stroke-dasharray="3 3"/>`);
+        const pas = d.type === 'cap' || d.type === 'res', size = String(d.size).length > 16 ? String(d.size).replace(/ ×.*$/, ' ×…').slice(0, 16) : d.size;
+        const lx = pas ? cx + 17 : X(27), anc = pas ? 'start' : d.flip ? 'end' : 'start', ly = pas ? cy - 1 : cy + 1;
+        T.push(`<text x="${lx}" y="${ly}" class="d" text-anchor="${anc}">${e(d.name.replace(/^x/, '').toUpperCase())}</text><text x="${lx}" y="${ly + 12}" class="s" text-anchor="${anc}">${e(size)}</text>`);
+        for (const [k, [x, y]] of Object.entries(d.term)) {
+          const n = d.nets[k], up = y < cy - 20, down = y > cy + 20;
+          if (m.isVdd(n) && up) { line([x, y], [x, y - 8]); line([x - 9, y - 8], [x + 9, y - 8]); T.push(`<text x="${x}" y="${y - 12}" class="s" text-anchor="middle">${e(n)}</text>`); }
+          else if (m.isVss(n) && down) { line([x, y], [x, y + 6]); P.push(`<path d="M${x - 9} ${y + 6} H${x + 9} M${x - 6} ${y + 10} H${x + 6} M${x - 3} ${y + 14} H${x + 3}"/>`); }
+          else if (!done.has(key(d, k))) {
+            P.push(`<circle cx="${x}" cy="${y}" r="2" fill="${ink}" stroke="none"/>`);
+            if (k === 'g' || (!up && !down)) label(x + (d.flip ? 5 : -5), y - 5, n, d.flip ? 'start' : 'end');
+            else label(x + 5, up ? y + 4 : y + 3, n);
+          }
         }
       }
     }
-    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${m.width} ${m.height}" width="${m.width}" height="${m.height}" font-family="system-ui, sans-serif"><style>.d{font-size:11px;font-weight:600;fill:${ink}}.s{font-size:9.5px;fill:${o.muted || '#888'}}.n{font-size:10px;fill:${o.muted || '#888'}}.p{font-size:10.5px;font-weight:700;fill:${o.accent || '#2563eb'}}</style><g fill="none" stroke="${ink}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${P.join('')}</g>${T.join('')}</svg>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${m.width} ${m.height}" width="${m.width}" height="${m.height}" font-family="system-ui, sans-serif"><style>.t{font-size:12px;font-weight:700;fill:${ink}}.d{font-size:11px;font-weight:600;fill:${ink}}.s{font-size:9.5px;fill:${o.muted || '#888'}}.n{font-size:10.5px;fill:${o.muted || '#777'}}.p{font-size:11px;font-weight:700;fill:${o.accent || '#2563eb'}}</style><g fill="none" stroke="${o.muted || '#999'}" stroke-width="1" stroke-dasharray="5 4" opacity=".7">${B.join('')}</g><g fill="none" stroke="${ink}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${P.join('')}</g><g fill="${ink}" stroke="none">${D.join('')}</g>${T.join('')}</svg>`;
   }
 
   // ---------- one line chart on a canvas (one series, one axis), with a hover read-out ----------
@@ -504,7 +545,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const box = $('#caSch'); if (view !== 'sch') return;
       const css = getComputedStyle(box), svg = schematicSvg($('#caCode').value, { ink: css.getPropertyValue('--strong').trim() || css.color, muted: css.getPropertyValue('--muted').trim() || '#888', accent: css.getPropertyValue('--accent').trim() || '#2563eb' });
       box.innerHTML = svg || '<div class="muted small">Nothing to draw yet: the netlist needs a .subckt with devices.</div>';
-      if (svg) box.insertAdjacentHTML('beforeend', '<div class="note">Drawn from the netlist: supply-connected PMOS at the top, NMOS at the bottom. A thick channel is a thick-oxide (3.3 V) transistor. Names in colour are the pins of the block; equal names are connected.</div>');
+      if (svg) box.insertAdjacentHTML('beforeend', '<div class="note">Drawn from the netlist. Each box is one part of the circuit, named by the comment line above its devices in the netlist. Inside a box the wires are drawn; signals that go to another box carry a name, and equal names are connected. Names in colour are the pins of the block. A thick channel is a thick-oxide (3.3 V) transistor.</div>');
     }
     function setView(v) { view = v; main.querySelectorAll('#caView button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); $('#caSch').classList.toggle('hidden', v !== 'sch'); $('#caCode').classList.toggle('hidden', v === 'sch'); $('#caSchDl').classList.toggle('hidden', v !== 'sch'); drawSch(); }
     function drawCond() {
@@ -665,7 +706,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         try { const f = await api('layout_file', { name: lay.name, kind: e.target.dataset.layfile }), bin = atob(f.data), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
           const u = URL.createObjectURL(new Blob([u8])), l = document.createElement('a'); l.href = u; l.download = f.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); } catch (er) { P.toast(er.message, 6000); }
       }
-      else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ width: lay.width, height: lay.height }, lay.block), lay.pins || []); }
+      else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ width: lay.width, height: lay.height, digital: lay.digital || {} }, lay.block), lay.pins || []); }
       else if (id === 'caRowsGo') { const rows = $('#caRows').value.split('\n').map(l => l.trim().toLowerCase().split(/\s+/).filter(Boolean)).filter(r => r.length); a.rows = rows.length ? rows : null; save(); makeLayout().catch(() => { }); }
       else if (id === 'caRowsAuto') { a.rows = null; save(); makeLayout().catch(() => { }); }
       else if (e.target.closest('#caView button')) setView(e.target.closest('#caView button').dataset.v);

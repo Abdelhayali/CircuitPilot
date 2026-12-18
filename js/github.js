@@ -82,6 +82,8 @@ const GitHub = (() => {
     const base = `/repos/${repo}`, head = await api('GET', `${base}/git/ref/heads/${BRANCH}`);
     const commit = await api('GET', `${base}/git/commits/${head.object.sha}`);
     const tree = await api('GET', `${base}/git/trees/${commit.tree.sha}?recursive=1`);
+    // GitHub cuts a very large file list short: deciding from half a list could double or remove designs
+    if (tree.truncated) throw new Error('This repository has too many files for GitHub to list in one answer. Use a repository that holds only CircuitPilot designs.');
     return { head: head.object.sha, tree: commit.tree.sha, files: new Map(tree.tree.filter(e => e.type === 'blob').map(e => [e.path, e.sha])) };
   }
   // several files (any folders) in ONE commit; nothing is deleted. files: { path: string | bytes }

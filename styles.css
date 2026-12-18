@@ -828,3 +828,51 @@ details.think summary { cursor: pointer; color: var(--muted, #777); }
   .bringup-step label:first-child { grid-column: 1 / -1; }
 }
 #harnessView { position: absolute; inset: 0; overflow: hidden; background: var(--bg); }
+
+/* ---------- Pilots: full-screen tool workspaces (js/pilots.js) ---------- */
+.pilot { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; flex-direction: column; }
+.pilot.hidden { display: none; }
+.pilot-head { height: 46px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.pilot-head b { font-size: 15px; }
+.pilot-icon { font-size: 18px; width: 26px; text-align: center; color: var(--accent); }
+.pilot-blurb { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pilot-sp { flex: 1; }
+.pilot-body { flex: 1; min-height: 0; display: flex; }
+.pilot-side { width: 380px; flex: none; overflow: auto; padding: 12px; border-right: 1px solid var(--line); background: var(--panel); }
+.pilot-main { flex: 1; min-width: 0; overflow: auto; padding: 12px 16px; }
+.pilot .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+.pilot-side .card { background: var(--panel2); }
+.pilot .card h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.pilot .card.bad { border-color: var(--bad); }
+.pilot .kpis { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.pilot .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; min-width: 120px; }
+.pilot .kpi b { display: block; font-size: 20px; line-height: 1.2; }
+.pilot .kpi span { color: var(--muted); font-size: 11px; }
+.pilot table.pt { width: 100%; border-collapse: collapse; font-size: 12px; }
+.pilot table.pt th { text-align: left; font-weight: 600; color: var(--muted); padding: 3px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.pilot table.pt td { padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.pilot table.pt td.num, .pilot table.pt th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.pilot table.pt input, .pilot table.pt select { padding: 2px 5px; width: 100%; min-width: 0; box-sizing: border-box; }
+.pilot table.pt input.n { width: 74px; text-align: right; }
+.pilot .note { color: var(--muted); font-size: 12px; margin: 6px 0; }
+.pilot .warnbox { border: 1px solid var(--warn); border-radius: 6px; padding: 6px 9px; margin: 6px 0; font-size: 12px; }
+.pilot canvas.pl-plot { width: 100%; height: 280px; display: block; }
+.pilot .field { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
+.pilot .field > label { width: 46%; color: var(--muted); font-size: 12px; }
+.pilot .field > input, .pilot .field > select { flex: 1; min-width: 0; }
+.pilot .tabs2 { display: flex; gap: 4px; margin-bottom: 10px; flex-wrap: wrap; }
+.pilot .tabs2 button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.pl-bars { display: grid; gap: 4px; }
+.pl-bar { display: grid; grid-template-columns: minmax(90px, 28%) 1fr minmax(90px, 26%); gap: 8px; align-items: center; font-size: 12px; }
+.pl-bar-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-bar-t { background: var(--panel2); border-radius: 4px; height: 12px; overflow: hidden; }
+.pl-bar-t > span { display: block; height: 100%; border-radius: 4px; }
+.pl-bar-v { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pilot-card { display: flex; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 10px 12px; margin-bottom: 8px; }
+.pilot-card .pilot-icon { font-size: 24px; width: 36px; }
+@media (max-width: 820px) {
+  .pilot-body { flex-direction: column; overflow: auto; }
+  .pilot-side { width: auto; border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
+  .pilot-main { overflow: visible; }
+  .pilot-blurb { display: none; }
+}

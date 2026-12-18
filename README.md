@@ -18,6 +18,26 @@ CircuitPilot is an AI-assisted schematic and PCB editor. Describe a circuit in p
 | Projects and interchange | Save portable project files, import EasyEDA or KiCad projects, and export schematic and PCB files for EasyEDA. |
 | Bench tools | Follow a phone assembly guide, review a schematic draft from PCB photos, or ask the open project about pins, voltages, and bring-up steps. |
 
+## Tools
+
+Four tools work on the design that is open (press **Tools** in the app). Each keeps its settings in the design.
+
+- **SimPilot**: circuit simulation. The voltage of every net, the current of every supply rail, gain and filter corners of an analog front end, and how the supplies come up. Op-amps and regulators use simple models; a SPICE netlist can be saved for ngspice or LTspice.
+- **PowerPilot**: battery life from the parts and the share of time asleep, sampling and transmitting, with the changes that would help most. It can also read a USB current meter.
+- **CostPilot**: cost per unit at 10, 100 and 1000 pieces across parts, board, assembly, case and battery, and which lines drive the cost. Board and assembly figures are estimates.
+- **AppPilot**: a phone or web app for your device under your own name, with live plots, recording and firmware update over BLE.
+
+## Saving and sync
+
+Projects are stored on your PC (the Windows app) or in the browser (the website and the Android app). Connect your own GitHub repository to keep them the same on every device:
+
+- One side changed: that side is copied. Both changed: nothing is overwritten and you choose which version to keep, or keep both.
+- A rename keeps the folder. A delete is carried to the other devices; the project stays in Deleted projects and in the GitHub history.
+- Every project keeps a long history of earlier versions, with named versions and restore from any save on GitHub.
+- The Windows app writes a daily backup of all projects and can restore a single project from any day.
+
+The rules are in `js/sync.js`. They are tested against a simulated GitHub with several PCs (`node tools/test_sync.mjs`) and in a real browser (`node tools/e2e_saving.mjs`).
+
 ## Get started
 
 ### Online

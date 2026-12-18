@@ -172,7 +172,9 @@ const Projects = (() => {
         if (p.id===Model.S.id) { loadSaved(Model.blank()); serverUpdated=0; remember(); }
       }
       Sch.fit();
-      App.toast(`Cleared ${removed} local project${removed===1?'':'s'}. GitHub was untouched.`);
+      // cleared, not deleted: the sync must not carry these over to GitHub as deletes
+      try { if (window.GitHubSync && GitHubSync.ready()) await GitHubSync.forget(unlocked.map(p=>p.id)); } catch (e) { }
+      App.toast(`Cleared ${removed} local project${removed===1?'':'s'}. GitHub was untouched; the next sync loads them again.`);
     } finally { btn.disabled=false; render(); }
   }
 

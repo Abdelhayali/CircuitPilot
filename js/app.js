@@ -1512,6 +1512,8 @@ const App = (() => {
     status: (st, projects) => Sync.status(st, projects),
     resolve: (pid, pick) => ghSync(() => { }, { only: pid, resolve: { [pid]: pick } }),
     sync: () => ghSync(() => { }),
+    // "Clear local projects": those projects are forgotten here, not deleted (the next sync loads them again)
+    forget: async ids => { const repo = GitHub.getRepo(); if (!repo) return; const st = await ghState(repo); st.forget = st.forget || {}; for (const id of ids) { st.forget[id] = true; delete st.links[id]; delete st.conflicts[id]; } await ghSetState(repo, st); },
     history: async pid => { const repo = GitHub.getRepo(), st = await ghState(repo), l = st.links[pid]; return l ? { folder: l.folder, commits: await GitHub.history(repo, l.folder) } : null; },
     readAt: (folder, commit) => GitHub.readAt(GitHub.getRepo(), commit, folder),
   };
@@ -1540,6 +1542,7 @@ const App = (() => {
     if (r.restored.length) parts.push('brought back (changed on another PC after the delete): ' + few(r.restored));
     if (r.conflicts.length) parts.push('changed on both sides — choose in ▤ Projects: ' + few(r.conflicts));
     if (r.held.length) parts.push('left as they are: ' + r.held.slice(0, 6).join('; '));
+    if (r.asleep.length) parts.push(r.asleep.length + ' on GitHub are in Deleted projects on this PC and were left alone (restore them in ▤ Projects → Deleted projects, or delete their folder on GitHub): ' + few(r.asleep));
     if (r.aliases) parts.push(`${r.aliases} duplicate GitHub folder${r.aliases===1?'':'s'} skipped`);
     if (r.skipped.length) parts.push('empty, not uploaded: ' + r.skipped.length);
     return parts.join(' · ') + '.';
@@ -1849,6 +1852,7 @@ const App = (() => {
     $('#btn3d').onclick = () => { DesignSketch.close(); const on = !Pcb3D.ui.on; PcbView.setVisible(!on); Pcb3D.setOn(on); };
     initKnowledge();
     Projects.init().then(() => { renderParts(); if (typeof Cloud !== 'undefined') Cloud.init(); });
+    if (typeof Pilots !== 'undefined') Pilots.init();
     Folder.init();
 
     renderParts(); renderModels(); setMode('agent'); renderChat(); renderAll(); AI.probeContext().then(updateCtx).catch(() => { });

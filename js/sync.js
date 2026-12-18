@@ -12,6 +12,9 @@
 //     history, and the user chooses: mine, GitHub's, or both as two projects.
 //  4. A delete travels like an edit. Deleted here: removed from GitHub and written to CircuitPilot-deleted.csv, so the
 //     other PCs move their copy to Deleted projects. An edit made after the delete wins over the delete.
+//     Only a delete made after the project was last synced by these rules travels. A project that was deleted here
+//     earlier, or under an older version, is left alone on both sides (it neither comes back nor is removed from
+//     GitHub); "Clear local projects" forgets its projects, so they load again from GitHub.
 //  5. Whatever is replaced stays reachable: here in the design history, on GitHub in the commit history.
 //  6. All uploads and removals of one sync are one commit on top of the commit that was read. If someone else
 //     committed in between, everything is read and decided again.
@@ -79,14 +82,15 @@ const Sync = (() => {
   async function once(env, opts) {
     const { remote, local, state, io } = env;
     const { downloadOnly = false, only = null, resolve = {}, maxRemovals = 2, open = null } = opts, say = opts.say || (() => { });
-    const now = Date.now() / 1000;
+    const now = io.now ? io.now() : Date.now() / 1000;
     say('Reading the project list on GitHub…');
     const snap = await remote.snapshot(), index = await readIndex(env, snap, say);
     let tomb = snap.files.has(DELETED) ? parseDeleted(await remote.read(snap.files.get(DELETED))) : [];
-    const here = await local.list(), gone = new Set((await local.deleted()).map(p => p.id));
-    const st = Object.assign({ links: {}, conflicts: {} }, await state.load() || {});
+    const st = Object.assign({ links: {}, conflicts: {}, forget: {}, sent: {} }, await state.load() || {});
+    // deleted here: id → when. Projects that "Clear local projects" removed are forgotten, not deleted.
+    const here = await local.list(), gone = new Map((await local.deleted()).filter(p => !(st.forget || {})[p.id]).map(p => [p.id, +p.deleted || 0]));
     const links = st.links, conflicts = st.conflicts, byId = new Map(here.map(p => [p.id, p]));
-    const rep = { up: [], down: [], same: 0, conflicts: [], removedHere: [], removedThere: [], restored: [], skipped: [], held: [], aliases: 0, total: 0, reopen: false, times: {} };
+    const rep = { up: [], down: [], same: 0, conflicts: [], removedHere: [], removedThere: [], restored: [], skipped: [], held: [], asleep: [], aliases: 0, total: 0, reopen: false, times: {} };
 
     // ---- one row per design: several folders with the same id or the same file are one design (the others: aliases)
     const linkedFolder = new Set(here.map(p => links[p.id] && links[p.id].folder).filter(Boolean));
@@ -129,7 +133,7 @@ const Sync = (() => {
     // ---- what one sync changes
     const files = {}, remove = [], after = [], folders = new Set(index.map(r => r.folder).concat(tomb.map(t => t.folder)));   // a deleted design's folder name is never used again
     let indexChanged = false, tombChanged = false, removals = 0;
-    const setLink = (pid, r, hash, updated) => { links[pid] = { folder: r.folder, sha: r.sha, hash, u: updated || 0 }; delete conflicts[pid]; rep.times[pid] = { created: r.created || 0, edited: r.edited || 0 }; };
+    const setLink = (pid, r, hash, updated) => { links[pid] = { folder: r.folder, sha: r.sha, hash, u: updated || 0, t: now }; delete conflicts[pid]; if (st.forget) delete st.forget[pid]; rep.times[pid] = { created: r.created || 0, edited: r.edited || 0 }; };
     const freeFolder = name => { const base = io.slug(name, 'design'); let f = base, i = 2; while (folders.has(f)) f = base + '-' + i++; folders.add(f); return f; };
     const untomb = (pid, folder) => { for (const t of tomb) if (t.id === pid && !t.moved) { t.moved = folder; tombChanged = true; } };
     async function download(r, pid) {
@@ -156,7 +160,8 @@ const Sync = (() => {
       for (const path of snap.files.keys()) if (path.startsWith(prefix)) { const rel = path.slice(prefix.length); if (made.has(rel) || rel === MANIFEST || (!rel.includes('/') && /\.circuit\.json$/.test(rel))) remove.push(path); }
       index.splice(index.indexOf(r), 1); indexChanged = true;
       tomb.push({ id: pid, name: r.name || r.folder, folder: r.folder, at: now, moved: '' }); tombChanged = true;
-      after.push(() => { delete links[pid]; delete conflicts[pid]; }); rep.removedThere.push(r.name || r.folder);
+      const was = links[pid] && links[pid].hash;
+      after.push(() => { st.sent[pid] = { at: now, hash: was || '' }; delete links[pid]; delete conflicts[pid]; }); rep.removedThere.push(r.name || r.folder);
     }
 
     // ---- projects that are here and on GitHub
@@ -207,8 +212,17 @@ const Sync = (() => {
       const was = Object.keys(links).find(pid => links[pid].folder === r.folder && !byId.has(pid)) || (validId(r.id) && !byId.has(r.id) ? r.id : '');
       if (only && was !== only) continue;
       if (was && gone.has(was) && resolve[was] !== 'theirs') {      // deleted here
-        const l = links[was]; let same = !!l && (l.sha === r.sha || await rHash(r) === l.hash);
-        if (!same && !l) { try { const last = await local.lastDeleted(was); same = !!last && await io.hash(last) === await rHash(r); } catch (e) { } }
+        const l = links[was], sent = st.sent[was];
+        if (sent) {
+          // this PC already carried the delete over and the design is on GitHub again: changed since → the edit wins and
+          // it comes back; the same as it was (an older version of the app put it back) → left alone
+          // (still listed as deleted and unchanged: an older version of the app put it back)
+          if (await rHash(r) !== sent.hash || !tomb.some(t => t.id === was && !t.moved)) { await download(r, was); byId.set(was, { id: was }); delete st.sent[was]; rep.restored.push(r.name || r.folder); } else rep.asleep.push(r.name || r.folder);
+          continue;
+        }
+        // a delete from before these rules synced the project (or from an older version) does not travel: left alone
+        if (!(l && l.t && gone.get(was) > l.t)) { rep.asleep.push(r.name || r.folder); continue; }
+        const same = l.sha === r.sha || await rHash(r) === l.hash;
         if (same) {
           if (downloadOnly) continue;
           if (removals >= maxRemovals) { rep.held.push((r.name || r.folder) + ' (deleted here: not yet removed from GitHub)'); continue; }
@@ -233,7 +247,7 @@ const Sync = (() => {
         if (l && l.hash === cur && !p.locked) {
           if (removals >= maxRemovals) { rep.held.push((p.name || 'Untitled') + ' (deleted on another PC: still here)'); continue; }
           try { await local.remove(p.id); } catch (e) { rep.held.push((p.name || 'Untitled') + ' (deleted on another PC: ' + e.message + ')'); continue; }
-          removals++; delete links[p.id]; delete conflicts[p.id]; rep.removedHere.push(p.name || 'Untitled'); if (p.id === open) rep.reopen = true;
+          removals++; st.sent[p.id] = { at: now, hash: cur }; gone.set(p.id, now); byId.delete(p.id); delete links[p.id]; delete conflicts[p.id]; rep.removedHere.push(p.name || 'Untitled'); if (p.id === open) rep.reopen = true;
           continue;
         }
       }
@@ -246,8 +260,14 @@ const Sync = (() => {
     }
 
     // links of projects that exist neither here nor in Deleted projects any more are of no use
-    if (!only) for (const pid of Object.keys(links)) if (!byId.has(pid) && (!gone.has(pid) || !byFolder.has(links[pid].folder))) delete links[pid];
+    if (!only) for (const pid of Object.keys(links)) if (!byId.has(pid) && (!gone.has(pid) || !byFolder.has(links[pid].folder))) {
+      // deleted here after its last sync, and already gone from GitHub (another PC carried the same delete over):
+      // remembered like a delete this PC sent, so that an edit made elsewhere still brings the design back
+      const l = links[pid]; if (gone.has(pid) && l.t && gone.get(pid) > l.t && !st.sent[pid]) st.sent[pid] = { at: now, hash: l.hash || '' };
+      delete links[pid];
+    }
     for (const pid of Object.keys(conflicts)) if (!byId.has(pid)) delete conflicts[pid];
+    for (const pid of Object.keys(st.sent)) if (byId.has(pid) || !gone.has(pid)) delete st.sent[pid];
 
     // ---- one commit
     if (!downloadOnly && !only && !indexChanged) { const cur = snap.files.get(io.INDEX); if (index.some(r => !r.broken) && cur !== await io.gitSha(io.indexCsv(index.filter(r => !r.broken)))) indexChanged = true; }

@@ -13,7 +13,7 @@
   header h1 { font-size:16px; margin:0 6px 0 0; }
   button, select, input { font:inherit; color:var(--text); }
   button.b { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:6px 11px; cursor:pointer; }
-  button.b.p { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.b.p { background:var(--accent); border-color:var(--accent); color:var(--on, #fff); }
   button.b.rec { background:var(--bad); border-color:var(--bad); color:#fff; }
   button.b:disabled { opacity:.5; cursor:default; }
   select { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:5px 6px; }
@@ -74,6 +74,11 @@ const $ = id => document.getElementById(id);
 const NUS = '6e400001-b5a3-f393-e0a9-e50e24dcca9e', NUS_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e', NUS_TX = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 const DFU = '00001530-1212-efde-1523-785feabcd123', DFU_CP = '00001531-1212-efde-1523-785feabcd123', DFU_PKT = '00001532-1212-efde-1523-785feabcd123';
 const COLORS = ['#2f7fd6', '#e0703a', '#2ea36b', '#b455c9', '#c9a21d', '#d44a5c', '#3fb5c4', '#7d8794'];
+// Optional: window.APP_CONFIG (set by a script before this one) turns this page into a named app (AppPilot). Without it nothing changes.
+const CFG = window.APP_CONFIG && typeof window.APP_CONFIG === 'object' ? window.APP_CONFIG : null;
+const HEX = c => typeof c === 'string' && /^#[0-9a-f]{3,8}$/i.test(c) ? c : '';
+const chName = (s, c) => String((s.cfg && s.cfg.channels && s.cfg.channels[c]) || s.names[c] || 'ch' + (c + 1));
+const chColor = (s, c) => (c === 0 && CFG && (HEX(s.cfg && s.cfg.color) || HEX(CFG.accent))) || COLORS[c % COLORS.length];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const toB64 = u => { let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
@@ -174,7 +179,14 @@ function stream(id) {
   s = streams[id] = { id, ch: 0, rate: 0, names: [], t: [], v: [], off: {}, lastSeq: -1, lost: 0, frames: 0, samples: 0, tNext: 0, tPrev: 0, hz: 0, hzT: now(), hzN: 0, known: false };
   const pre = info.streams && info.streams[id];
   if (pre) { s.ch = pre.channels.length; s.names = pre.channels.slice(); s.rate = pre.rate_hz; s.known = true; }
+  const sc = CFG && CFG.streams && CFG.streams[id];
+  if (sc && typeof sc === 'object') {
+    s.cfg = sc;
+    const k = +s.cfg.scale; if (isFinite(k) && k !== 0 && k !== 1) s.k = k;
+    if (!pre && Array.isArray(s.cfg.channels) && s.cfg.channels.length) { s.ch = s.cfg.channels.length; s.known = true; }
+  }
   const card = document.createElement('div'); card.className = 'card'; card.dataset.id = id;
+  if (s.cfg && s.cfg.hide) card.style.display = 'none';
   card.innerHTML = '<div class="top"><b></b><small></small></div><div class="leg"></div><canvas></canvas>';
   const cards = [...$('plots').querySelectorAll('.card')], after = cards.find(c => +c.dataset.id > id);
   $('plots').insertBefore(card, after || null);
@@ -185,15 +197,16 @@ function stream(id) {
 }
 function legend(s) {
   const n = Math.max(1, s.ch);
-  s.card.querySelector('b').textContent = `Stream ${s.id}` + (info.ref[s.id] ? ` · ${info.ref[s.id]}` : '');
+  s.card.querySelector('b').textContent = (s.cfg && s.cfg.name ? String(s.cfg.name) : `Stream ${s.id}` + (info.ref[s.id] ? ` · ${info.ref[s.id]}` : '')) + (s.cfg && s.cfg.unit ? ` (${s.cfg.unit})` : '');
   s.card.querySelector('.leg').innerHTML = Array.from({ length: n }, (_, c) =>
-    `<span data-c="${c}" class="${s.off[c] ? 'off' : ''}"><i style="background:${COLORS[c % COLORS.length]}"></i>${(s.names[c] || 'ch' + (c + 1)).replace(/[<&]/g, '')} <em></em></span>`).join('');
+    `<span data-c="${c}" class="${s.off[c] ? 'off' : ''}"><i style="background:${chColor(s, c)}"></i>${chName(s, c).replace(/[<&]/g, '')} <em></em></span>`).join('');
   for (const sp of s.card.querySelectorAll('.leg span')) sp.onclick = () => { s.off[sp.dataset.c] = !s.off[sp.dataset.c]; sp.classList.toggle('off'); dirty = true; };
 }
 /** one data frame: the values are whole samples of s.ch channels each */
 function frame(id, seq, vals) {
   const s = stream(id), t = now();
   if (!s.known && !s.ch) s.ch = 1;
+  if (s.k) vals = vals.map(v => +(v * s.k).toPrecision(7));      // APP_CONFIG scale: plots and CSV show the scaled value
   const ch = Math.max(1, s.ch), m = Math.floor(vals.length / ch);
   if (!m) return;
   if (s.lastSeq >= 0 && seq >= 0) s.lost += (seq - s.lastSeq - 1) & 0xFF;
@@ -280,17 +293,18 @@ function draw() {
     let lo = Infinity, hi = -Infinity;
     for (let i = a; i < s.t.length; i++) for (let c = 0; c < ch; c++) if (!s.off[c]) { const v = s.v[i][c]; if (v < lo) lo = v; if (v > hi) hi = v; }
     if (!isFinite(lo)) { lo = -1; hi = 1; }
-    if (hi - lo < 4) { const m = (hi + lo) / 2; lo = m - 2; hi = m + 2; }
+    const span0 = 4 * Math.abs(s.k || 1);
+    if (hi - lo < span0) { const m = (hi + lo) / 2; lo = m - span0 / 2; hi = m + span0 / 2; }
     const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
     const X = t => L + (t - t0) / W * (w - L - R), Y = v => T + (hi - v) / (hi - lo) * (h - T - B);
     g.strokeStyle = cGrid; g.fillStyle = cText; g.lineWidth = 1; g.font = '10px system-ui, sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'right';
-    for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4, y = Math.round(Y(v)) + 0.5; g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke(); g.fillText(Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1), L - 4, y); }
+    for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4, y = Math.round(Y(v)) + 0.5; g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke(); g.fillText(s.k ? v.toFixed(hi - lo >= 400 ? 0 : hi - lo >= 4 ? 1 : hi - lo >= 0.4 ? 2 : hi - lo >= 0.04 ? 3 : 4) : Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1), L - 4, y); }
     g.textAlign = 'center'; g.textBaseline = 'alphabetic';
     for (let k = 0; k <= 5; k++) g.fillText((-W + W * k / 5).toFixed(0) + ' s', L + (w - L - R) * k / 5, h - 2);
     const cols = w - L - R, n = s.t.length - a;
     for (let c = 0; c < ch; c++) {
       if (s.off[c]) continue;
-      g.strokeStyle = COLORS[c % COLORS.length]; g.lineWidth = 1.3; g.beginPath();
+      g.strokeStyle = chColor(s, c); g.lineWidth = 1.3; g.beginPath();
       if (n > cols * 3) {               // many points: lowest and highest per pixel column
         let col = -1, mn = 0, mx = 0, first = true;
         const flush = () => { if (col < 0) return; const x = L + col + 0.5; if (first) { g.moveTo(x, Y(mn)); first = false; } else g.lineTo(x, Y(mn)); g.lineTo(x, Y(mx)); };
@@ -327,7 +341,7 @@ function disconnected(msg) {
   status(msg || 'Not connected.', msg ? 'bad' : '');
 }
 async function connectBle() {
-  const dev = await BLE.pick({ services: [NUS], names: [], all: $('all').checked });
+  const dev = await BLE.pick({ services: [NUS], names: CFG && CFG.device ? [String(CFG.device)] : [], all: $('all').checked });
   status(`Connecting to ${dev.name}…`);
   await dev.connect();
   dev.onclose = () => { if (link === dev) { link = null; disconnected(busyUpdate ? '' : `${dev.name} disconnected.`); } };
@@ -396,9 +410,9 @@ $('bdemo').onclick = () => {
 // Record to CSV
 // ---------------------------------------------------------------------------------------------------------
 function csv() {
-  const L = [`# Live data recording, ${new Date().toISOString()}${info.name ? ', ' + info.name : ''}`];
+  const L = [`# ${CFG && CFG.name ? String(CFG.name).replace(/\s+/g, ' ') + ' recording' : 'Live data recording'}, ${new Date().toISOString()}${info.name ? ', ' + info.name : ''}`];
   const ids = Object.keys(streams).map(Number).sort((a, b) => a - b);
-  for (const id of ids) { const s = streams[id]; L.push(`# stream ${id}: ${Array.from({ length: Math.max(1, s.ch) }, (_, c) => s.names[c] || 'ch' + (c + 1)).join(', ')}${s.rate ? ` at ${s.rate} Hz` : ''}`); }
+  for (const id of ids) { const s = streams[id]; L.push(`# stream ${id}: ${s.cfg && s.cfg.name ? String(s.cfg.name).replace(/\s+/g, ' ') + ': ' : ''}${Array.from({ length: Math.max(1, s.ch) }, (_, c) => chName(s, c)).join(', ')}${s.cfg && s.cfg.unit ? ` in ${s.cfg.unit}` : ''}${s.rate ? ` at ${s.rate} Hz` : ''}`); }
   const wide = Math.max(1, ...ids.map(id => streams[id].ch));
   L.push('time_s,stream,' + Array.from({ length: wide }, (_, c) => 'v' + (c + 1)).join(','));
   rec.rows.sort((a, b) => a[0] - b[0]);
@@ -626,8 +640,42 @@ if (!BLE.kind) $('bble').disabled = true;
 $('win').onchange = () => { dirty = true; };
 window.addEventListener('resize', () => { dirty = true; });
 window.addEventListener('pagehide', () => { if (link) link.close(); });      // closing the page lets the board go
+// APP_CONFIG: name, colours, which buttons exist, About box (see the comment at CFG above)
+if (CFG) {
+  const root = document.documentElement.style, show = CFG.show || {};
+  const TH = { light: { bg: '#f5f6f8', panel: '#fff', line: '#d9dde3', text: '#1c2430', muted: '#667085', accent: '#0b6bcb', ok: '#1a7f37', bad: '#c62828', grid: '#e6e9ee' },
+    dark: { bg: '#11151b', panel: '#1a2029', line: '#2c3440', text: '#e4e8ee', muted: '#93a0b1', accent: '#5aa9f5', ok: '#4cc26a', bad: '#ff6b6b', grid: '#252d38' } };
+  if (TH[CFG.theme]) { for (const [k, v] of Object.entries(TH[CFG.theme])) root.setProperty('--' + k, v); root.setProperty('color-scheme', CFG.theme); }
+  if (HEX(CFG.accent)) {
+    let h = CFG.accent.slice(1); if (h.length < 6) h = [...h].map(c => c + c).join('');
+    const lum = (0.2126 * parseInt(h.slice(0, 2), 16) + 0.7152 * parseInt(h.slice(2, 4), 16) + 0.0722 * parseInt(h.slice(4, 6), 16)) / 255;
+    root.setProperty('--accent', CFG.accent); root.setProperty('--on', lum > 0.6 ? '#1c2430' : '#fff');
+  }
+  if (CFG.name) { document.title = String(CFG.name); document.querySelector('header h1').textContent = String(CFG.name); }
+  const hide = [['serial', '#bser'], ['demo', '#bdemo'], ['record', '#brec'], ['update', '#bupd'], ['allDevices', 'label.c']].filter(([k]) => show[k] === false).map(([, s]) => s);
+  if (hide.length) { const st = document.createElement('style'); st.textContent = hide.join(',') + '{display:none!important}'; document.head.appendChild(st); }
+  const w = +CFG.window;
+  if (w > 0) { if (![...$('win').options].some(o => +o.value === w)) $('win').add(new Option(w + ' s', String(w))); $('win').value = String(w); }
+  const sup = $('support'), em = $('empty');
+  em.textContent = `Press Connect BLE and pick ${CFG.device ? String(CFG.device) : 'your device'}. Each data stream gets a plot here.`;
+  em.appendChild(document.createElement('br')); em.appendChild(sup);
+  if (!BLE.kind) sup.textContent = 'This browser has no Bluetooth: use Chrome or Edge on a PC, or Chrome on Android.' + (show.demo === false ? '' : ' Demo shows what it looks like.');
+  $('all').parentNode.title = 'List every BLE device near you';
+  if (CFG.about) {
+    const b = document.createElement('button'); b.className = 'b'; b.id = 'babout'; b.textContent = 'About';
+    $('status').before(b);
+    const d = document.createElement('dialog'); d.id = 'dabout';
+    d.innerHTML = '<h2></h2><p style="white-space:pre-wrap"></p><p class="muted"></p><div class="row"><span style="flex:1"></span><button class="b">Close</button></div>';
+    d.querySelector('h2').textContent = CFG.name ? String(CFG.name) : 'About';
+    d.querySelector('p').textContent = String(CFG.about);
+    d.querySelector('p.muted').textContent = CFG.credit ? String(CFG.credit) : '';
+    document.body.appendChild(d);
+    b.onclick = () => d.showModal(); d.querySelector('button').onclick = () => d.close();
+  }
+}
 projectStreams();
 if (q.get('update')) $('bupd').onclick();
+if (CFG && CFG.autostart === 'demo' && !source) $('bdemo').onclick();
 </script>
 </body>
 </html>

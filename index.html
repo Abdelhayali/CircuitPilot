@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CircuitPilot</title>
 <script>/* apply the saved theme before first paint */(function(){var m='light';try{m=localStorage.getItem('cp.theme')||'light'}catch(e){}var d=m==='system'?(window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'):m;document.documentElement.setAttribute('data-theme',d);document.documentElement.setAttribute('data-theme-mode',m);})();</script>
-<link rel="stylesheet" href="styles.css?v=202612161300">
+<link rel="stylesheet" href="styles.css?v=202612180200">
 </head>
 <body>
 <header id="top">
@@ -82,6 +82,7 @@
         <button class="tab" data-view="harness" title="AI wiring harness designer: wiring diagram, wire gauges, fuses, connectors, BOM">🔌 Harness</button>
         <a class="tab" id="tabPack" href="packaging.html" target="_blank" rel="noopener" title="AI packaging generator: box dieline, artwork, user manual (opens in a new tab)">📦 Packaging</a>
         <button id="btnBench">Bench tools</button>
+        <button id="btnPilots" title="SimPilot (circuit simulation), PowerPilot (battery life), CostPilot (cost per unit) and AppPilot (a phone app for your device): each works on the open design">🧭 Tools</button>
       </div>
       <div id="schTools" class="tools">
         <button id="btnFirmware" title="The code of the MCU: design_pins.h (every connected pin as a PIN_ name, made from the schematic) and the code files saved with the design. An AI can write the code">{ } Firmware</button>
@@ -847,6 +848,12 @@
 <script src="js/pcb3d.js?v=202611272300"></script>
 <script src="js/blocks.js?v=202612171200"></script>
 <script src="js/firmware.js?v=202612172100"></script>
+<script src="js/pilots.js?v=202612180200"></script>
+<script src="js/simcore.js?v=202612180200"></script>
+<script src="js/simpilot.js?v=202612180200"></script>
+<script src="js/powerpilot.js?v=202612180200"></script>
+<script src="js/costpilot.js?v=202612180200"></script>
+<script src="js/apppilot.js?v=202612180200"></script>
 <script src="js/engine.js?v=202612171200"></script>
 <script src="js/ai.js?v=202611301000"></script>
 <script src="js/exports.js?v=202611111200"></script>
@@ -858,8 +865,8 @@
 <script src="js/jlcorder.js?v=202611231400"></script>
 <script src="js/github.js?v=202612180100"></script>
 <script src="js/sync.js?v=202612180100"></script>
-<script src="js/welcome.js?v=202612172000"></script>
-<script src="js/app.js?v=202612180100"></script>
+<script src="js/welcome.js?v=202612180200"></script>
+<script src="js/app.js?v=202612180200"></script>
 <script src="js/pcb-blanks.js?v=202611281200"></script>
 <script src="js/design-sketch.js?v=202612071200"></script>
 <script src="js/bench-tools.js?v=202611271500"></script>

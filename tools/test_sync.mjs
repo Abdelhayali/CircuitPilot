@@ -40,11 +40,11 @@ class PC {
   env() {
     const pc = this;
     return {
-      repo: 'me/designs', io: { ...io, newId: () => pc.name + '-new' + (++pc.n) }, remote: this.repo,
+      repo: 'me/designs', io: { ...io, now: () => tick(), newId: () => pc.name + '-new' + (++pc.n) }, remote: this.repo,
       local: {
         list: async () => [...pc.projects.values()].map(p => ({ id: p.id, name: p.data.name, updated: p.updated, created: p.created, edited: p.data.edited || p.updated, parts: (p.data.components || []).length, pcb: false, locked: !!p.data.locked })),
-        deleted: async () => [...pc.gone.keys()].map(id => ({ id })),
-        lastDeleted: async id => pc.gone.get(id),
+        deleted: async () => [...pc.gone].map(([id, g]) => ({ id, deleted: g.at })),
+        lastDeleted: async id => pc.gone.get(id).data,
         get: async id => JSON.parse(JSON.stringify(pc.projects.get(id).data)),
         put: async (id, data) => pc.store(id, data, 'sync'),
         remove: async id => pc.del(id),
@@ -63,7 +63,7 @@ class PC {
   create(name, parts = 1) { const id = this.name + (++this.n); this.store(id, { name, components: Array.from({ length: parts }, (_, i) => ({ ref: 'R' + i })), edited: tick() }); return id; }
   edit(id, mark) { const d = { ...this.projects.get(id).data }; d.components = [...d.components, { ref: mark || 'E' + tick() }]; d.edited = tick(); this.store(id, d); }
   rename(id, name) { const d = { ...this.projects.get(id).data, name, edited: tick() }; this.store(id, d); }
-  del(id) { const p = this.projects.get(id); if (!p) return; this.gone.set(id, p.data); this.versions.push({ id, data: p.data, reason: 'deleted' }); this.projects.delete(id); }
+  del(id) { const p = this.projects.get(id); if (!p) return; this.gone.set(id, { data: p.data, at: tick() }); this.versions.push({ id, data: p.data, reason: 'deleted' }); this.projects.delete(id); }
   sync(opts = {}) { return Sync.run(this.env(), opts); }
   names() { return [...this.projects.values()].map(p => p.data.name).sort(); }
   // what this PC holds: every design by name and content (the id of a design made separately on two PCs may differ)
@@ -177,6 +177,18 @@ await test('two folders with the same design on GitHub: one project here', async
   await a.sync(); await repo.put('doubled-2/doubled.circuit.json', await repo.read(repo.files.get('doubled/doubled.circuit.json'))); repo.head++;
   const r = await b.sync(); eq(b.projects.size, 1, 'one project'); eq(r.aliases, 1, 'the second folder is reported');
   await a.sync(); await b.sync(); eq(a.projects.size, 1, 'A unchanged'); ok(repo.files.has('doubled-2/doubled.circuit.json'), 'the extra folder is left alone');
+});
+await test('a delete from before the last sync (an older version, or never synced) does not travel', async () => {
+  const repo = new Repo(), a = new PC('a', repo), b = new PC('b', repo), id = a.create('Old delete', 2), id2 = a.create('Archive', 2);
+  await a.sync(); await b.sync();
+  for (const l of Object.values(b.st.links)) delete l.t;            // links as an older version left them
+  b.del(id); const head = repo.head; let r = await b.sync();
+  eq(r.removedThere, [], 'not removed from GitHub'); eq(r.down, [], 'and it does not come back'); eq(r.asleep, ['Old delete'], 'reported as left alone'); eq(repo.head, head, 'GitHub untouched');
+  r = await b.sync(); eq(repo.head, head, 'still untouched on the next sync'); ok(a.projects.has(id), 'PC A keeps it');
+  // "Clear local projects": forgotten, so the next sync loads them again
+  b.del(id2); b.st.forget = { [id2]: true, [id]: true }; delete b.st.links[id2]; r = await b.sync();
+  eq(r.down.sort(), ['Archive', 'Old delete'], 'cleared projects load again'); eq(repo.designs().length, 2, 'both still on GitHub'); eq(Object.keys(b.st.forget), [], 'and are no longer marked');
+  b.del(id2); r = await b.sync(); eq(r.removedThere, ['Archive'], 'a delete made after that does travel');
 });
 await test('many deletes are held back', async () => {
   const repo = new Repo(), a = new PC('a', repo), ids = [1, 2, 3, 4, 5].map(i => a.create('P' + i, 2));

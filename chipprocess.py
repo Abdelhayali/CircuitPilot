@@ -64,7 +64,7 @@ TEMPLATE = {
         "pch": {"type": "pmos", "prefix": "M", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "nf", "mult": "m"},
                 "lvs": "M{name} {d} {g} {s} {b} {model} w={w}u l={l}u nf={fingers} m={mult}", "use": "core PMOS"},
     },
-    "layout": {"generator": ""},
+    "layout": {"generator": "", "layers": {"Activ": [0, 0], "GatPoly": [0, 0], "Cont": [0, 0], "Metal1": [0, 0]}, "rules": {"contact": 0.0, "contact_space": 0.0}},
     "checks": {"run": {"how": "wsl", "distro": "Ubuntu"},
                "drc": {"tool": "calibre", "rules": "/path/on/that/machine/to/the/DRC/rule/file", "command": "calibre -drc -hier {header}"},
                "lvs": {"tool": "calibre", "rules": "/path/on/that/machine/to/the/LVS/rule/file", "command": "calibre -lvs -hier {header}"}},

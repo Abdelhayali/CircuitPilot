@@ -18,6 +18,13 @@ LAYERS = {"Activ": (1, 0), "GatPoly": (5, 0), "Cont": (6, 0), "nSD": (7, 0), "Me
           "Via2": (29, 0), "Metal3": (30, 0), "Via3": (49, 0), "Metal4": (50, 0), "Via4": (66, 0), "Metal5": (67, 0), "TopVia1": (125, 0),
           "TopMetal1": (126, 0), "NWell": (31, 0), "ThickGateOx": (44, 0), "Metal3.pin": (30, 2), "Metal3.text": (30, 25), "prBoundary": (189, 0),
           "Metal1.pin": (8, 2), "MIM": (36, 0)}
+# a process profile may give its own layer numbers and rule values (um); these defaults are IHP SG13G2
+TECH = spec.get("tech") or {}
+for _k, _v in (TECH.get("layers") or {}).items():
+    LAYERS[_k] = tuple(_v)
+R = {"contact": 0.16, "contact_space": 0.18, "active_over_contact": 0.07, "gate_to_contact": 0.11, "gate_over_active": 0.18, "implant_over_active": [0.18, 0.3],
+     "thick_over_active": 0.62, "m1_width": 0.16, "via": 0.19, "pad": [0.38, 0.42], "wire": 0.3, "pitch": 0.84, "stub_space": 0.62}
+R.update(TECH.get("rules") or {})
 L = {k: ly.layer(*v) for k, v in LAYERS.items()}
 top = ly.create_cell(spec["top"])
 
@@ -26,18 +33,18 @@ def box(layer, x0, y0, x1, y1):
     top.shapes(L[layer]).insert(pya.DBox(snap(min(x0, x1)), snap(min(y0, y1)), snap(max(x0, x1)), snap(max(y0, y1))))
 
 
-PW, PH = 0.38, 0.42            # a via landing pad: under the "wide metal" width, over the minimum area
+PW, PH = R["pad"]              # a via landing pad: under the "wide metal" width, over the minimum area
 METALS = ["Metal1", "Metal2", "Metal3", "Metal4", "Metal5"]
 CUTS = ["Via1", "Via2", "Via3", "Via4"]
 
 
 def stack(x, y, lo, hi):
     """vias and pads from metal lo to metal hi (names), centred on x, y"""
-    a, b = METALS.index(lo), METALS.index(hi)
+    a, b = sorted((METALS.index(lo), METALS.index(hi)))
     for i in range(a, b + 1):
         box(METALS[i], x - PW / 2, y - PH / 2, x + PW / 2, y + PH / 2)
         if i < b:
-            box(CUTS[i], x - 0.095, y - 0.095, x + 0.095, y + 0.095)
+            box(CUTS[i], x - R["via"] / 2, y - R["via"] / 2, x + R["via"] / 2, y + R["via"] / 2)
 
 
 def shapes_of(cell, name):
@@ -63,12 +70,44 @@ def place(cell, x, y):
 
 
 def mos(d):
-    pc, kind, hv = d["pcell"], ("n" if d["type"] == "nmos" else "p"), (1 if d.get("thick") else 0)
-    cell = ly.create_cell(pc, "SG13_dev", {"w": d["w"], "l": d["l"], "ng": int(d["ng"])})
-    strips = sorted(shapes_of(cell, "Metal1"), key=lambda b: b[0])
-    gates = sorted(shapes_of(cell, "GatPoly"), key=lambda b: b[0])
-    act = max(shapes_of(cell, "Activ"), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
-    W, wf = act[2], act[3]
+    kind, hv = ("n" if d["type"] == "nmos" else "p"), (1 if d.get("thick") else 0)
+    if d.get("pcell"):                  # the foundry's own generator
+        cell = ly.create_cell(d["pcell"], "SG13_dev", {"w": d["w"], "l": d["l"], "ng": int(d["ng"])})
+        strips = sorted(shapes_of(cell, "Metal1"), key=lambda b: b[0])
+        gates = sorted(shapes_of(cell, "GatPoly"), key=lambda b: b[0])
+        act = max(shapes_of(cell, "Activ"), key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+        W, wf = act[2], act[3]
+        base = lambda ox, oy: place(cell, ox, oy)
+    else:                               # drawn from the rules of the profile: active, gate fingers, contact columns, Metal1 strips, implant
+        c, cs, ea, gd, ge = R["contact"], R["contact_space"], R["active_over_contact"], R["gate_to_contact"], R["gate_over_active"]
+        nf, lg = int(d["ng"]), snap(d["l"] * 1e6)
+        wf = snap(d["w"] * 1e6 / nf)
+        if wf < c + 2 * ea:
+            raise RuntimeError("%s: a finger of %.3f um is too narrow for a contact (%.3f um)" % (d["name"], wf, c + 2 * ea))
+        out_, in_ = ea + c + gd, c + 2 * gd
+        W = snap(2 * out_ + nf * lg + (nf - 1) * in_)
+        gates = [(snap(out_ + i * (lg + in_)), -ge, snap(out_ + i * (lg + in_) + lg), wf + ge) for i in range(nf)]
+        mw = max(c, R["m1_width"])
+        strips = [(snap(x + c / 2 - mw / 2), 0.0, snap(x + c / 2 + mw / 2), wf) for x in [ea] + [g[2] + gd for g in gates]]
+        ncont = max(1, int((wf - 2 * ea + cs) / (c + cs)))
+        y0 = (wf - (ncont * c + (ncont - 1) * cs)) / 2
+        imp = (d.get("draw") or {}).get("implant")
+
+        def base(ox, oy):
+            box("Activ", ox, oy, ox + W, oy + wf)
+            for g in gates:
+                box("GatPoly", ox + g[0], oy + g[1], ox + g[2], oy + g[3])
+            for st in strips:
+                box("Metal1", ox + st[0], oy, ox + st[2], oy + wf)
+                cx = (st[0] + st[2]) / 2
+                for k in range(ncont):
+                    box("Cont", ox + cx - c / 2, oy + y0 + k * (c + cs), ox + cx + c / 2, oy + y0 + k * (c + cs) + c)
+            if imp:
+                ex, ey = (d.get("draw") or {}).get("implant_over_active") or R["implant_over_active"]
+                box(imp, ox - ex, oy - ey, ox + W + ex, oy + wf + ey)
+            if hv and kind == "n":
+                t = R["thick_over_active"]
+                box("ThickGateOx", ox - t, oy - t, ox + W + t, oy + wf + t)
     src, drn = strips[0::2], strips[1::2]
     two = wf > 12                       # a second tap above a tall device (latch-up distance)
     left, right, bot = 1.3, 1.9, 2.4
@@ -77,7 +116,7 @@ def mos(d):
 
     def draw(x, y):
         ox, oy = x + left, y + bot      # the PCell's origin
-        place(cell, ox, oy)
+        base(ox, oy)
         T = []
         # sources: strips down to a bar; drains: strips up to a bar (bars as high as a via pad, and covering it)
         sx = ox + (src[0][0] + src[0][2]) / 2
@@ -210,13 +249,77 @@ def tap(d):
     return {"w": 2.6, "h": 1.0, "draw": draw}
 
 
+def shaped(d):
+    """a device drawn from a recipe in the process profile: rectangles whose corners are numbers or small formulas in
+    w and l (um), arrays of cuts, and two pins. A resistor with bends becomes strips in series; copies (a capacitor's
+    multiplier) are drawn one beside the other, each wired on its own."""
+    rec = d["draw"]
+    env = {"w": d["w"] * 1e6, "l": d["l"] * 1e6}
+
+    def num(v):
+        if isinstance(v, (int, float)):
+            return float(v)
+        t = str(v).replace(" ", "")
+        if not t or any(ch not in "0123456789.+-*/()wl" for ch in t):
+            raise RuntimeError("%s: a recipe value may only use numbers, w, l and + - * / ( ): %s" % (d["kind"], v))
+        return float(eval(t, {"__builtins__": {}}, env))
+    rects = []
+    for sh in rec.get("shapes") or []:
+        x0, x1, y0, y1 = num(sh["x"][0]), num(sh["x"][1]), num(sh["y"][0]), num(sh["y"][1])
+        if sh.get("array"):                 # cuts of a fixed size on a pitch, filling the rectangle
+            a = sh["array"]
+            sz, pt = num(a["size"]), num(a["pitch"])
+            nx, ny = int((x1 - x0 - sz) / pt) + 1, int((y1 - y0 - sz) / pt) + 1
+            ox_, oy_ = x0 + (x1 - x0 - (sz + (nx - 1) * pt)) / 2, y0 + (y1 - y0 - (sz + (ny - 1) * pt)) / 2
+            rects += [(sh["layer"], ox_ + i * pt, oy_ + j * pt, ox_ + i * pt + sz, oy_ + j * pt + sz) for i in range(max(0, nx)) for j in range(max(0, ny))]
+        else:
+            rects.append((sh["layer"], x0, y0, x1, y1))
+    pin_names = [p for p in d["nets"] if p in (rec.get("pins") or {})][:2]
+    if len(pin_names) < 2:
+        raise RuntimeError("%s: the recipe needs two pins named like the device's pins" % d["kind"])
+    pins = {p: (rec["pins"][p]["layer"], num(rec["pins"][p]["x"][0]), num(rec["pins"][p]["y"][0]), num(rec["pins"][p]["x"][1]), num(rec["pins"][p]["y"][1])) for p in pin_names}
+    for lay_ in [r[0] for r in rects] + [v[0] for v in pins.values()]:
+        if lay_ not in L:
+            raise RuntimeError("%s: the recipe uses the layer %s, which the profile's layers do not name" % (d["kind"], lay_))
+    bx0, by0 = min(r[1] for r in rects), min(r[2] for r in rects)
+    bx1, by1 = max(r[3] for r in rects), max(r[4] for r in rects)
+    series = int(d.get("b", 0)) + 1 if d.get("type") == "res" else 1
+    gap = float(rec.get("gap", 0.8))
+    pitch = (bx1 - bx0) + gap
+    left = 2.2
+    pa, pb = pin_names
+    nets = d["nets"]
+
+    def draw(x, y):
+        ox, oy = x + left - bx0, y + 1.0 - by0
+        for k in range(series):
+            for (lay_, x0, y0, x1, y1) in rects:
+                box(lay_, ox + k * pitch + x0, oy + y0, ox + k * pitch + x1, oy + y1)
+            if k:                           # strip k-1 to strip k: at pin b after an even strip, at pin a after an odd one
+                e = pins[pb] if k % 2 else pins[pa]
+                box(e[0], ox + (k - 1) * pitch + e[1], oy + e[2], ox + k * pitch + e[3], oy + e[4])
+        first, last = pins[pa], (pins[pa] if series % 2 == 0 else pins[pb])
+        ends = [(first[0], ox + (first[1] + first[3]) / 2, oy + (first[2] + first[4]) / 2), (last[0], ox + (series - 1) * pitch + (last[1] + last[3]) / 2, oy + (last[2] + last[4]) / 2)]
+        T = []
+        for name, (lay_, cx, cy) in zip((pa, pb), ends):
+            ax = cx
+            if name == pb and abs(ends[1][1] - ends[0][1]) < 0.9:           # both ends above each other: bring this one out to the left
+                ax = cx - 1.2
+                box(lay_, ax - PW / 2, cy - 0.13, cx, cy + 0.13)
+            box(lay_, ax - PW / 2, cy - PH / 2, ax + PW / 2, cy + PH / 2)
+            T.append((name, nets[name], ax, cy, lay_))
+        return T
+    return {"w": left + series * pitch + 0.8, "h": (by1 - by0) + 2.0, "draw": draw}
+
+
 items = []
 for d in spec["devices"]:
     k = d["kind"]
-    one = {"nmos": mos, "pmos": mos, "cap": cap, "res": res}.get(d.get("type")) if d.get("pcell") else None
+    recipe = (d.get("draw") or {}).get("kind") == "shapes"
+    one = shaped if recipe else {"nmos": mos, "pmos": mos, "cap": cap if d.get("pcell") else None, "res": res if d.get("pcell") else None}.get(d.get("type")) if d.get("pcell") or d.get("draw") else None
     if one is None:
         raise RuntimeError("no layout for device type " + k)
-    n = max(1, int(round(d.get("m", 1)))) if d.get("type") in ("nmos", "pmos") else 1
+    n = max(1, int(round(d.get("m", 1)))) if d.get("type") in ("nmos", "pmos") or recipe else 1
     for i in range(n):
         it = one(d)
         it["name"] = d["name"] + ("_%d" % i if n > 1 else "")
@@ -251,7 +354,7 @@ for it in sorted((i for i in items if i["base"] not in fixed), key=lambda i: -i[
 if cur:
     rows.append(cur)
 
-PITCH, TW = 0.84, 0.3          # track pitch and wire width in the channels and the spine
+PITCH, TW = R["pitch"], R["wire"]   # track pitch and wire width in the channels and the spine
 pins = [p for p in spec["pins"]]
 where, y = [], 0.0
 row_info = []
@@ -288,7 +391,7 @@ for r in row_info:
     for (name, net, ax, ay, layer), dev in sorted(r["terms"], key=lambda t: t[0][2]):
         # stubs need their own column: move right in small steps when a neighbour is too close
         px = snap(ax)
-        while any(abs(px - u) < 0.62 for u in used):
+        while any(abs(px - u) < R["stub_space"] for u in used):
             px = snap(px + 0.1)
         used.append(px)
         if abs(px - ax) > 0.001:    # a short Metal2 jog from the access point to the stub

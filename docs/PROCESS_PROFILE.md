@@ -23,7 +23,7 @@ its own, on your PC.
 | Schematic view, own tests, templates you write | works |
 | LVS netlist written in your process' device format | works |
 | DRC and LVS with Calibre on a layout file (`check_layout`) | written from Calibre's documented report formats; **not yet run against a real Calibre** |
-| Drawing the layout of a block from rules in the profile | not yet (the built-in IHP process uses IHP's own device generators) |
+| Drawing the layout of a block from rules and recipes in the profile | works; proven on the open IHP process, where transistors, a poly resistor and a MIM capacitor drawn only from profile data pass IHP's DRC and LVS (`tools/fixtures/ihp-rules.json`). **Not yet tried on another process** |
 | Full chip (standard cells, pad ring) on a private process | use the digital side's *My own process (folder)* |
 
 ## The file
@@ -51,7 +51,7 @@ its own, on your PC.
    "use": "core NMOS, 1.2 V"           // one line for the assistant: when to use it, limits
   }
  },
- "layout": { "generator": "" },        // empty: no layout from ChipPilot for this process yet
+ "layout": { "generator": "rules", "layers": { ... }, "rules": { ... } },   // see "Drawing the layout" below; "" = no layout
  "checks": {
   "run": { "how": "wsl", "distro": "Ubuntu" },          // where Calibre runs: wsl | local | ssh (with host and dir)
   "drc": { "tool": "calibre", "rules": "/pdk/calibre/drc.rul", "command": "calibre -drc -hier {header}" },
@@ -82,3 +82,86 @@ its own, on your PC.
 `POST /api/chip-tools/check_layout` with `{ "process": "tsmc65", "gds": "D:\\work\\amp.gds", "top": "amp",
 "netlist": "<the LVS netlist>" }` runs DRC and, with a netlist, LVS, and returns the rule checks with their
 counts, texts and first places, and the LVS verdict.
+
+## Drawing the layout
+
+With `"layout": { "generator": "rules" }` ChipPilot draws a block itself: it places the devices in rows, gives every
+terminal a vertical wire to a channel above its row where every net has its own track, and wires nets that span rows
+at the left edge. What a device looks like comes from the profile.
+
+### Layers
+
+`layout.layers` maps ChipPilot's layer names to your layer numbers `[layer, datatype]`. The names it uses:
+
+| Name | Meaning |
+|---|---|
+| `Activ`, `GatPoly`, `Cont` | diffusion (OD), poly, contact |
+| `Metal1` … `Metal5`, `Via1` … `Via4` | the first five metals and the cuts between them (wiring uses Metal1 to Metal4) |
+| `NWell`, `pSD`, `nSD`, `ThickGateOx` | N-well, P+ implant, N+ implant, thick-oxide marker |
+| `Metal3.pin`, `Metal3.text`, `prBoundary` | pin shape and pin label of the block's pins (on Metal3), the block outline |
+
+Add any other layer a recipe needs under a name of your choice (for example `"RPO": [29, 0]`).
+
+### Rules
+
+`layout.rules` holds the values the drawing and wiring use, in micrometres. Values larger than the minimum are fine.
+
+| Key | Meaning | IHP value |
+|---|---|---|
+| `contact`, `contact_space` | contact size and spacing | 0.16, 0.18 |
+| `active_over_contact` | diffusion past a contact | 0.07 |
+| `gate_to_contact` | gate edge to contact | 0.11 |
+| `gate_over_active` | poly past the diffusion (end cap) | 0.18 |
+| `implant_over_active` | implant past the diffusion, `[across, along the fingers]` | [0.18, 0.3] |
+| `thick_over_active` | thick-oxide marker past the diffusion | 0.62 |
+| `m1_width` | Metal1 strip on a source or drain | 0.16 |
+| `via`, `pad` | cut size; the metal pad `[w, h]` around a cut (large enough for the minimum metal area) | 0.19, [0.38, 0.42] |
+| `wire`, `pitch`, `stub_space` | wire width, track pitch, and the smallest distance between two vertical wires | 0.3, 0.84, 0.62 |
+
+### Transistors
+
+```json
+"nch": { "type": "nmos", ..., "draw": { "kind": "mos", "implant": "nSD" } }
+"pch": { "type": "pmos", ..., "draw": { "kind": "mos", "implant": "pSD", "implant_over_active": [0.13, 0.3] } }
+```
+
+A transistor is drawn as one diffusion with its gate fingers, a column of contacts and a Metal1 strip on every
+source and drain, and the `implant` layer around it (leave `implant` out where the process needs none). A PMOS gets
+an N-well, a `"thick": true` device the thick-oxide marker, and every transistor a body contact bar below it (and
+above it when the fingers are tall).
+
+### Any two-terminal device: a shape recipe
+
+Resistors, capacitors and diodes are described by their rectangles. Coordinates are numbers or small formulas in
+`w` and `l` (the device's width and length in micrometres):
+
+```json
+"rpoly": { "type": "res", "pins": ["a", "b", "bn"], "params": { "w": "w", "l": "l", "bends": "b" }, "bends": "series",
+  "draw": { "kind": "shapes", "gap": 0.7,
+    "shapes": [
+      { "layer": "GatPoly", "x": [0, "w"], "y": [-0.43, "l+0.43"] },
+      { "layer": "RPO",     "x": [-0.2, "w+0.2"], "y": [0, "l"] },
+      { "layer": "Cont",    "x": [0.07, "w-0.07"], "y": [-0.36, -0.2] },
+      { "layer": "Cont",    "x": [0.07, "w-0.07"], "y": ["l+0.2", "l+0.36"] },
+      { "layer": "Metal1",  "x": [0.02, "w-0.02"], "y": [-0.41, -0.15] },
+      { "layer": "Metal1",  "x": [0.02, "w-0.02"], "y": ["l+0.15", "l+0.41"] }
+    ],
+    "pins": { "a": { "layer": "Metal1", "x": [0.02, "w-0.02"], "y": [-0.41, -0.15] },
+              "b": { "layer": "Metal1", "x": [0.02, "w-0.02"], "y": ["l+0.15", "l+0.41"] } } } }
+```
+
+- `"array": { "size": 0.42, "pitch": 1.26 }` on a shape fills its rectangle with cuts of that size.
+- A pin is a rectangle on a metal layer (`Metal1` … `Metal5`) where the wiring may land.
+- A resistor with bends (`"bends": "series"`) is drawn as that many straight strips joined at the pins, and written
+  the same way in the LVS netlist. A multiplier draws the device that many times, each wired on its own.
+- `gap` is the distance kept between two copies.
+
+The file `tools/fixtures/ihp-rules.json` is a complete, working example for the open IHP process.
+
+### What the generator does not do
+
+- It does not know rules it is not told: dummy poly, well-proximity, density, minimum implant areas and similar
+  rules of small processes show up as DRC results and have to be met by larger values or extra shapes in a recipe.
+- No matching-aware placement (no interdigitated pairs, no common-centroid capacitors) and no protection diodes on
+  gates that connect only to capacitors (antenna).
+- Wiring is one track per net: correct by construction, not compact.

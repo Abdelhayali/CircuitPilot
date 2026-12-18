@@ -369,6 +369,13 @@ refuses(lambda: c.layout({"netlist": MN, "process": "demo65"}), "no layout gener
 for bad, word in (({"sim": {"lib": ["shell rm"], "corners": {"tt": {}}}}, "sim.lib"), ({"sim": {"lib": [".lib a {x}"], "corners": {"tt": {}}}}, "{x}"), ({"sim": {"lib": [], "corners": {"tt": {}}, "init": ["shell ls"]}}, "sim.init"),
                   ({"devices": {"N1": {"type": "nmos", "pins": ["d", "g", "s", "b"]}}}, "lower case"), ({"devices": {"n1": {"type": "fet"}}}, "type"), ({"devices": {"n1": {"type": "nmos", "pins": ["d", "g"]}}}, "d, g, s, b")):
     ok(any(word in x for x in P.problems(dict(mine, **bad))), "a profile is refused for: " + word)
+# drawing from rules and recipes: the fixture is a whole process drawn only from profile data (run for real by tools/e2e_chip_rules_layout.py)
+fx = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "ihp-rules.json"), encoding="utf-8"))
+ok(P.problems(fx) == [] and fx["layout"]["generator"] == "rules" and all("pcell" not in d for d in fx["devices"].values() if d["type"] in ("nmos", "pmos")) and fx["devices"]["rhigh"]["draw"]["kind"] == "shapes" and fx["devices"]["cap_cmim"]["draw"]["pins"]["plus"]["layer"] == "Metal5", "the rule-drawn IHP fixture is a valid profile")
+json.dump(dict(mine, id="half", layout={"generator": "rules"}), open(os.path.join(pdir, "half.json"), "w"))
+refuses(lambda: c.layout({"netlist": ".subckt amp in out vdd vss\nM1 out in vss vss nch w=2u l=0.2u\n.ends\n", "process": "half"}), "does not say how to draw: nch", "a device without a drawing recipe is named before anything runs")
+import chiplayout as CL
+ok("def shaped(d)" in CL.GEN and 'R["contact"]' in CL.GEN and "TECH.get(\"layers\")" in CL.GEN and "__builtins__" in CL.GEN, "the layout script draws from rules and recipes")
 # Calibre: the control file and the reports (written from the documented formats; Calibre itself is not run here)
 h = P.calibre_header("drc", "/pdk/drc.rul", "/run/amp.gds", "amp", "", "/run")
 ok('LAYOUT PATH "/run/amp.gds"' in h and 'LAYOUT PRIMARY "amp"' in h and 'DRC RESULTS DATABASE "/run/drc.results" ASCII' in h and h.rstrip().endswith('INCLUDE "/pdk/drc.rul"'), "the DRC control file")

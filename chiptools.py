@@ -1756,7 +1756,7 @@ def layout(b):
         raise ValueError("no netlist to draw" if not netlist.strip() else "the netlist is too large for this tool")
     proc = cproc.get(DATA, b.get("process"))
     gen = (proc.get("layout") or {}).get("generator")
-    if gen != "ihp-pcells":
+    if gen not in ("ihp-pcells", "rules"):
         raise ValueError(f"the process {proc['id']} has no layout generator yet: its profile needs layout.generator")
     f = analog_flatten(netlist, b.get("top"), proc)
     if f["problems"]:
@@ -1776,7 +1776,12 @@ def layout(b):
         d = os.path.join(BLOCKS, name)
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
-        spec = {"top": name, "pins": f["pins"], "devices": [dict(x, pcell=(cproc.device(proc, x["kind"]) or {}).get("pcell")) for x in f["devices"]]}
+        spec = {"top": name, "pins": f["pins"], "devices": [dict(x, pcell=(cproc.device(proc, x["kind"]) or {}).get("pcell"), draw=(cproc.device(proc, x["kind"]) or {}).get("draw")) for x in f["devices"]]}
+        nodraw = sorted({x["kind"] for x in spec["devices"] if not x["pcell"] and not x["draw"]})
+        if nodraw:
+            raise ValueError(f"the profile of {proc['id']} does not say how to draw: " + ", ".join(nodraw) + " (devices.<name>.draw)")
+        if isinstance((proc.get("layout") or {}).get("layers"), dict) or isinstance((proc.get("layout") or {}).get("rules"), dict):
+            spec["tech"] = {"layers": (proc.get("layout") or {}).get("layers") or {}, "rules": (proc.get("layout") or {}).get("rules") or {}}
         if isinstance(b.get("rows"), list):
             spec["rows"] = [[str(n) for n in r] for r in b["rows"] if isinstance(r, list)]
         if b.get("gap"):
@@ -1784,13 +1789,16 @@ def layout(b):
         for n, t in (("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f, proc)), (name + ".sp", netlist.replace("\r", ""))):
             with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(t)
-        drc = b.get("drc") is not False
+        checks = proc.get("checks") or {}
+        tool = {k: (checks.get(k) or {}).get("tool") or "" for k in ("drc", "lvs")}
+        drc = b.get("drc") is not False and bool(tool["drc"])
+        ihp_lvs, ihp_drc = tool["lvs"] == "klayout-ihp", drc and tool["drc"] == "klayout-ihp"
         cmd = (f"export KLAYOUT_PATH={KL}; T={KL}/tech; "
                f"klayout -zz -r gen.py -rd spec=spec.json -rd out={name}.gds -rd info=info.json > gen.log 2>&1 || exit 0; "
                f"klayout -zz -r render.py -rd gds={name}.gds -rd png={name}.png -rd w=1500 -rd h=1200 > render.log 2>&1; "
-               f"klayout -b -r $T/lvs/sg13g2.lvs -rd input=/work/{name}.gds -rd topcell={name} -rd schematic=/work/{name}.cdl -rd report=/work/lvs.lvsdb "
-               f"-rd target_netlist=/work/{name}_extracted.cir -rd run_mode=flat -rd combine_devices=true -rd top_lvl_pins=true > lvs.log 2>&1; "
-               + (f"python3 $T/drc/run_drc.py --path=/work/{name}.gds --topcell={name} --run_dir=/work/drc --no_density --mp=4 > drc.log 2>&1; " if drc else "") + "true")
+               + (f"klayout -b -r $T/lvs/sg13g2.lvs -rd input=/work/{name}.gds -rd topcell={name} -rd schematic=/work/{name}.cdl -rd report=/work/lvs.lvsdb "
+                  f"-rd target_netlist=/work/{name}_extracted.cir -rd run_mode=flat -rd combine_devices=true -rd top_lvl_pins=true > lvs.log 2>&1; " if ihp_lvs else "")
+               + (f"python3 $T/drc/run_drc.py --path=/work/{name}.gds --topcell={name} --run_dir=/work/drc --no_density --mp=4 > drc.log 2>&1; " if ihp_drc else "") + "true")
         t0 = time.time()
         try:
             subprocess.run(_argv("cp-chip-layout", {"/work": d}, "/work", cmd, ANALOG_IMAGE), capture_output=True, timeout=1500, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
@@ -1811,23 +1819,35 @@ def layout(b):
             return {"ok": False, "error": "The layout could not be drawn: " + re.sub(r"^.*?(RuntimeError|ValueError|Error):\s*", "", why)[:400], "seconds": round(time.time() - t0, 1)}
         with open(os.path.join(d, name + ".lef"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(analog_lef(info, f.get("digital")))
+        # a process checked with Calibre: run it where the profile says, on the files just written
+        ext = cproc.run_checks(checks, d, os.path.join(d, name + ".gds"), name, os.path.join(d, name + ".cdl"), [k for k in ("drc", "lvs") if tool[k] == "calibre" and (k == "lvs" or drc)], no_window=NO_WINDOW) if "calibre" in tool.values() else {}
         lvs_log = _plain(_read(os.path.join(d, "lvs.log"), "") or "")
         lvs = {"match": "Netlists match" in lvs_log and "don't match" not in lvs_log, "ran": "LVS Total Run time" in lvs_log or "Netlists" in lvs_log}
-        if not lvs["match"]:
+        if "lvs" in ext:
+            lvs = {"match": ext["lvs"]["match"], "ran": ext["lvs"]["ran"], "log": ext["lvs"]["log"], "tool": "Calibre"}
+        elif not tool["lvs"]:
+            lvs = {"match": False, "ran": False, "log": "this process has no LVS in its profile (checks.lvs)"}
+        elif not lvs["match"]:
             lvs["extracted"] = "\n".join(l for l in (_read(os.path.join(d, name + "_extracted.cir"), "") or "").splitlines() if not l.startswith("*"))[:6000]
             lvs["log"] = "\n".join(l.split(" : ", 1)[-1] for l in lvs_log.splitlines() if re.search(r"ERROR|WARN|mismatch|not match", l))[-1500:]
         res = {"ok": True, "name": name, "width": round(info["box"][2], 2), "height": round(info["box"][3], 2), "devices": info["devices"], "nets": info["nets"],
                "rows": info.get("row_names"), "pins": [p for p in f["pins"] if p in info["pins"]], "digital": f.get("digital") or {}, "lvs": lvs, "seconds": 0,
                "files": {k: os.path.join(d, name + x) for k, x in (("gds", ".gds"), ("lef", ".lef"), ("netlist", ".cdl"), ("png", ".png")) if os.path.exists(os.path.join(d, name + x))},
                "block": {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef", "spice": f"/blocks/{name}/{name}.cdl"}}
-        if drc:
+        if drc and "drc" in ext:
+            for r_ in ext["drc"].get("rules") or []:
+                for w_ in r_.get("where") or []:
+                    w_["near"] = next((q[0] for q in info.get("where", []) if q[1] - 1 <= w_["x"] <= q[3] + 1 and q[2] - 1 <= w_["y"] <= q[4] + 1), "the wiring")
+            res["drc"] = dict(ext["drc"], density_checked=True)
+        elif drc:
             rep = next((os.path.join(d, "drc", n) for n in (os.listdir(os.path.join(d, "drc")) if os.path.isdir(os.path.join(d, "drc")) else []) if n.endswith("_full.lyrdb")), "")
             dlog = _read(os.path.join(d, "drc.log"), "") or ""
             rules = _drc_report(rep, info) if rep else []
             res["drc"] = {"ran": bool(rep) or "No DRC violations" in dlog, "count": sum(r["count"] for r in rules), "rules": rules, "density_checked": False}
             if not res["drc"]["ran"]:
                 res["drc"]["log"] = _plain(dlog)[-800:]
-        res["clean"] = lvs["match"] and (not drc or (res["drc"]["ran"] and res["drc"]["count"] == 0))
+        res["checked"] = {"drc": tool["drc"] if drc else "", "lvs": tool["lvs"]}
+        res["clean"] = bool(tool["lvs"] and lvs["match"] and (b.get("drc") is False or (drc and res["drc"]["ran"] and res["drc"]["count"] == 0)))
         p = res["files"].get("png")
         if p and b.get("picture") is not False and os.path.getsize(p) < 3_000_000:
             with open(p, "rb") as fh:

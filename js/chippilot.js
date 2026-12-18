@@ -465,6 +465,80 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
     return { macros: out, errors };
   }
 
+  // ---------- the block diagram of the top module: its instances as boxes, their connections as wires ----------
+  // { top, blocks: [{ inst, module, analog, left: [{ port, net }], right: [...] }], nets: { net: [{ b, port, dir }] }, ports: { name: dir } }
+  function blockModel(files, topName) {
+    const design = designOnly(files), mods = modules(design), top = mods.find(m => m.name === topName);
+    if (!top) return null;
+    const text = strip(Object.values(design).join('\n')), mm = new RegExp('\\bmodule\\s+' + top.name + '\\b[\\s\\S]*?\\bendmodule').exec(text);
+    if (!mm) return null;
+    const black = new Set([...Object.values(design).join('\n').matchAll(/\(\*\s*blackbox\s*\*\)\s*module\s+([A-Za-z_]\w*)/g)].map(m => m[1]));
+    const byName = Object.fromEntries(mods.map(m => [m.name, m])), blocks = [], nets = {};
+    for (const m of mm[0].matchAll(/\b([A-Za-z_]\w*)\s+(?:#\s*\([^;]*?\)\s*)?([A-Za-z_]\w*)\s*\(((?:\s*\.\w+\s*\([^()]*\)\s*,?)+)\s*\)\s*;/g)) {
+      const mod = byName[m[1]]; if (!mod) continue;
+      const b = { inst: m[2], module: m[1], analog: black.has(m[1]), left: [], right: [] };
+      for (const c of m[3].matchAll(/\.(\w+)\s*\(\s*([^()\s][^()]*?)?\s*\)/g)) {
+        const port = mod.ports.find(p => p.name === c[1]), net = (c[2] || '').trim(); if (!port || !net) continue;
+        const dir = port.dir === 'output' ? 'output' : port.dir === 'input' ? 'input' : 'inout';
+        (nets[net] = nets[net] || []).push({ b: blocks.length, port: c[1], dir });
+        b[dir === 'output' ? 'right' : 'left'].push({ port: c[1], net, dir });
+      }
+      blocks.push(b);
+    }
+    // an analog pin whose net goes on to a block further right is drawn on the right side of its block
+    for (const [net, ends] of Object.entries(nets)) for (const en of ends) {
+      if (en.dir !== 'inout' || /^(a?vdd|a?vss|gnd|vcc)\w*$/i.test(net) || ends.length !== 2) continue;
+      const other = ends.find(x => x !== en);
+      if (other.b > en.b) { const b = blocks[en.b], k = b.left.findIndex(q => q.port === en.port && q.net === net); if (k >= 0) { b.right.push(b.left.splice(k, 1)[0]); en.side = 'right'; } }
+    }
+    return { top: top.name, blocks, nets, ports: Object.fromEntries(top.ports.map(p => [p.name, p.dir])) };
+  }
+  function blockSvg(files, topName, o = {}) {
+    const m = blockModel(files, topName); if (!m || !m.blocks.length) return '';
+    const e = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const ink = o.ink || 'currentColor', muted = o.muted || '#888', accent = o.accent || '#2563eb', warm = o.warm || '#c2410c';
+    const BW = 150, GAP = 130, ROW = 17, TOP = 70, P = [], T = [], R = [];
+    // an inout pin that another block's same net sits to the left of is drawn on the left, otherwise where it was put
+    m.blocks.forEach((b, i) => { b.x = 120 + i * (BW + GAP); b.rows = Math.max(b.left.length, b.right.length, 2); b.h = 34 + b.rows * ROW; b.y = TOP; });
+    const H = Math.max(...m.blocks.map(b => b.h)), yOf = (b, side, k) => b.y + 34 + k * ROW + 2, isTop = n => n.replace(/\[.*$/, '') in m.ports;
+    for (const b of m.blocks) {
+      R.push(`<rect x="${b.x}" y="${b.y}" width="${BW}" height="${b.h}" rx="8" fill="${b.analog ? warm : accent}" fill-opacity=".09" stroke="${b.analog ? warm : accent}" stroke-width="1.5"/>`);
+      T.push(`<text x="${b.x + BW / 2}" y="${b.y + 16}" class="bt" text-anchor="middle">${e(b.module)}</text><text x="${b.x + BW / 2}" y="${b.y + 28}" class="bs" text-anchor="middle">${b.analog ? 'analog block' : 'logic'} · ${e(b.inst)}</text>`);
+      b.left.forEach((p, k) => { p.y = yOf(b, 'l', k); T.push(`<text x="${b.x + 7}" y="${p.y + 3.5}" class="bp">${e(p.port)}</text>`); });
+      b.right.forEach((p, k) => { p.y = yOf(b, 'r', k); T.push(`<text x="${b.x + BW - 7}" y="${p.y + 3.5}" class="bp" text-anchor="end">${e(p.port)}</text>`); });
+    }
+    const arrow = (x, y, d) => P.push(`<path d="M${x - 6 * d} ${y - 3.5} L${x} ${y} L${x - 6 * d} ${y + 3.5}" />`);
+    let lane = 0;
+    for (const [net, ends] of Object.entries(m.nets)) {
+      const at = en => { const b = m.blocks[en.b], side = en.dir === 'output' || en.side === 'right' ? 'right' : 'left', p = b[side].find(q => q.port === en.port && q.net === net); return { b, x: side === 'right' ? b.x + BW : b.x, y: p.y, side, en }; };
+      const pts = ends.map(at);
+      const supply = /^(a?vdd|a?vss|gnd|vcc)\w*$/i.test(net);
+      if ((isTop(net) && (supply || pts.length !== 2 || !pts.some(q => q.side === 'right'))) || pts.length < 2) {            // a pin of the chip (or a loose end): a short stub with its name at every block it reaches
+        for (const q of pts) { const d = q.side === 'left' ? -1 : 1, x2 = q.x + 34 * d; P.push(`<polyline points="${q.x},${q.y} ${x2},${q.y}"/>`); if (q.en.dir === 'input') arrow(q.x, q.y, 1); else if (q.en.dir === 'output') arrow(x2, q.y, 1);
+          T.push(`<text x="${x2 + 4 * d}" y="${q.y + 3.5}" class="${isTop(net) ? 'pin' : 'bn'}" text-anchor="${d < 0 ? 'end' : 'start'}">${e(net)}</text>`); }
+        continue;
+      }
+      // between blocks: from the driver (or the leftmost end) to every other end
+      const src = pts.find(q => q.en.dir === 'output') || pts.find(q => q.side === 'right') || pts.slice().sort((a, b2) => a.b.x - b2.b.x)[0];
+      for (const q of pts) {
+        if (q === src) continue;
+        const x1 = src.side === 'right' ? src.x : src.b.x + BW, y1 = src.y;
+        if (q.side === 'left' && q.b.x > src.b.x && q.b.x - src.b.x <= BW + GAP + 1) {            // neighbours: straight across the gap
+          const mx = x1 + 30 + (lane++ % 5) * 14; P.push(`<polyline points="${x1},${y1} ${mx},${y1} ${mx},${q.y} ${q.x},${q.y}"/>`); arrow(q.x, q.y, 1);
+          T.push(`<text x="${x1 + 5}" y="${y1 - 4}" class="${isTop(net) ? 'pin' : 'bn'}">${e(net)}</text>`);
+        } else {                                       // further away or back: around below the blocks
+          const yy = TOP + H + 22 + (lane++ % 6) * 13, xa = x1 + 16, xb = (q.side === 'left' ? q.x - 16 : q.x + 16);
+          P.push(`<polyline points="${x1},${y1} ${xa},${y1} ${xa},${yy} ${xb},${yy} ${xb},${q.y} ${q.x},${q.y}"/>`); arrow(q.x, q.y, q.side === 'left' ? 1 : -1);
+          T.push(`<text x="${(xa + xb) / 2}" y="${yy - 4}" class="bn" text-anchor="middle">${e(net)}</text>`);
+        }
+      }
+      if (src.side === 'left') P.push(`<polyline points="${src.x},${src.y} ${src.b.x + BW},${src.y}" stroke-dasharray="2 3" opacity=".5"/>`);
+    }
+    const W = 120 + m.blocks.length * (BW + GAP) - GAP + 120, HH = TOP + H + 22 + Math.min(lane, 6) * 13 + 24;
+    T.push(`<text x="14" y="26" class="bt">${e(m.top)}</text><text x="14" y="42" class="bs">the chip: ${m.blocks.filter(b => b.analog).length} analog ${m.blocks.filter(b => b.analog).length === 1 ? 'block' : 'blocks'}, ${m.blocks.filter(b => !b.analog).length} logic · names in colour are pins of the chip</text>`);
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${HH}" width="${W}" height="${HH}" font-family="system-ui, sans-serif"><style>.bt{font-size:13px;font-weight:700;fill:${ink}}.bs{font-size:10px;fill:${muted}}.bp{font-size:10.5px;fill:${ink}}.bn{font-size:10.5px;fill:${muted}}.pin{font-size:11px;font-weight:700;fill:${accent}}</style>${R.join('')}<g fill="none" stroke="${ink}" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round">${P.join('')}</g>${T.join('')}</svg>`;
+  }
+
   // ---------- results ----------
   const num = (m, ...keys) => { for (const k of keys) { const v = m && m[k]; if (typeof v === 'number' && isFinite(v)) return v; if (typeof v === 'string' && v !== '' && isFinite(+v)) return +v; } return null; };
   // the figures of a finished build, from LibreLane's metrics
@@ -713,6 +787,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         <label class="small muted" style="display:block;margin-top:4px"><input type="checkbox" id="cpAuto"${cfg.chatAuto === false ? '' : ' checked'}> Let it simulate, fix and build by itself (it asks before a full chip build)</label>
       </div>
       <div class="card" style="padding-bottom:6px"><div class="tabs2" id="cpTabs"></div>
+        <div id="cpBlk" class="hidden" style="overflow:auto;max-height:520px;border:1px solid var(--line);border-radius:6px;padding:8px;margin-bottom:6px;background:var(--panel2)"></div>
         <textarea id="cpCode" spellcheck="false" autocapitalize="off" autocomplete="off" style="width:100%;height:340px;box-sizing:border-box;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:4;resize:vertical"></textarea>
         <div class="note" id="cpPorts"></div></div>
       <div id="cpSimOut"></div>
@@ -740,6 +815,13 @@ Do not claim that something passed unless the tool's result says so. If a result
     function drawTabs() {
       $('#cpTabs').innerHTML = Object.keys(cfg.files).map(n => `<button data-f="${esc(n)}" class="${n === cur ? 'on' : ''}"${isTb(n) ? ' title="Testbench: simulated, not built into the chip"' : ''}>${isTb(n) ? '▶ ' : ''}${esc(n)}</button>`).join('') + `<button id="cpAdd" title="Add a Verilog file">+</button><button id="cpOpen" title="Load .v files from this computer">Open…</button>${Object.keys(cfg.files).length > 1 ? '<button id="cpDel" title="Remove this file">Remove</button>' : ''}<input id="cpFile" type="file" accept=".v,.sv,.vh,.svh,text/plain" multiple class="hidden">`;
       $('#cpCode').value = cfg.files[cur] || '';
+      $('#cpTabs').insertAdjacentHTML('beforeend', `<button id="cpBlkBtn" class="${blkOn ? 'on' : ''}" title="The top module as blocks: analog blocks, logic and how they are connected">▦ Block diagram</button>`); drawBlk();
+    }
+    let blkOn = false;
+    function drawBlk() {
+      const box = $('#cpBlk'); if (!box) return; box.classList.toggle('hidden', !blkOn); if (!blkOn) return;
+      const css = getComputedStyle(box), svg = blockSvg(Object.assign({}, cfg.files, { [cur]: $('#cpCode').value }), cfg.top, { ink: css.getPropertyValue('--strong').trim() || css.color, muted: css.getPropertyValue('--muted').trim() || '#888', accent: css.getPropertyValue('--accent').trim() || '#2563eb' });
+      box.innerHTML = svg || '<div class="muted small">The block diagram shows the blocks that the top module is built from. This top module uses no other modules.</div>';
     }
     function drawDesign() {
       const mods = modules(designOnly(cfg.files));
@@ -994,6 +1076,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     root.addEventListener('click', async e => {
       const t = e.target;
       if (t.dataset.f) { cfg.files[cur] = $('#cpCode').value; cur = t.dataset.f; drawTabs(); return; }
+      if (t.id === 'cpBlkBtn') { blkOn = !blkOn; t.classList.toggle('on', blkOn); drawBlk(); return; }
       if (t.id === 'cpAdd') { const n = (prompt('File name', 'module' + (Object.keys(cfg.files).length + 1) + '.v') || '').trim().replace(/[^\w.-]/g, '_'); if (!n) return; const name = /\.(v|sv|vh|svh)$/i.test(n) ? n : n + '.v'; if (cfg.files[name] == null) cfg.files[name] = `module ${name.replace(/\.\w+$/, '')} (\n    input  wire clk\n);\n\nendmodule\n`; cfg.files[cur] = $('#cpCode').value; cur = name; save(); drawTabs(); drawDesign(); return; }
       if (t.id === 'cpDel') { if (!confirm('Remove ' + cur + ' from this design?')) return; delete cfg.files[cur]; cur = Object.keys(cfg.files)[0]; save(); drawTabs(); drawDesign(); return; }
       if (t.id === 'cpOpen') { $('#cpFile').click(); return; }
@@ -1047,7 +1130,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
-  return { open, blockDie, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES };
+  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS, analog SPICE (experimental)',
   long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks. Analog: simulate and size a SPICE netlist with the foundry models of the IHP 130 nm process.', open: ChipPilot.open });

@@ -142,5 +142,11 @@ ok(C.macros([{ name: 'bad name', gds: 'a', lef: 'b', inst: 'u' }]).errors.length
   const s1 = C.summary(m, { drc_cells: { sg13g2_Clamp_P20N0D: 12 } }), s2 = C.summary(m, { drc_cells: { sg13g2_Clamp_P20N0D: 10, chip_top: 2 } }), s3 = C.summary(m, {});
   ok(s1.clean && s1.foundryDrc && /foundry's own pad cell \(sg13g2_Clamp_P20N0D\)/.test(s1.notes[0]) && !s2.clean && !s2.foundryDrc && /12 layout rule errors \(KLayout\)/.test(s2.problems[0]) && !s3.clean, 'flags only inside the foundry pad cell are a note; flags in the design stay a problem');
   ok(C.blockDie([]) === 0 && C.blockDie([{ bw: 553.02, bh: 464.88, x: 405, y: 405 }]) === 1530 && C.blockDie([{ name: 'x' }]) === 0, 'the die grows for an analog block: ' + C.blockDie([{ bw: 553.02, bh: 464.88, x: 405, y: 405 }])); }
+// the block diagram of a top module
+{ const f = C.SAMPLES.ecg_uart.files, bm = C.blockModel(f, 'ecg_uart'), svg = C.blockSvg(f, 'ecg_uart', { ink: '#111' });
+  ok(bm.blocks.map(b => b.inst).join() === 'u_ecg_amp,u_ramp_adc,u_ctrl,u_tx' && bm.blocks[0].analog && bm.blocks[1].analog && !bm.blocks[2].analog && bm.nets.cmp.length === 2 && bm.ports.tx === 'output', 'the blocks of the ECG to UART chip: two analog, two logic');
+  ok(bm.blocks[0].right.some(p => p.port === 'out' && p.net === 'aout') && bm.blocks[0].left.some(p => p.port === 'vdd'), 'the amplifier output faces the converter; supplies stay on the left');
+  ok(/^<svg /.test(svg) && />ecg_amp<\/text>/.test(svg) && />uart_tx<\/text>/.test(svg) && /class="pin"[^>]*>tx<\/text>/.test(svg) && /class="pin"[^>]*>aout<\/text>/.test(svg) && />ramp_rst<\/text>/.test(svg) && !/NaN|undefined/.test(svg), 'the block diagram as SVG');
+  ok(C.blockSvg(C.SAMPLES.counter.files, 'counter') === '' && C.blockModel(f, 'nothere') === null, 'a top module without blocks has no diagram'); }
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -11,7 +11,9 @@ for (const [k, s] of Object.entries(C.SAMPLES)) {
   const mods = C.modules(C.designOnly(s.files)), top = mods.find(m => m.name === s.name);
   ok(top && top.top, k + ' top module');
   eq(C.guessClock(top.ports), 'clk', k + ' clock');
-  eq(C.check({ files: s.files, top: s.name, clock: 'clk' }), [], k + ' checks');
+  const blocks = [...Object.values(s.files).join('\n').matchAll(/blackbox \*\)\s*module (\w+)/g)].map(m => ({ name: m[1] }));
+  eq(C.check({ files: s.files, top: s.name, clock: 'clk', blocks }), [], k + ' checks');
+  if (blocks.length) ok(C.check({ files: s.files, top: s.name, clock: 'clk' }).filter(i => /has no layout yet/.test(i.text)).length === blocks.length, k + ': a block without a layout is named before a build');
 }
 // hierarchy: the module nobody uses is the top
 const alu = C.modules(C.SAMPLES.alu.files);

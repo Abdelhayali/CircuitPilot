@@ -80,7 +80,7 @@ for (const [k, t] of Object.entries(A.TEMPLATES)) {
   ok(!c2.problems.length && t.label && /\.sp$/.test(t.name) && (t.tests.length || own.length) && Object.keys(t.targets).length >= 3 && !/^\s*[RC]\w* /m.test(t.netlist.replace(/^\*.*$/gm, '')), `template ${k}: ${c2.top} (${c2.ports.join(' ')}), ${t.tests.length} built-in and ${own.length} own tests`);
   ok(own.every(o => new RegExp('X1 .* ' + c2.top + '\\b', 'i').test(o.text) && /^(tran|ac|dc|op|noise) /m.test(o.text)), `template ${k}: every own test holds the block and an analysis`);
 }
-ok(Object.keys(A.TEMPLATES).join() === 'comp,env_det,rx_amp' && /OWN TESTS:\n=== TEST: trip points/.test(A.chatContext({ netlist: A.TEMPLATES.comp.netlist, own: A.TEMPLATES.comp.own, tests: [], targets: A.TEMPLATES.comp.targets }, { ready: true })) && /=== TEST: delay ===/.test(A.AI_SYSTEM), 'three more templates; the assistant sees and can write own tests');
+ok(Object.keys(A.TEMPLATES).join() === 'comp,env_det,rx_amp,ramp_adc' && /OWN TESTS:\n=== TEST: trip points/.test(A.chatContext({ netlist: A.TEMPLATES.comp.netlist, own: A.TEMPLATES.comp.own, tests: [], targets: A.TEMPLATES.comp.targets }, { ready: true })) && /=== TEST: delay ===/.test(A.AI_SYSTEM), 'four more templates; the assistant sees and can write own tests');
 // the schematic drawn from the netlist
 const sm = A.schematic(A.ECG_DRAFT), byName = Object.fromEntries(sm.devices.map(x => [x.name, x]));
 ok(sm.devices.length === 20 && byName.xm5.band === 0 && byName.xm1.band === 1 && byName.xcin1.band === 2 && byName.xm3.band === 4 && byName.xm1.hv && !byName.xm3.hv, 'devices in bands: supply PMOS on top, passives between, NMOS at the bottom');

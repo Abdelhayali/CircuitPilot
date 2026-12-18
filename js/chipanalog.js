@@ -114,25 +114,48 @@ XClp out vss cap_cmim w=30u l=30u m={m_clp}
     "cond": {
      "vdd": 1.2,
      "vref": 0.6,
-     "f1": 1000000.0,
-     "f2": 40000000.0,
-     "fmid": 21000000.0
+     "f1": 1000000,
+     "f2": 40000000,
+     "fmid": 21000000
     },
     "targets": {
      "gain_db": {
       "min": 40
      },
      "f_hp": {
-      "max": 5000000.0
+      "max": 5000000
      },
      "f_lp": {
-      "min": 40000000.0
+      "min": 40000000
      },
      "noise_uv": {
       "max": 80
      },
      "idd_ua": {
       "max": 150
+     }
+    }
+   },
+   "ramp_adc": {
+    "label": "Ramp ADC front end (8 bits with a counter)",
+    "name": "ramp_adc.sp",
+    "netlist": "* Ramp (single-slope) ADC front end for IHP SG13G2 (130 nm), 1.2 V\n* rst high empties the ramp capacitor; when rst goes low a small current charges it, and cmp goes high\n* when the ramp passes vin. A counter in the digital part measures that time: 1 count = 1 clock period.\n* With 50 nA into 16 pF the ramp climbs 0.8 V in 256 us (8 bits at a 1 MHz clock).\n* The bias current (1 uA) is pulled out of ibias.\n* digital: rst in, cmp out\n.param w_cr=73u m_cr=2\n.param w_r=0.5u l_r=5u\n.param w_in=8u l_in=0.5u\n.param w_d=2u w_x=2.2u l_ld=1u\n.param w_b=4u l_b=2u m_tail=4\n.subckt ramp_adc vin rst cmp vdd vss ibias\n* bias and ramp current (1/20 of the bias)\nXMB ibias ibias vdd vdd sg13_lv_pmos w={w_b} l={l_b} ng=1 m=1\nXMR ramp ibias vdd vdd sg13_lv_pmos w={w_r} l={l_r} ng=1 m=1\nXCr vss ramp cap_cmim w={w_cr} l={w_cr} m={m_cr}\nXMsw ramp rst vss vss sg13_lv_nmos w=1u l=0.5u ng=1 m=1\n* comparator: cmp high when the ramp is above vin\nXM5 tail ibias vdd vdd sg13_lv_pmos w={w_b} l={l_b} ng=1 m={m_tail}\nXM1 a ramp tail tail sg13_lv_pmos w={w_in} l={l_in} ng=2 m=1\nXM2 b vin tail tail sg13_lv_pmos w={w_in} l={l_in} ng=2 m=1\nXM3 a a vss vss sg13_lv_nmos w={w_d} l={l_ld} ng=1 m=1\nXM4 b b vss vss sg13_lv_nmos w={w_d} l={l_ld} ng=1 m=1\nXM3x a b vss vss sg13_lv_nmos w={w_x} l={l_ld} ng=1 m=1\nXM4x b a vss vss sg13_lv_nmos w={w_x} l={l_ld} ng=1 m=1\nXM6 o1 b vss vss sg13_lv_nmos w={w_d} l={l_ld} ng=1 m=1\nXM8 m a vss vss sg13_lv_nmos w={w_d} l={l_ld} ng=1 m=1\nXM9 m m vdd vdd sg13_lv_pmos w=4u l=1u ng=1 m=1\nXM10 o1 m vdd vdd sg13_lv_pmos w=4u l=1u ng=1 m=1\nXM11 cmp o1 vss vss sg13_lv_nmos w=1u l=0.13u ng=1 m=1\nXM12 cmp o1 vdd vdd sg13_lv_pmos w=2u l=0.13u ng=1 m=1\n.ends\n",
+    "tests": [],
+    "own": "=== TEST: conversion ===\n* three copies with 0.2, 0.4 and 0.6 V at the input, one reset pulse, then the ramp\nVdd vdd 0 1.2\nVrst rst 0 pulse(1.2 0 16u 10n 10n 1 2)\nIb1 ib1 0 1u\nIb2 ib2 0 1u\nIb3 ib3 0 1u\nV1 in1 0 0.2\nV2 in2 0 0.4\nV3 in3 0 0.6\nX1 in1 rst c1 vdd 0 ib1 ramp_adc\nX2 in2 rst c2 vdd 0 ib2 ramp_adc\nX3 in3 rst c3 vdd 0 ib3 ramp_adc\ntran 50n 300u\nmeas tran t1 when v(c1)=0.6 rise=1\nmeas tran t2 when v(c2)=0.6 rise=1\nmeas tran t3 when v(c3)=0.6 rise=1\nlet code_02 = (t1 - 16u) * 1e6\nlet code_04 = (t2 - 16u) * 1e6\nlet code_06 = (t3 - 16u) * 1e6\nlet counts_per_volt = (code_06 - code_02) / 0.4\nlet lin_err_pct = ((code_06 - code_04) - (code_04 - code_02)) / (code_06 - code_02) * 100\nmeas tran i_avg avg i(Vdd) from=20u to=300u\nlet idd_ua = -i_avg * 1e6 / 3\nprint code_02 code_04 code_06 counts_per_volt lin_err_pct idd_ua\nplot v(x2.ramp)\nplot v(c2)\n=== END ===\n",
+    "cond": {
+     "vdd": 1.2
+    },
+    "targets": {
+     "counts_per_volt": {
+      "min": 220,
+      "max": 280
+     },
+     "lin_err_pct": {
+      "min": -1,
+      "max": 1
+     },
+     "idd_ua": {
+      "max": 10
      }
     }
    }

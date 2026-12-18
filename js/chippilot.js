@@ -123,6 +123,148 @@ endmodule
     assign {cout, sum} = a + b + cin;
 endmodule
 ` } },
+    ecg_uart: { name: 'ecg_uart', label: 'ECG to UART (with two analog blocks)', period: 1000, kind: 'chip', pdk: 'ihp-sg13g2', files: { 'ecg_uart.v': `// ECG to UART: the ECG amplifier and the ramp ADC are analog blocks; this logic measures the ramp time
+// (8 bits, 500 samples a second with a 1 MHz clock) and sends every sample as one byte at 9600 baud.
+module ecg_uart (
+    input  wire clk,        // 1 MHz
+    input  wire rst_n,
+    output wire tx,         // UART, 9600 baud, 8N1
+    inout  wire inp,        // electrode +
+    inout  wire inn,        // electrode -
+    inout  wire vref,       // 0.45 V reference of the amplifier
+    inout  wire ib_amp,     // amplifier bias current (0.5 uA to ground)
+    inout  wire ib_adc,     // ADC bias current (1 uA to ground)
+    inout  wire avdd,       // analog supply, 1.2 V
+    inout  wire avss,       // analog ground
+    inout  wire aout        // amplified ECG (to watch it)
+);
+    wire       cmp, ramp_rst, valid;
+    wire [7:0] code;
+
+    ecg_amp  u_ecg_amp  (.inp(inp), .inn(inn), .out(aout), .vdd(avdd), .vss(avss), .vref(vref), .ibias(ib_amp));
+    ramp_adc u_ramp_adc (.vin(aout), .rst(ramp_rst), .cmp(cmp), .vdd(avdd), .vss(avss), .ibias(ib_adc));
+
+    adc_ctrl u_ctrl (.clk(clk), .rst_n(rst_n), .cmp(cmp), .ramp_rst(ramp_rst), .code(code), .valid(valid));
+    uart_tx  u_tx   (.clk(clk), .rst_n(rst_n), .start(valid), .data(code), .tx(tx));
+endmodule
+
+// one conversion every 2000 clocks: empty the ramp capacitor, then count until the comparator trips
+module adc_ctrl (
+    input  wire       clk,
+    input  wire       rst_n,
+    input  wire       cmp,
+    output reg        ramp_rst,
+    output reg  [7:0] code,
+    output reg        valid
+);
+    reg [10:0] t;
+    reg        c1, c2, done;
+    wire [10:0] n = t - 11'd18;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            t <= 11'd0; ramp_rst <= 1'b1; code <= 8'd0; valid <= 1'b0; c1 <= 1'b0; c2 <= 1'b0; done <= 1'b0;
+        end else begin
+            c1 <= cmp; c2 <= c1;                       // the comparator is not in step with the clock
+            valid <= 1'b0;
+            t <= (t == 11'd1999) ? 11'd0 : t + 11'd1;
+            if (t < 11'd16) begin
+                ramp_rst <= 1'b1; done <= 1'b0;
+            end else begin
+                ramp_rst <= 1'b0;
+                if (!done && t >= 11'd18) begin
+                    if (c2 || t == 11'd273) begin        // tripped, or the input is above the range
+                        code <= c2 ? n[7:0] : 8'hFF; done <= 1'b1; valid <= 1'b1;
+                    end
+                end
+            end
+        end
+    end
+endmodule
+
+// UART transmitter: 1 start bit, 8 data bits (low bit first), 1 stop bit; 104 clocks a bit
+module uart_tx (
+    input  wire       clk,
+    input  wire       rst_n,
+    input  wire       start,
+    input  wire [7:0] data,
+    output reg        tx
+);
+    reg [9:0] sh;
+    reg [6:0] div;
+    reg [3:0] bitn;
+    reg       run;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            tx <= 1'b1; sh <= 10'h3FF; div <= 7'd0; bitn <= 4'd0; run <= 1'b0;
+        end else if (!run) begin
+            tx <= 1'b1;
+            if (start) begin sh <= {1'b1, data, 1'b0}; div <= 7'd0; bitn <= 4'd0; run <= 1'b1; end
+        end else begin
+            tx <= sh[0];
+            if (div == 7'd103) begin
+                div <= 7'd0; sh <= {1'b1, sh[9:1]};
+                if (bitn == 4'd9) run <= 1'b0; else bitn <= bitn + 4'd1;
+            end else div <= div + 7'd1;
+        end
+    end
+endmodule
+`, 'ecg_uart_tb.v': `\`timescale 1ns/1ps
+// Testbench: simple models stand in for the two analog blocks (the ramp ADC trips after a time set by the
+// "voltage" v_mv), then the bytes on tx are read back like a UART receiver would and compared.
+module ecg_amp (inout wire inp, inout wire inn, inout wire out, inout wire vdd, inout wire vss, inout wire vref, inout wire ibias);
+endmodule
+
+module ramp_adc (inout wire vin, input wire rst, output reg cmp, inout wire vdd, inout wire vss, inout wire ibias);
+    integer v_mv = 400;                          // the input voltage, set by the testbench
+    // the simulated block: 247 counts per volt, 1 count = 1 us
+    always @(negedge rst) begin cmp = 1'b0; #(v_mv * 247) cmp = 1'b1; end
+    always @(posedge rst) cmp = 1'b0;
+    initial cmp = 1'b0;
+endmodule
+
+module ecg_uart_tb;
+    reg clk = 0, rst_n = 0;
+    wire tx, inp, inn, vref, ib_amp, ib_adc, avdd, avss, aout;
+    ecg_uart dut (.clk(clk), .rst_n(rst_n), .tx(tx), .inp(inp), .inn(inn), .vref(vref), .ib_amp(ib_amp), .ib_adc(ib_adc), .avdd(avdd), .avss(avss), .aout(aout));
+    always #500 clk = ~clk;                      // 1 MHz
+
+    reg [7:0] got; integer i, fails = 0, n = 0;
+    task read_byte; begin
+        @(negedge tx); #(52000);                 // middle of the start bit
+        for (i = 0; i < 8; i = i + 1) begin #(104000) got[i] = tx; end
+        #(104000);
+        if (tx !== 1'b1) begin $display("FAIL: no stop bit"); fails = fails + 1; end
+    end endtask
+    task check(input integer mv, input integer want); begin
+        dut.u_ramp_adc.v_mv = mv;
+        read_byte;                               // the conversion that was running: skip it
+        read_byte;
+        n = n + 1;
+        if (got >= want - 2 && got <= want + 2) $display("PASS: %0d mV -> code %0d (expected about %0d)", mv, got, want);
+        else begin $display("FAIL: %0d mV -> code %0d, expected about %0d", mv, got, want); fails = fails + 1; end
+    end endtask
+
+    initial begin
+        $dumpfile("waves.vcd"); $dumpvars(0, ecg_uart_tb);
+        #3000 rst_n = 1;
+        check(200, 49);
+        check(400, 99);
+        check(600, 148);
+        check(1100, 255);                        // above the range: the largest code
+        if (fails == 0) $display("PASS: %0d samples sent over UART at 9600 baud", n);
+        else $display("FAIL: %0d of %0d samples wrong", fails, n);
+        $finish;
+    end
+endmodule
+`, 'ecg_amp_block.v': `// ecg_amp: analog block. Make it in Analog mode (ECG amplifier, sized), then "Use in the digital design".
+(* blackbox *)
+module ecg_amp (inout wire inp, inout wire inn, inout wire out, inout wire vdd, inout wire vss, inout wire vref, inout wire ibias);
+endmodule
+`, 'ramp_adc_block.v': `// ramp_adc: analog block. Make it in Analog mode (Ramp ADC front end), then "Use in the digital design".
+(* blackbox *)
+module ramp_adc (inout wire vin, input wire rst, output wire cmp, inout wire vdd, inout wire vss, inout wire ibias);
+endmodule
+` } },
   };
   const PDK_NAMES = { sky130A: 'SkyWater 130 nm (sky130A)', gf180mcuD: 'GlobalFoundries 180 nm (gf180mcuD)', 'ihp-sg13g2': 'IHP 130 nm BiCMOS (sg13g2)' };
 
@@ -204,6 +346,8 @@ endmodule
       if (cfg.clock && !top.ports.some(p => p.name === cfg.clock && p.dir === 'input')) out.push({ level: 'error', text: `The clock "${cfg.clock}" is not an input of "${top.name}".` });
       if (!cfg.clock && /\b(posedge|negedge)\b/.test(text)) out.push({ level: 'warn', text: 'The design has flip-flops but no clock port is named: timing will not be checked.' });
     }
+    // an empty (blackbox) module stands for a block with its own layout: it must be listed under Own blocks
+    for (const m of Object.values(files).join('\n').matchAll(/\(\*\s*blackbox\s*\*\)\s*module\s+([A-Za-z_]\w*)/g)) if (!(cfg.blocks || []).some(b => b && b.name === m[1])) out.push({ level: 'error', text: `The block "${m[1]}" has no layout yet. Make it in Analog mode (Make the layout), then press Use in the digital design; or add its GDS and LEF under Own blocks.` });
     if (/\binitial\b/.test(text)) out.push({ level: 'warn', text: '"initial" blocks are ignored on a chip: use a reset.' });
     if (/#\s*\d/.test(text)) out.push({ level: 'warn', text: 'Delays (#10) are ignored on a chip.' });
     if (/\$(display|finish|monitor|readmemh|readmemb|random)\b/.test(text)) out.push({ level: 'warn', text: 'Simulation tasks ($display, $finish, $readmemh…) are not built into a chip.' });
@@ -525,7 +669,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     let analogUi = null;
     root.innerHTML = `<div class="pilot-side" id="cpSideD">${modeHtml('digital')}
       <div class="card"><h3>Design</h3>
-        <div class="field"><label>Start from</label><select id="cpSample"><option value="">an example…</option>${Object.entries(SAMPLES).map(([k, s]) => `<option value="${k}">${esc(s.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Start from</label><select id="cpSample"><option value="">an example…</option>${Object.entries(SAMPLES).map(([k, s]) => `<option value="${k}">${esc(s.label || s.name)}</option>`).join('')}</select></div>
         <div class="field"><label>Top module</label><select id="cpTop"></select></div>
         <div class="field"><label>Clock input</label><select id="cpClock"></select></div>
         <div class="field"><label>Clock period (ns)</label><input id="cpPeriod" type="number" min="0.5" step="0.5" value="${esc(cfg.period)}"></div>
@@ -874,7 +1018,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     });
     root.addEventListener('change', e => {
       const t = e.target;
-      if (t.id === 'cpSample') { const s = SAMPLES[t.value]; t.value = ''; if (!s) return; if (!confirm('Replace the Verilog of this design with the example "' + s.name + '"?')) return; cfg.files = JSON.parse(JSON.stringify(s.files)); cfg.top = s.name; cfg.clock = 'clk'; cur = Object.keys(cfg.files)[0]; save(); drawTabs(); drawDesign(); return; }
+      if (t.id === 'cpSample') { const s = SAMPLES[t.value]; t.value = ''; if (!s) return; if (!confirm('Replace the Verilog of this design with the example "' + s.name + '"?')) return; cfg.files = JSON.parse(JSON.stringify(s.files)); cfg.top = s.name; cfg.clock = 'clk'; if (s.period) { cfg.period = s.period; $('#cpPeriod').value = s.period; } if (s.kind) { cfg.kind = s.kind; cfg.pdk = s.pdk; $('#cpKind').value = s.kind; $('#cpPdk').value = s.pdk; } cur = Object.keys(cfg.files)[0]; save(); drawTabs(); drawDesign(); return; }
       if (t.id === 'cpFile') { const fs = [...t.files]; Promise.all(fs.map(f => f.text().then(x => [f.name.replace(/[^\w.-]/g, '_'), x]))).then(list => { for (const [n, x] of list) { cfg.files[n] = x; cur = n; } cfg.top = ''; cfg.clock = ''; save(); drawTabs(); drawDesign(); }); t.value = ''; return; }
       if (t.id === 'cpGdsFile') { const f = t.files[0]; t.value = ''; if (!f) return; f.arrayBuffer().then(buf => { $('#cpAny').innerHTML = `<div class="card"><h3>${esc(f.name)}</h3><div id="cpAnyView"></div></div>`; showGds(buf, $('#cpAnyView')); }); return; }
       if (t.id === 'cpTop') { cfg.top = t.value; cfg.clock = ''; }

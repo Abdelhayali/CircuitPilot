@@ -639,6 +639,10 @@ def _config(b, names):
         for k, v in extra.items():
             if re.fullmatch(r"[A-Z][A-Z0-9_]{1,60}", str(k)) and k not in ("VERILOG_FILES", "DESIGN_NAME"):
                 cfg[k] = v
+    # analog blocks made by ChipPilot take their supply through ordinary pins (analog pads), not through the chip's power grid
+    mine = [n for n, m in (cfg.get("MACROS") or {}).items() if isinstance(m, dict) and any(str(g).startswith("/blocks/") for g in m.get("gds") or [])]
+    if mine:
+        cfg["IGNORE_DISCONNECTED_MODULES"] = list(dict.fromkeys(list(cfg.get("IGNORE_DISCONNECTED_MODULES") or []) + mine))
     return pdk, cfg
 
 

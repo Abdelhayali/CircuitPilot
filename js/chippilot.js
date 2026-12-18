@@ -842,7 +842,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         <div class="field"><label>Standard cell library</label><input id="cpOwnScl" placeholder="the process's default" value="${esc(cfg.ownScl)}" spellcheck="false"></div>
         <div class="field"><label>IO pad library</label><input id="cpOwnPad" placeholder="the process's default" value="${esc(cfg.ownPad)}" spellcheck="false"></div>
         <div class="note">The folder must hold the process as LibreLane expects it: <code>&lt;folder&gt;/&lt;name&gt;/libs.tech/librelane/config.tcl</code> and <code>libs.ref/&lt;library&gt;</code>.</div>` : '';
-      const chipOpts = { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive }, chip = cfg.kind === 'chip' && top ? makeChip(top, chipOpts) : null;
+      const chipOpts = { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive, minDie: blockDie(cfg.blocks) }, chip = cfg.kind === 'chip' && top ? makeChip(top, chipOpts) : null;
       $('#cpSize').innerHTML = cfg.kind === 'chip' ? (PADS[cfg.pdk] ? `<div class="field"><label>Output pad drive</label><select id="cpDrive">${PADS[cfg.pdk].drives.map(d => `<option value="${d}"${d === +cfg.drive ? ' selected' : ''}>${d} mA</option>`).join('')}</select></div>
         <label class="small" style="display:block;margin:4px 0" title="Magic's rule check is a second opinion. On pad cells it can take more than an hour."><input type="checkbox" id="cpMagic"${cfg.magicDrc ? ' checked' : ''}> Also run Magic's rule check (slow)</label>` : '')
         : cfg.kind === 'mine' ? '' : `<div class="field"><label>Fill of the core (%)</label><input id="cpUtil" type="number" min="5" max="80" value="${esc(cfg.util)}"></div>

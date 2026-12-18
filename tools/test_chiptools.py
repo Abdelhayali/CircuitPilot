@@ -149,6 +149,62 @@ big = "$scope module tb $end\n" + "".join(f"$var wire 1 s{i} sig{i} $end\n" for 
 w = c.read_vcd(big)
 ok(len(w["signals"]) == 1 and len(w["signals"][0]["changes"]) == 4000, "limits on signals and changes")
 
+# ---------- the two ways to run the tools ----------
+ok(c._image_ref() == ("ghcr.io", "librelane/librelane", c.IMAGE.rsplit(":", 1)[1]), "the image's registry, name and version")
+if os.name == "nt":
+    ok(c._mnt(r"D:\t\chip data\runs") == "/mnt/d/t/chip data/runs" and c._mnt("C:\\") == "/mnt/c", "a Windows folder as the Linux side sees it")
+    refuses(lambda: c._mnt(r"\\server\share\x"), "drive of this PC", "a network folder")
+ok(c._q("it's") == "'it'\\''s'" and c._q("a b") == "'a b'", "shell quoting")
+real_engine = c._engine
+os.makedirs(c.WSL_DIR, exist_ok=True)
+with open(os.path.join(c.WSL_DIR, "env.json"), "w") as f:
+    json.dump(["PATH=/nix/a/bin:/nix/b/bin", "SSL_CERT_FILE=/etc/ssl/ca.crt", "EDITOR=nvim", "bad name=1", "QUOTE=it's"], f)
+if os.name == "nt":
+    c._engine = lambda fresh=False: {"how": "wsl", "ready": True}
+    a = c._argv("cp-chip-x", {"/work": r"D:\runs\x", "/user": r"D:\my ip"}, "/work", "librelane config.json")
+    ok(a[1:7] == ["-d", c.DISTRO, "-u", "root", "--exec", "/bin/sh"] and a[7] == "-c", "WSL: a shell in the private instance as root")
+    sc = a[8]
+    ok("export PATH='/nix/a/bin:/nix/b/bin'; " in sc and "export SSL_CERT_FILE='/etc/ssl/ca.crt'; " in sc and "EDITOR" not in sc and "bad name" not in sc and "export QUOTE='it'\\''s'; " in sc, "WSL: the image's environment is set")
+    ok("rm -f /work; ln -sfn '/mnt/d/runs/x' /work; " in sc and "ln -sfn '/mnt/d/my ip' /user; " in sc and "rm -f /userpdk; " in sc and sc.endswith("mkdir -p /pdk; cd /work && librelane config.json"), "WSL: the folders are linked, a stale /userpdk is removed")
+c._engine = lambda fresh=False: {"how": "docker", "ready": True}
+c._docker = lambda: "docker"
+a = c._argv("cp-chip-x", {"/work": "D:\\runs\\x", "/user": "D:\\ip"}, "/work", "librelane config.json")
+ok(a[:5] == ["docker", "run", "--rm", "--name", "cp-chip-x"] and ["-v", c.PDK_VOLUME + ":/pdk"] == a[5:7] and "D:\\runs\\x:/work" in a and "D:\\ip:/user:ro" in a and a[-6:] == ["-w", "/work", c.IMAGE, "sh", "-c", "librelane config.json"], "Docker: the same command as a container, own folders read-only")
+c._engine = real_engine
+# the image's layers become one file system
+import io
+import tarfile
+
+
+def layer(path, entries):
+    with tarfile.open(path, "w:gz") as t:
+        for name, data in entries:
+            ti = tarfile.TarInfo(name)
+            if data is None:
+                ti.type = tarfile.DIRTYPE
+                t.addfile(ti)
+            elif isinstance(data, tuple):
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = data[0]
+                t.addfile(ti)
+            else:
+                ti.size = len(data)
+                t.addfile(ti, io.BytesIO(data))
+
+
+l1, l2, merged = os.path.join(tmp, "l1.tar.gz"), os.path.join(tmp, "l2.tar.gz"), os.path.join(tmp, "rootfs.tar")
+layer(l1, [("nix", None), ("nix/store/tool", b"x" * 5000), ("etc/old", b"old")])
+layer(l2, [("bin", None), ("bin/sh", ("/nix/store/tool",)), ("etc/passwd", b"root:x:0:0::/root:/bin/sh\n"), ("etc/.wh.old", b"")])
+c._merge_layers([l1, l2], merged, 6000)
+with tarfile.open(merged) as t:
+    names = t.getnames()
+    ok(names == ["nix", "nix/store/tool", "etc/old", "bin", "bin/sh", "etc/passwd"], "the layers in one tar, without the deletion markers: " + str(names))
+    ok(t.getmember("bin/sh").linkname == "/nix/store/tool" and t.extractfile("nix/store/tool").read() == b"x" * 5000, "links and file contents are kept")
+ok((c.WSL_MOUNT % "/nix/py/bin/python3").startswith("#!/nix/py/bin/python3\n") and "libc.mount(" in c.WSL_MOUNT and compile(c.WSL_MOUNT % "/x/python3", "mount", "exec") is not None, "the small mount program is valid Python")
+refuses(lambda: c.api("enable_wsl") if os.name != "nt" else (_ for _ in ()).throw(ValueError("only needed on Windows")), "Windows", "turning on WSL is a Windows step")
+st = c.status()
+ok(all(k in st for k in ("ready", "how", "wsl", "distro", "docker", "need", "progress", "setting_up")), "status reports both ways: " + str({k: st[k] for k in ("ready", "how", "wsl", "distro")}))
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

@@ -129,7 +129,8 @@ endmodule
   // a testbench file is simulated but never built: counter_tb.v, tb_counter.v, counter_test.v
   const isTb = name => /(^tb_|_tb\.|^test_|_test\.|^testbench)/i.test(String(name));
   const designOnly = files => Object.fromEntries(Object.entries(files || {}).filter(([n]) => !isTb(n)));
-  const benchOf = files => { const tb = Object.keys(files || {}).find(isTb); if (!tb) return null; const m = /\bmodule\s+([A-Za-z_][\w$]*)/.exec(strip(files[tb])); return m ? { file: tb, top: m[1] } : null; };
+  // the testbench to run: the one of the top module (counter_tb.v) when there are several
+  const benchOf = (files, top) => { const all = Object.keys(files || {}).filter(isTb), tb = all.find(n => top && new RegExp('^(tb_|test_)?' + String(top).replace(/\$/g, '\\$') + '(_tb|_test)?\\.', 'i').test(n)) || all[0]; if (!tb) return null; const m = /\bmodule\s+([A-Za-z_][\w$]*)/.exec(strip(files[tb])); return m ? { file: tb, top: m[1] } : null; };
   // a first testbench for a module: clock, reset, a waveform file and a place for the checks
   function makeBench(mod, clock, period) {
     const ps = mod.ports, ins = ps.filter(p => p.dir === 'input'), outs = ps.filter(p => p.dir !== 'input'), half = Math.max(1, Math.round((+period || 20) / 2));
@@ -235,7 +236,7 @@ endmodule
     const total = sig.length + power.length, list = [], step = total / power.length;
     let si = 0, pi = 0;
     for (let i = 0; i < total; i++) { if (pi < power.length && i >= Math.floor(step * pi + step / 2)) list.push(power[pi++]); else if (si < sig.length) list.push(sig[si++]); else list.push(power[pi++]); }
-    const per = Math.ceil(total / 4), side = Math.max(Math.ceil((2 * (P.edge + P.corner) + per * (P.w + 10) + 60) / 10) * 10, +o.minDie || 0), names = ['south', 'east', 'north', 'west'], pads = {};
+    const per = Math.ceil(total / 4), side = Math.max(Math.ceil((2 * (P.edge + P.corner) + per * (P.w + 10) + 60) / 10) * 10, +o.minDie || 1000 /* at least 1 mm: room for the core and its power ring */), names = ['south', 'east', 'north', 'west'], pads = {};
     names.forEach((n, k) => { pads[n] = list.slice(k * per, (k + 1) * per).map(x => x.inst); });
     for (const n of names) if (!pads[n].length) { const from = names.find(x => pads[x].length > 1); pads[n] = [pads[from].pop()]; }      // every side needs a pad
     const off = P.edge + P.h + P.ring, core = [off, off, side - off, side - off];
@@ -405,12 +406,88 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
     });
   }
 
+  // ---------- the AI assistant ----------
+  const AI_SYSTEM = `You are the chip design assistant inside ChipPilot, a tool that turns Verilog into a chip layout (GDS) with the LibreLane flow (Yosys, OpenROAD, Magic, KLayout) and simulates with Icarus Verilog.
+You work for a user who may not know Verilog. You write the design and its testbench, the tool runs them and gives you the results, and you fix what fails until the simulation passes and the layout builds cleanly.
+
+Rules for the Verilog:
+- Synthesizable Verilog-2005 for the design: no delays, no initial blocks, no $ tasks, a reset for every register, no latches, no inout ports (an inout port becomes an analog pad), fixed port widths written as numbers.
+- One clock named clk unless the user says otherwise. Keep the top module's name stable once chosen. Never name a module chip_top.
+- The testbench goes in a separate file named <top>_tb.v with module <top>_tb. It must: generate the clock, apply reset, drive the inputs, CHECK the outputs with if statements, print lines starting with "PASS" or "FAIL" using $display, call $dumpfile("waves.vcd") and $dumpvars(0, <top>_tb), and end with $finish. Keep it short (it must finish within 20 seconds of simulation run time).
+
+How you answer, every time:
+1. A short plain-language message to the user (what you did or what you need to know). No Markdown headings.
+2. Every file you create or change, complete, in this exact form:
+=== FILE: name.v ===
+(the whole file)
+=== END ===
+   To delete a file: === DELETE: name.v ===  (delete files that no longer belong to the design, for example the example that was there before)
+3. Optional settings lines, one per line: "TOP: module_name", "CLOCK: port_name" (or "CLOCK: none"), "PERIOD: 20" (ns), "BUILD: core" or "BUILD: chip" (chip = full chip with IO pads, bond pads and seal ring; needs the IHP process), "PROCESS: sky130A" or "gf180mcuD" or "ihp-sg13g2".
+4. The last line says what the tool should do next, exactly one of:
+NEXT: simulate   (run the testbench and show you the result)
+NEXT: check      (synthesize only: finds Verilog errors and counts cells, under a minute)
+NEXT: build      (build the layout; only after the simulation passed)
+NEXT: ask        (you need an answer from the user, or the work is done)
+
+Do not claim that something passed unless the tool's result says so. If a result shows an error, find the cause in the Verilog and send the corrected file. When the build is finished, tell the user the main figures (cells, die size, fastest clock, any check that failed) in two or three sentences and end with NEXT: ask.`;
+  // what the assistant answered: { say, files: { name: text }, remove: [names], set: { top, clock, period, kind, pdk }, next }
+  function parseReply(text) {
+    const out = { say: '', files: {}, remove: [], set: {}, next: 'ask' };
+    let t = String(text || '').replace(/\r/g, '');
+    t = t.replace(/^[ \t]*=== FILE: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, name, body) => {
+      const n = name.trim().replace(/[^\w.-]/g, '_'); body = body.replace(/^```\w*\n/, '').replace(/\n```\s*$/, '');
+      if (n) out.files[/\.(v|sv|vh|svh)$/i.test(n) ? n : n + '.v'] = body.replace(/\s+$/, '') + '\n'; return '';
+    });
+    // a model that used fenced blocks with the file name on the fence line or just above
+    t = t.replace(/(?:^|\n)(?:\*\*|`)?([\w.-]+\.(?:v|sv))(?:\*\*|`)?:?[ \t]*\n```(?:verilog|systemverilog|v)?[ \t]*\n([\s\S]*?)\n```/g, (m, name, body) => { if (!out.files[name]) out.files[name] = body.replace(/\s+$/, '') + '\n'; return ''; });
+    t = t.replace(/^[ \t]*=== DELETE: *([^\n=]+?) *===[ \t]*$/gm, (m, name) => { out.remove.push(name.trim()); return ''; });
+    t = t.replace(/^[ \t]*(TOP|CLOCK|PERIOD|BUILD|PROCESS|NEXT):[ \t]*([^\n]*)$/gm, (m, k, v) => {
+      v = v.trim().replace(/[`*.]+$/g, '').replace(/^[`*]+/, '');
+      if (k === 'TOP' && /^[A-Za-z_][\w$]*$/.test(v)) out.set.top = v;
+      else if (k === 'CLOCK') out.set.clock = /^none$/i.test(v) ? null : /^[A-Za-z_][\w$]*$/.test(v) ? v : undefined;
+      else if (k === 'PERIOD' && parseFloat(v) > 0) out.set.period = parseFloat(v);
+      else if (k === 'BUILD' && /^(core|chip)/i.test(v)) out.set.kind = v.toLowerCase().startsWith('chip') ? 'chip' : 'core';
+      else if (k === 'PROCESS' && PDK_NAMES[v]) out.set.pdk = v;
+      else if (k === 'NEXT') { const w = (/^(simulate|check|build|ask)/i.exec(v) || [])[1]; if (w) out.next = w.toLowerCase(); }
+      else return m;
+      return '';
+    });
+    if (out.set.clock === undefined) delete out.set.clock;
+    out.say = t.replace(/\n{3,}/g, '\n\n').trim();
+    return out;
+  }
+  // what the assistant is told each time: the design as it is, the settings and the last results
+  function chatContext(cfg, extra = {}) {
+    const files = cfg.files || {}, parts = [];
+    const total = Object.values(files).reduce((n, t) => n + String(t).length, 0);
+    parts.push('CURRENT FILES' + (Object.keys(files).length ? '' : ': none yet'));
+    for (const [n, t] of Object.entries(files)) parts.push(`--- ${n}${isTb(n) ? ' (testbench)' : ''} ---\n` + (total > 90000 ? String(t).slice(0, Math.floor(90000 / Object.keys(files).length)) + '\n(cut)' : t));
+    const kind = cfg.kind === 'chip' ? 'full chip with pads' : cfg.kind === 'mine' ? 'full chip, own top' : 'core block';
+    parts.push(`SETTINGS: top module ${cfg.top || '(none)'}, clock ${cfg.clock || 'none'}, period ${cfg.period} ns, process ${cfg.pdk}, build: ${kind}`);
+    const issues = check(cfg); if (issues.length) parts.push('THE TOOL\'S FINDINGS BEFORE ANY RUN:\n' + issues.map(i => `- ${i.level}: ${i.text}`).join('\n'));
+    parts.push('TOOLS: ' + (extra.ready ? 'simulation and build are available' : 'the chip tools are NOT set up on this PC yet: you can write the files, but simulate / check / build cannot run until the user presses Set up. Say so and end with NEXT: ask.'));
+    return parts.join('\n\n');
+  }
+  // a simulation or build result as text for the assistant
+  function resultText(kind, r, job) {
+    if (kind === 'sim') { const v = verdict(r); return `SIMULATION RESULT: ${v.text}\n--- output ---\n${String(r.output || '(nothing printed)').slice(-6000)}`; }
+    const s = summary(job.metrics, job), cells = Object.entries(job.cells || {}).sort((a, b) => b[1] - a[1]).slice(0, 12).map(c => c[0] + ' x' + c[1]).join(', ');
+    if (job.state !== 'done') return `${job.to ? 'CHECK' : 'BUILD'} FAILED (${job.state}) after ${job.seconds} s at step ${job.step || '?'}.\n--- errors ---\n${String(job.error || '').slice(-3500) || '(no error text)'}\n--- last log lines ---\n${String(job.log || '').slice(-1500)}`;
+    const f = [`cells ${s.cells}`, s.cellArea != null ? `cell area ${s.cellArea.toFixed(0)} um2` : '', s.w ? `die ${s.w.toFixed(0)} x ${s.h.toFixed(0)} um` : '', job.pads ? `${job.pads} pads` : '', s.fmax ? `fastest clock ${s.fmax.toFixed(1)} MHz` : '', s.setup != null ? `setup slack ${s.setup.toFixed(2)} ns` : '', s.hold != null ? `hold slack ${s.hold.toFixed(2)} ns` : '', s.power != null ? `power ${(s.power * 1e6).toFixed(1)} uW` : ''].filter(Boolean).join(', ');
+    const chk = [['Magic DRC', s.drc], ['KLayout DRC', s.kdrc], ['LVS', s.lvs], ['antenna', s.antenna], ['KLayout antenna', s.kantenna], ['density', s.density], ['routing', s.routeDrc]].filter(c => c[1] != null).map(c => `${c[0]} ${c[1]}`).join(', ');
+    return `${job.to ? 'CHECK (synthesis only)' : job.full ? 'FULL CHIP BUILD' : 'BUILD'} FINISHED in ${job.seconds} s.\nFigures: ${f}\n${chk ? 'Error counts: ' + chk + '\n' : ''}${s.problems.length ? 'Problems:\n' + s.problems.map(p => '- ' + p).join('\n') : job.to ? '' : 'All checks clean.'}${cells ? '\nCells used: ' + cells : ''}${(job.warnings || []).length ? '\nFlow warnings: ' + job.warnings.slice(0, 6).join(' | ').slice(0, 900) : ''}`;
+  }
+  // the conversation as one text: the last turns, file blocks left out of older answers (the files are given as they are now)
+  function transcript(chat, max = 14) {
+    return chat.slice(-max).map(m => (m.role === 'user' ? 'USER' : m.role === 'tool' ? 'TOOL RESULT' : 'ASSISTANT') + ':\n' + String(m.text).slice(0, m.role === 'tool' ? 7000 : 3000)).join('\n\n');
+  }
+
   // ---------- the workspace ----------
   function open(root, P) {
     const esc = P.esc, saved = P.settings('chip');
-    const cfg = Object.assign({ files: null, name: '', top: '', clock: '', period: 20, pdk: 'sky130A', util: 40, die: '', last: '', kind: 'core', drive: 16, magicDrc: false, ownRoot: '', ownPdk: '', ownScl: '', ownPad: '', folder: '', extra: '', blocks: [] }, saved);
+    const cfg = Object.assign({ files: null, name: '', top: '', clock: '', period: 20, pdk: 'sky130A', util: 40, die: '', last: '', kind: 'core', drive: 16, chat: [], chatAuto: true, magicDrc: false, ownRoot: '', ownPdk: '', ownScl: '', ownPad: '', folder: '', extra: '', blocks: [] }, saved);
     if (!cfg.files || !Object.keys(cfg.files).length) { const s = SAMPLES.counter; cfg.files = JSON.parse(JSON.stringify(s.files)); cfg.top = s.name; cfg.clock = 'clk'; }
-    let cur = Object.keys(cfg.files)[0], st = null, job = null, timer = 0, closed = false, png = '', pngFor = '', runsList = [], viewer = null, simBusy = false;
+    let cur = Object.keys(cfg.files)[0], st = null, job = null, timer = 0, closed = false, png = '', pngFor = '', runsList = [], viewer = null, simBusy = false, chatBusy = null, chatNote = '';
     const base = (typeof AI !== 'undefined' && AI.websiteLocalOrigin) || '';
     const $ = s => root.querySelector(s);
     async function api(op, body) {
@@ -464,6 +541,11 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
     </div>
     <div class="pilot-main">
       <div id="cpSetup"></div>
+      <div class="card" id="cpChatCard"><h3>AI assistant <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400" id="cpChatModel"></span></h3>
+        <div id="cpChat" class="small" style="max-height:260px;overflow:auto"></div>
+        <div style="display:flex;gap:6px;margin-top:6px;align-items:flex-end"><textarea id="cpAsk" rows="2" placeholder="Describe the chip, for example: a 4-digit BCD counter with enable and a carry output, 50 MHz. Or ask: why does the testbench fail?" style="flex:1;min-width:0;resize:vertical;font:13px system-ui,sans-serif"></textarea><button id="cpSend" class="primary">Send</button><button id="cpStop" class="hidden">Stop</button></div>
+        <label class="small muted" style="display:block;margin-top:4px"><input type="checkbox" id="cpAuto"${cfg.chatAuto === false ? '' : ' checked'}> Let it simulate, fix and build by itself (it asks before a full chip build)</label>
+      </div>
       <div class="card" style="padding-bottom:6px"><div class="tabs2" id="cpTabs"></div>
         <textarea id="cpCode" spellcheck="false" autocapitalize="off" autocomplete="off" style="width:100%;height:340px;box-sizing:border-box;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:4;resize:vertical"></textarea>
         <div class="note" id="cpPorts"></div></div>
@@ -515,23 +597,28 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
       const mac = macros(cfg.blocks, cfg.kind === 'chip'); for (const e of mac.errors) issues.push({ level: 'error', text: e });
       if (Object.keys(mac.macros).length && !cfg.folder) issues.push({ level: 'error', text: 'Own blocks need "My files folder": the folder on this PC that holds their GDS and LEF files.' });
       $('#cpIssues').innerHTML = issues.map(i => `<div class="warnbox"${i.level === 'error' ? ' style="border-color:var(--bad)"' : ''}>${esc(i.text)}</div>`).join('');
-      const busy = job && job.state === 'running', ready = st && st.engine && st.image, bad = issues.some(i => i.level === 'error');
+      const busy = job && job.state === 'running', ready = st && st.ready, bad = issues.some(i => i.level === 'error');
       $('#cpBuild').disabled = $('#cpSynth').disabled = busy || !ready || bad;
       $('#cpCancel').classList.toggle('hidden', !busy);
-      const tb = benchOf(cfg.files);
+      const tb = benchOf(cfg.files, cfg.top);
       $('#cpSim').disabled = !tb || !ready || simBusy; $('#cpMkTb').classList.toggle('hidden', !!tb || !top);
       $('#cpSimNote').textContent = tb ? `${tb.file} runs in Icarus Verilog. Print PASS or FAIL with $display; $dumpfile gives the waveforms.` : 'A testbench is a Verilog file named like ' + (cfg.top || 'design') + '_tb.v. It is simulated and never built into the chip.';
     }
     function drawSetup() {
       const box = $('#cpSetup');
       if (!st) { box.innerHTML = ''; return; }
-      if (st.offline) { box.innerHTML = `<div class="card bad"><h3>Runs on your PC</h3><div>${esc(st.message)}</div><div class="note">You can write and keep the Verilog here; building needs the CircuitPilot app with Docker Desktop on a Windows, Mac or Linux computer.</div></div>`; return; }
-      if (st.engine && st.image && !st.setting_up) { box.innerHTML = ''; return; }
-      const what = !st.docker ? 'Docker Desktop is not installed on this PC. Install it from docker.com (free for personal use), start it once, then press Set up.' : !st.engine ? 'Docker Desktop is installed but not running.' : 'The chip flow (LibreLane: 1.5 GB to download, 5.5 GB on disk) is not downloaded yet.';
-      box.innerHTML = `<div class="card"><h3>Set up the chip tools (once)</h3><div>${esc(st.setting_up ? 'Setting up…' : what)}</div>${st.error ? `<div class="warnbox" style="border-color:var(--bad)">${esc(st.error)}</div>` : ''}
-        <div style="margin:8px 0"><button id="cpSetupBtn" class="primary"${st.setting_up || !st.docker ? ' disabled' : ''}>${st.engine ? 'Download' : 'Start Docker and download'}</button> <button id="cpRecheck">Check again</button></div>
-        ${st.setting_up || st.log ? `<pre class="small" style="max-height:140px;overflow:auto;white-space:pre-wrap;margin:0">${esc((st.log || '').split('\n').slice(-8).join('\n'))}</pre>` : ''}
-        <div class="note">It uses LibreLane, the free Verilog-to-GDS flow (Yosys, OpenROAD, Magic, KLayout), and an open process. Nothing is sent anywhere: the build runs on this PC.</div></div>`;
+      if (st.offline) { box.innerHTML = `<div class="card bad"><h3>Runs on your PC</h3><div>${esc(st.message)}</div><div class="note">You can write and keep the Verilog here and view GDS files; simulation and building need the CircuitPilot app on a Windows PC (or python server.py with Docker on Mac and Linux).</div></div>`; return; }
+      if (st.ready && !st.setting_up) { box.innerHTML = ''; return; }
+      const wslOff = st.need === 'wsl', pct = Math.round(st.progress || 0);
+      const what = wslOff ? 'One thing first: Windows has its Linux layer (WSL) switched off on this PC. Press Turn on WSL, allow the Windows prompt, restart the PC, then press Set up.'
+        : st.windows === false && !st.docker ? 'Install Docker (docker.com) and start it, then press Set up.'
+        : 'One click installs everything: the chip tools are downloaded (1.5 GB, 5.5 GB on disk) into the app\'s own folder. No other program is needed.';
+      const last = (st.log || '').trim().split('\n').filter(Boolean).slice(-3).join('\n');
+      box.innerHTML = `<div class="card"><h3>Set up the chip tools (once)</h3><div>${esc(st.setting_up ? 'Setting up. You can keep working; it continues by itself.' : what)}</div>${st.error && !st.setting_up ? `<div class="warnbox" style="border-color:var(--bad)">${esc(st.error)}</div>` : ''}
+        ${st.setting_up ? `<div style="height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:8px 0"><div style="height:100%;width:${pct || 3}%;background:var(--accent)"></div></div>` : ''}
+        <div style="margin:8px 0">${wslOff ? '<button id="cpWslOn" class="primary">Turn on WSL</button> ' : ''}<button id="cpSetupBtn" class="${wslOff ? '' : 'primary'}"${st.setting_up ? ' disabled' : ''}>Set up</button> <button id="cpRecheck">Check again</button></div>
+        ${last ? `<pre class="small" style="max-height:110px;overflow:auto;white-space:pre-wrap;margin:0">${esc(last)}</pre>` : ''}
+        <div class="note">It installs LibreLane, the free Verilog-to-GDS flow (Yosys, OpenROAD, Magic, KLayout, Icarus Verilog). Builds run on this PC; nothing of your design is sent anywhere. A lost connection is no problem: Set up continues where it stopped.</div></div>`;
     }
     function drawRun() {
       const box = $('#cpRun');
@@ -636,16 +723,78 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
       try { const g = GdsView.parse(buf); if (!g.top) throw new Error('no cells in this file'); viewer = GdsView.mount(el, g, { height: Math.max(360, Math.min(640, window.innerHeight - 220)) }); el.scrollIntoView({ block: 'nearest' }); }
       catch (e) { el.innerHTML = `<div class="warnbox">This file cannot be shown: ${esc(e.message)}</div>`; }
     }
+    // ----- the AI assistant -----
+    const aiReady = () => typeof AI !== 'undefined' && AI.modelReady && AI.modelReady();
+    function drawChat() {
+      const box = $('#cpChat'); if (!box) return;
+      $('#cpChatModel').textContent = aiReady() ? '· ' + ((AI.currentModel() || {}).label || '') : '';
+      const rows = (cfg.chat || []).map(m => m.role === 'tool'
+        ? `<details style="margin:4px 0"><summary class="muted">${esc(String(m.text).split('\n')[0].slice(0, 110))}</summary><pre style="white-space:pre-wrap;margin:4px 0;max-height:160px;overflow:auto">${esc(m.text)}</pre></details>`
+        : `<div style="margin:6px 0;${m.role === 'user' ? 'text-align:right' : ''}"><span style="display:inline-block;text-align:left;max-width:92%;padding:6px 9px;border-radius:8px;white-space:pre-wrap;background:var(${m.role === 'user' ? '--accent' : '--panel2'});color:${m.role === 'user' ? '#fff' : 'inherit'}">${esc(m.text)}${m.files && m.files.length ? `<br><span style="opacity:.75">wrote ${esc(m.files.join(', '))}</span>` : ''}</span></div>`).join('');
+      box.innerHTML = (rows || `<div class="muted">${aiReady() ? 'Tell the assistant what the chip should do. It writes the Verilog and a testbench, runs the simulation, fixes what fails and builds the layout. You can also ask it about an error or a result.' : 'Connect an AI model first: 🔑 AI keys in the top bar of the app (your own key, or a model on this PC). Then describe your chip here.'}</div>`)
+        + (chatBusy ? `<div class="muted" style="margin:6px 0">${esc(chatNote || 'Thinking…')}</div>` : '');
+      box.scrollTop = box.scrollHeight;
+      $('#cpSend').disabled = !!chatBusy; $('#cpStop').classList.toggle('hidden', !chatBusy);
+    }
+    const say = (role, text, files) => { cfg.chat = (cfg.chat || []).concat([{ role, text: String(text).slice(0, 9000), files }]).slice(-40); save(); drawChat(); };
+    const waitJob = async signal => { while (job && job.state === 'running') { if (signal.aborted) throw new Error('stopped'); await new Promise(r => setTimeout(r, 2500)); job = await api('job', { id: job.id }); drawRun(); const p = progress(job); chatNote = (job.to ? 'Checking: ' : 'Building: ') + p.label; drawChat(); } job = await api('job', { id: job.id, metrics: 1, tail: 6000 }); try { runsList = (await api('runs')).runs || []; } catch (e) { } drawRuns(); drawDesign(); drawRun(); drawOut(); return job; };
+    async function chatSend(text) {
+      if (chatBusy || !String(text || '').trim()) return;
+      if (!aiReady()) { P.toast('Connect an AI model first: 🔑 AI keys in the top bar.', 6000); return; }
+      cfg.files[cur] = $('#cpCode').value;
+      const ctl = chatBusy = new AbortController(); chatNote = 'Thinking…';
+      say('user', text.trim());
+      try {
+        for (let round = 0; round < 8; round++) {
+          if (ctl.signal.aborted) break;
+          chatNote = 'Thinking…'; drawChat();
+          const prompt = chatContext(cfg, { ready: !!(st && st.ready) }) + '\n\nCONVERSATION SO FAR:\n' + transcript(cfg.chat) + '\n\nAnswer now in the required form.';
+          const r = parseReply(await AI.complete(AI_SYSTEM, prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
+          // the files and settings it sent
+          const wrote = Object.keys(r.files);
+          for (const [n, t] of Object.entries(r.files)) cfg.files[n] = t;
+          for (const n of r.remove) if (cfg.files[n] != null && Object.keys(cfg.files).length > 1) delete cfg.files[n];
+          if (r.set.top) cfg.top = r.set.top; if ('clock' in r.set) cfg.clock = r.set.clock; if (r.set.period) cfg.period = r.set.period;
+          if (r.set.pdk && cfg.pdk !== 'own') cfg.pdk = r.set.pdk; if (r.set.kind) { cfg.kind = r.set.kind; if (cfg.kind === 'chip' && !PADS[cfg.pdk]) cfg.pdk = 'ihp-sg13g2'; }
+          if (wrote.length) { const first = wrote.find(n => !isTb(n)) || wrote[0]; if (cfg.files[first] != null) cur = first; }
+          if (!cfg.files[cur]) cur = Object.keys(cfg.files)[0];
+          save(); drawTabs(); drawDesign(); $('#cpKind').value = cfg.kind; if (cfg.pdk !== 'own') $('#cpPdk').value = cfg.pdk; $('#cpPeriod').value = cfg.period;
+          say('assistant', r.say || (wrote.length ? 'Done.' : '(no answer)'), wrote);
+          const auto = $('#cpAuto').checked, ready = !!(st && st.ready), errs = check(cfg).filter(i => i.level === 'error');
+          if (r.next === 'ask' || !auto) break;
+          if (!ready) { say('tool', 'The chip tools are not set up on this PC yet. Press Set up above; then say "go on".'); break; }
+          if (errs.length) { say('tool', 'THE TOOL REFUSED TO RUN: ' + errs.map(e => e.text).join(' ')); continue; }
+          if (r.next === 'simulate') {
+            const tb = benchOf(cfg.files, cfg.top);
+            if (!tb) { say('tool', 'There is no testbench file (a file named like ' + cfg.top + '_tb.v). Write one.'); continue; }
+            chatNote = 'Running the testbench…'; drawChat();
+            const res = await api('sim', { files: cfg.files, top: tb.top });
+            showSim(tb, res); say('tool', resultText('sim', res));
+          } else {
+            const full = r.next === 'build' && cfg.kind === 'chip';
+            if (full && !confirm('Build the full chip now? With pads, seal ring and all checks it takes 15 to 30 minutes.')) { say('tool', 'The user did not start the full chip build.'); break; }
+            chatNote = r.next === 'check' ? 'Checking the Verilog…' : 'Building the layout…'; drawChat();
+            await start(r.next === 'check' ? 'synth' : '');
+            if (!job || job.state !== 'running') { say('tool', 'The build did not start.'); break; }
+            say('tool', resultText('job', null, await waitJob(ctl.signal)));
+          }
+        }
+      } catch (e) { if (!ctl.signal.aborted) say('tool', 'Stopped: ' + (typeof AI !== 'undefined' && AI.friendlyError ? AI.friendlyError(e) || e.message : e.message)); else say('tool', 'Stopped.'); }
+      chatBusy = null; chatNote = ''; drawChat();
+    }
+    function showSim(tb, r) {
+      const box = $('#cpSimOut'), v = verdict(r);
+      box.innerHTML = `<div class="card${v.bad ? ' bad' : ''}"><h3>Simulation · ${esc(tb.top)} · ${r.seconds} s</h3><div style="margin-bottom:6px"><b style="color:var(${v.bad ? '--bad' : v.pass ? '--ok, #3ecf8e' : '--text'})">${esc(v.text)}</b></div>
+        <pre class="small" style="max-height:220px;overflow:auto;white-space:pre-wrap;margin:0 0 8px">${esc(r.output || '(the testbench printed nothing)')}</pre>
+        ${r.waves && r.waves.signals.length ? `<canvas id="cpWave" style="width:100%;display:block;border:1px solid var(--line);border-radius:6px"></canvas><div class="note">${r.waves.signals.length} signals over ${(t => +(r.waves.end * t.k).toPrecision(4) + ' ' + t.unit)(timeUnit(r.waves.timescale, r.waves.end))}. Buses are shown in hex.</div>` : '<div class="note">No waveforms: add $dumpfile("waves.vcd"); $dumpvars(0, ' + esc(tb.top) + '); to the testbench.</div>'}</div>`;
+      if (r.waves && r.waves.signals.length) drawWaves($('#cpWave'), r.waves);
+    }
     async function simulate() {
-      const tb = benchOf(cfg.files); if (!tb) return;
+      const tb = benchOf(cfg.files, cfg.top); if (!tb) return;
       cfg.files[cur] = $('#cpCode').value; save(); simBusy = true; drawDesign();
       const box = $('#cpSimOut'); box.innerHTML = `<div class="card"><h3>Simulation</h3><div class="note">Running ${esc(tb.file)}…</div></div>`;
       try {
-        const r = await api('sim', { files: cfg.files, top: tb.top }), v = verdict(r);
-        box.innerHTML = `<div class="card${v.bad ? ' bad' : ''}"><h3>Simulation · ${esc(tb.top)} · ${r.seconds} s</h3><div style="margin-bottom:6px"><b style="color:var(${v.bad ? '--bad' : v.pass ? '--ok, #3ecf8e' : '--text'})">${esc(v.text)}</b></div>
-          <pre class="small" style="max-height:220px;overflow:auto;white-space:pre-wrap;margin:0 0 8px">${esc(r.output || '(the testbench printed nothing)')}</pre>
-          ${r.waves && r.waves.signals.length ? `<canvas id="cpWave" style="width:100%;display:block;border:1px solid var(--line);border-radius:6px"></canvas><div class="note">${r.waves.signals.length} signals over ${(t => +(r.waves.end * t.k).toPrecision(4) + ' ' + t.unit)(timeUnit(r.waves.timescale, r.waves.end))}. Buses are shown in hex.</div>` : '<div class="note">No waveforms: add $dumpfile("waves.vcd"); $dumpvars(0, ' + esc(tb.top) + '); to the testbench.</div>'}</div>`;
-        if (r.waves && r.waves.signals.length) drawWaves($('#cpWave'), r.waves);
+        showSim(tb, await api('sim', { files: cfg.files, top: tb.top }));
       } catch (e) { box.innerHTML = `<div class="card bad"><h3>Simulation</h3><div>${esc(e.message)}</div></div>`; }
       simBusy = false; drawDesign();
     }
@@ -667,6 +816,8 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
       if (t.id === 'cpOpen') { $('#cpFile').click(); return; }
       if (t.id === 'cpMkTb') { const mod = modules(designOnly(cfg.files)).find(m => m.name === cfg.top); if (!mod) return; cfg.files[cur] = $('#cpCode').value; const name = cfg.top + '_tb.v'; cfg.files[name] = makeBench(mod, cfg.clock, cfg.period); cur = name; save(); drawTabs(); drawDesign(); return; }
       if (t.id === 'cpSim') return simulate();
+      if (t.id === 'cpSend') { const a = $('#cpAsk'), v = a.value; a.value = ''; return chatSend(v); }
+      if (t.id === 'cpStop') { if (chatBusy) chatBusy.abort(); return; }
       if (t.id === 'cpAddBlock') { cfg.blocks = cfg.blocks || []; cfg.blocks.push({ name: '', gds: '', lef: '', inst: '', x: 0, y: 0 }); save(); drawDesign(); return; }
       if (t.dataset.bkdel) { cfg.blocks.splice(+t.dataset.bkdel, 1); save(); if (document.activeElement) document.activeElement.blur(); drawDesign(); return; }
       if (t.id === 'cpShowTop') { e.preventDefault(); const mod = modules(designOnly(cfg.files)).find(m => m.name === cfg.top), c = mod && makeChip(mod, { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive }); if (c && c.verilog) P.download('chip_top.v', c.verilog, 'text/plain'); return; }
@@ -675,6 +826,7 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
       if (t.id === 'cpCancel') { try { await api('cancel', { id: job.id }); } catch (er) { } return tick(); }
       if (t.id === 'cpSetupBtn') { try { st = await api('setup'); } catch (er) { P.toast(er.message, 6000); } drawSetup(); if (!timer) timer = setInterval(tick, 1500); return; }
       if (t.id === 'cpRecheck') return refresh();
+      if (t.id === 'cpWslOn') { try { const r = await api('enable_wsl'); P.toast(r.note || 'Allow the Windows prompt, then restart the PC.', 9000); } catch (er) { P.toast(er.message, 6000); } return; }
       if (t.dataset.get) return get(t.dataset.get);
       if (t.dataset.gdsview) { t.disabled = true; try { const f = await api('file', { id: job.id, kind: 'gds' }); showGds(b64bytes(f.b64).buffer, $('#cpView')); t.parentNode.remove(); } catch (er) { t.disabled = false; P.toast(er.message, 6000); } return; }
       if (t.id === 'cpGds') { $('#cpGdsFile').click(); return; }
@@ -693,6 +845,7 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
       if (t.id === 'cpKind') { cfg.kind = t.value; if (cfg.kind === 'chip' && !PADS[cfg.pdk]) { cfg.pdk = 'ihp-sg13g2'; $('#cpPdk').value = cfg.pdk; P.toast('A pad ring is made on the IHP 130 nm process: the process was switched.', 5000); } }
       if (t.id === 'cpDrive') cfg.drive = +t.value;
       if (t.id === 'cpMagic') { cfg.magicDrc = t.checked; save(); return; }
+      if (t.id === 'cpAuto') { cfg.chatAuto = t.checked; save(); return; }
       for (const [id, key] of [['cpOwnRoot', 'ownRoot'], ['cpOwnPdk', 'ownPdk'], ['cpOwnScl', 'ownScl'], ['cpOwnPad', 'ownPad'], ['cpFolder', 'folder'], ['cpExtra', 'extra']]) if (t.id === id) cfg[key] = t.value.trim();
       if (t.dataset.bk) { const i = +t.closest('[data-blk]').dataset.blk; cfg.blocks[i][t.dataset.bk] = /^(x|y)$/.test(t.dataset.bk) ? +t.value || 0 : t.value.trim(); save(); drawDesign(); return; }
       if (t.id === 'cpUtil') cfg.util = Math.max(5, Math.min(80, +t.value || 40));
@@ -705,11 +858,12 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
       if (e.key !== 'Tab') return;
       e.preventDefault(); const a = e.target, s = a.selectionStart; a.setRangeText('    ', s, a.selectionEnd, 'end'); a.dispatchEvent(new Event('input'));
     });
-    drawTabs(); drawDesign(); refresh();
-    return () => { closed = true; if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
+    $('#cpAsk').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#cpSend').click(); } });
+    drawTabs(); drawDesign(); drawChat(); refresh();
+    return () => { closed = true; if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
-  return { open, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, PADS, SAMPLES };
+  return { open, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS (experimental)',
   long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks.', open: ChipPilot.open });

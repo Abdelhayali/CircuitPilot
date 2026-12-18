@@ -53,6 +53,9 @@ ok(C.isTb('counter_tb.v') && C.isTb('tb_alu.sv') && C.isTb('uart_test.v') && !C.
 eq(Object.keys(C.designOnly(C.SAMPLES.counter.files)), ['counter.v'], 'the testbench is left out of the build');
 eq(C.benchOf(C.SAMPLES.counter.files), { file: 'counter_tb.v', top: 'counter_tb' }, 'the testbench module');
 ok(C.benchOf(C.SAMPLES.pwm.files) === null, 'no testbench');
+eq(C.benchOf({ 'pwm.v': '', 'pwm_tb.v': 'module pwm_tb; endmodule', 'tog.v': '', 'tog_tb.v': 'module tog_tb; endmodule' }, 'tog'), { file: 'tog_tb.v', top: 'tog_tb' }, 'the testbench of the top module is the one that runs');
+eq(C.benchOf({ 'pwm_tb.v': 'module pwm_tb; endmodule', 'tb_tog.v': 'module tb; endmodule' }, 'tog').file, 'tb_tog.v', 'also when it is named tb_<top>');
+eq(C.benchOf({ 'pwm_tb.v': 'module pwm_tb; endmodule' }, 'tog').file, 'pwm_tb.v', 'else the only one');
 eq(C.modules(C.designOnly(C.SAMPLES.counter.files)).map(m => m.name), ['counter'], 'the top module is not the testbench');
 const tb = C.makeBench(C.modules(C.SAMPLES.uart.files)[0], 'clk', 20);
 ok(/module uart_tx_tb;/.test(tb) && /reg {2}\[7:0\] data = 0;/.test(tb) && /wire tx;/.test(tb) && /always #10 clk = ~clk;/.test(tb) && /rst_n = 1;/.test(tb) && /\$dumpvars\(0, uart_tx_tb\)/.test(tb) && /\$finish/.test(tb), 'a generated testbench has clock, reset, waves and $finish');
@@ -95,6 +98,21 @@ ok((cv.match(/`ifdef USE_POWER_PINS/g) || []).length === 17 && (cv.match(/`endif
 eq(C.modules({ 'chip_top.v': cv }).map(m => m.name), ['chip_top'], 'the chip top is one complete module');
 ok(/create_clock \[get_pins \{pad_clk\/p2c\}\]/.test(chip.sdc) && /set_input_delay -max \$io_delay .*\{rst_n_PAD\} \{en_PAD\}/.test(chip.sdc) && /set_output_delay .*\{count_PAD\[0\]\}.*\{tc_PAD\}/.test(chip.sdc) && !/\{clk_PAD\}/.test(chip.sdc), 'timing of the pins');
 ok(/Out30mA pad_tc/.test(C.makeChip(cmod, { pdk: 'ihp-sg13g2', clock: 'clk', drive: 30 }).verilog) && /Out16mA pad_tc/.test(C.makeChip(cmod, { pdk: 'ihp-sg13g2', clock: 'clk', drive: 7 }).verilog), 'pad drive');
+ok(C.makeChip(C.modules({ 's.v': 'module small (input a, output y); assign y = a; endmodule' })[0], { pdk: 'ihp-sg13g2' }).die[0] === 1000, 'a design with few pins still gets a 1 mm die');
+// the assistant's answers
+const rp = C.parseReply('I wrote a counter.\n\n=== FILE: cnt.v ===\nmodule cnt(input clk, output reg q);\nalways @(posedge clk) q <= ~q;\nendmodule\n=== END ===\n=== FILE: cnt_tb ===\n```verilog\nmodule cnt_tb; endmodule\n```\n=== END ===\n=== DELETE: old.v ===\nTOP: cnt\nCLOCK: clk\nPERIOD: 10\nBUILD: chip\nPROCESS: ihp-sg13g2\nNEXT: simulate');
+eq(rp, { say: 'I wrote a counter.', files: { 'cnt.v': 'module cnt(input clk, output reg q);\nalways @(posedge clk) q <= ~q;\nendmodule\n', 'cnt_tb.v': 'module cnt_tb; endmodule\n' }, remove: ['old.v'], set: { top: 'cnt', clock: 'clk', period: 10, kind: 'chip', pdk: 'ihp-sg13g2' }, next: 'simulate' }, 'files, settings and the next step of an answer');
+eq(C.parseReply('Here:\n\ncnt.v\n```verilog\nmodule cnt; endmodule\n```\nNEXT: check.'), { say: 'Here:', files: { 'cnt.v': 'module cnt; endmodule\n' }, remove: [], set: {}, next: 'check' }, 'a file given as a fenced block');
+eq(C.parseReply('Which clock frequency do you need?'), { say: 'Which clock frequency do you need?', files: {}, remove: [], set: {}, next: 'ask' }, 'a plain question');
+ok(C.parseReply('x\nCLOCK: none\nPROCESS: tsmc5\nTOP: 9bad\nNEXT: launch').set.clock === null && !C.parseReply('x\nPROCESS: tsmc5\nTOP: 9bad\nNEXT: launch').set.pdk && C.parseReply('NEXT: launch').next === 'ask', 'unknown settings are ignored');
+const ctx = C.chatContext({ files: C.SAMPLES.counter.files, top: 'counter', clock: 'clk', period: 20, pdk: 'sky130A', kind: 'core' }, { ready: false });
+ok(/--- counter\.v ---/.test(ctx) && /--- counter_tb\.v \(testbench\) ---/.test(ctx) && /top module counter, clock clk, period 20 ns/.test(ctx) && /NOT set up/.test(ctx), 'the assistant sees the files, the settings and whether the tools are ready');
+ok(/FINDINGS/.test(C.chatContext({ files: { 'a.v': 'module a (input x); ' }, top: 'a', clock: '', period: 20, pdk: 'sky130A', kind: 'core' }, { ready: true })), 'and the findings');
+ok(/SIMULATION RESULT: The testbench reports a failure/.test(C.resultText('sim', { ok: true, output: 'FAIL: count = 3' })) && /FAIL: count = 3/.test(C.resultText('sim', { ok: true, output: 'FAIL: count = 3' })), 'a simulation result for the assistant');
+const rt = C.resultText('job', null, { state: 'done', to: '', seconds: 190, period: 20, metrics: { design__instance__count__stdcell: 63, design__die__bbox: '0 0 42.23 52.95', timing__setup__ws: 11.9, magic__drc_error__count: 0, design__lvs_error__count: 2 }, cells: { dfrtp_2: 8 } });
+ok(/BUILD FINISHED in 190 s/.test(rt) && /cells 63/.test(rt) && /die 42 x 53 um/.test(rt) && /LVS 2/.test(rt) && /layout and netlist/.test(rt) && /dfrtp_2 x8/.test(rt), 'a build result for the assistant: ' + rt.slice(0, 60));
+ok(/BUILD FAILED \(failed\)/.test(C.resultText('job', null, { state: 'failed', seconds: 9, step: '06-yosys-synthesis', error: 'syntax error', log: 'x' })) && /syntax error/.test(C.resultText('job', null, { state: 'failed', error: 'syntax error' })), 'a failed build for the assistant');
+ok(C.transcript([{ role: 'user', text: 'a' }, { role: 'assistant', text: 'b' }, { role: 'tool', text: 'c' }]) === 'USER:\na\n\nASSISTANT:\nb\n\nTOOL RESULT:\nc' && /NEXT: simulate/.test(C.AI_SYSTEM), 'the conversation as text');
 // many pins: more supply pads, a larger die
 const wide = C.makeChip(C.modules({ 'w.v': 'module wide (input clk, input [31:0] a, output [31:0] y); assign y = a; endmodule' })[0], { pdk: 'ihp-sg13g2', clock: 'clk' });
 ok(wide.signals === 65 && wide.supplies === 16 && wide.die[0] > chip.die[0] && [...wide.pads.south, ...wide.pads.east, ...wide.pads.north, ...wide.pads.west].length === 81, 'a wide design: ' + wide.die[0] + ' µm, ' + wide.supplies + ' supply pads');

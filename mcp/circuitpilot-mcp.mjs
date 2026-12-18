@@ -24,6 +24,7 @@ import { loadEngine } from './engine-vm.mjs';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASE = (process.env.CP_URL || 'http://localhost:5173').replace(/\/+$/, '');
@@ -429,6 +430,15 @@ const EXTRA = [
   { name: 'merge_pcb', description: 'Put the PCB of another project next to this project\'s open PCB, joined by a break-off tab, so both are ONE board to order at JLCPCB (e.g. the main board + its electrode plates). Copies the parts (new references where they clash, on a new schematic sheet), every track, via, pour, hole, keep-out and text; nets get a suffix (net_suffix) so the two circuits stay separate. The outline becomes the union of both boards and the tab. This project\'s design rules apply to both (rule_differences lists what the other board was made with). Then run_drc and export_gerbers.', input_schema: { type: 'object', required: ['from_project'], properties: { from_project: { type: 'string', description: 'project id or exact name to take the board from' }, from_pcb: { type: 'string', description: 'its PCB number or name (default: its open PCB)' }, side: { type: 'string', enum: ['right', 'below'], description: 'default right' }, gap: { type: 'number', description: 'cut between the boards, mm (default 2)' }, tab: { type: 'number', description: 'tab width, mm (default 3)' }, suffix: { type: 'string', description: 'added to the merged board\'s net names (default: initials of its project name)' }, keep_net_names: { type: 'boolean', description: 'keep the net names (the boards then share nets: DRC reports them as not joined)' } } } },
   { name: 'compare_firmware_pins', description: 'Check that one firmware runs on several boards: compares the firmware pin map (design_pins.h: PIN_ name → MCU pin) of every project listed (or every project whose name contains match) with the first one. Lists the pins that differ, pins only some boards have, and boards with another MCU.', input_schema: { type: 'object', properties: { projects: { type: 'array', items: { type: 'string' }, description: 'project ids or exact names; the first is the reference' }, match: { type: 'string', description: 'instead of projects: every project whose name contains this text (e.g. "Band_v")' } } } },
   { name: 'copy_block', description: 'Copy a circuit block (group of parts: schematic, PCB layout, tracks inside the block) within the current project or into another one (to_project). Power nets and keep_nets stay connected, wiring inside the block gets fresh nets, nets to outside parts are left off.', input_schema: { type: 'object', required: ['refs'], properties: { refs: { type: 'array', items: { type: 'string' } }, to_project: { type: 'string', description: 'target project id or exact name (default: the same project)' }, keep_nets: { type: 'array', items: { type: 'string' } }, suffix: { type: 'string' }, sch_offset: { type: 'array', items: { type: 'number' } }, pcb_offset: { type: 'array', items: { type: 'number' } }, place: { type: 'string', enum: ['next', 'free', 'none'] }, sheet: { type: 'number' }, near: {} } } },
+  // ChipPilot (experimental): Verilog to a chip layout. The Verilog is kept with the project; simulation and builds run in the app on this PC.
+  { name: 'chip_status', description: 'ChipPilot (chip design, experimental): whether the chip tools are set up on this PC (ready, how: wsl or docker), whether a build is running, and the earlier builds. Workflow: chip_set_design (Verilog files + a testbench named <top>_tb.v) → chip_simulate until it passes → chip_build {check_only: true} → chip_build → chip_job until done. If not ready: chip_setup once (downloads about 1.5 GB), then chip_status until ready.', input_schema: { type: 'object', properties: {} } },
+  { name: 'chip_setup', description: 'Install the chip tools on this PC (once): downloads LibreLane (Yosys, OpenROAD, Magic, KLayout, Icarus Verilog; 1.5 GB, 5.5 GB on disk) into the app\'s own folder. Returns at once; call chip_status to follow the progress.', input_schema: { type: 'object', properties: {} } },
+  { name: 'chip_get_design', description: 'The chip design kept with the project: the Verilog files (name → text; a file named like counter_tb.v is the testbench), top module, clock, clock period (ns), process, build kind, and what the tool finds wrong before any run. For a full chip also the pad list and die size.', input_schema: { type: 'object', properties: {} } },
+  { name: 'chip_set_design', description: 'Write the chip design of the project. files: { "name.v": "text" } replaces or adds files (null removes one); the other files stay. Rules: synthesizable Verilog for the design (a reset for every register, no delays, no initial, fixed port widths); the testbench in <top>_tb.v prints PASS / FAIL with $display, writes $dumpfile("waves.vcd"), ends with $finish. An inout port becomes an analog pad in a full chip. Never name a module chip_top. Returns the tool\'s findings.', input_schema: { type: 'object', properties: { files: { type: 'object', description: '{ "counter.v": "module ...", "counter_tb.v": "...", "old.v": null }' }, top: { type: 'string', description: 'top module of the design' }, clock: { type: 'string', description: 'clock input port ("" = none)' }, period_ns: { type: 'number' }, process: { type: 'string', enum: ['sky130A', 'gf180mcuD', 'ihp-sg13g2'] }, build: { type: 'string', enum: ['core', 'chip'], description: 'core: the block without pads. chip: full chip with IO pads, bond pads, power ring, metal fill and seal ring (IHP 130 nm only; the process is switched to it)' }, pad_drive_mA: { type: 'number', enum: [4, 16, 30] }, replace_all: { type: 'boolean', description: 'remove the files not given' } } } },
+  { name: 'chip_simulate', description: 'Run the testbench of the chip design (Icarus Verilog): returns passed / failed, what the testbench printed and the names of the recorded signals. Fix the Verilog with chip_set_design and run again until it passes.', input_schema: { type: 'object', properties: { seconds: { type: 'number', description: 'run time limit (default 30, max 120)' } } } },
+  { name: 'chip_build', description: 'Build the chip design. check_only: true stops after synthesis (under a minute: finds Verilog errors, counts cells). Otherwise the full flow to GDS: a core block takes minutes; a full chip (build: "chip") 15 to 30 minutes with KLayout DRC, LVS, antenna and density checks. Waits up to 40 s, then returns the build id: call chip_job to follow it. One build at a time.', input_schema: { type: 'object', properties: { check_only: { type: 'boolean' }, magic_drc: { type: 'boolean', description: 'full chip: also Magic\'s rule check (over an hour on pad cells)' } } } },
+  { name: 'chip_job', description: 'A chip build (default: the last one of this project): state (running / done / failed), the step it is at, and when finished the figures (cells, die, fastest clock, slack, power), the error count of every check (DRC, LVS, antenna, density), the problems in plain words, the errors of a failed build, and the paths of the GDS, netlist and picture on this PC. wait_seconds waits for it to finish.', input_schema: { type: 'object', properties: { id: { type: 'string' }, wait_seconds: { type: 'number', description: 'wait up to this long for the build to finish (max 50)' } } } },
+  { name: 'chip_cancel', description: 'Stop the running chip build.', input_schema: { type: 'object', properties: { id: { type: 'string' } } } },
 ];
 // every tool takes `project`: the call works on that project (it becomes the current one) — no guessing after a restart
 const PROJECT_ARG = { type: 'string', description: 'Project id (or exact name) this call works on; it becomes the current project. Pass it in every call.' };
@@ -437,7 +447,7 @@ const makeTools = () => [...EXTRA, ...Engine.TOOLS.filter(t => !EXTRA.some(x => 
   .map(t => NO_PROJECT_ARG.has(t.name) ? t : Object.assign({}, t, { input_schema: Object.assign({}, t.input_schema, { properties: Object.assign({ project: PROJECT_ARG }, t.input_schema.properties || {}) }) }));
 // tools that need no project at all
 let TOOLS = makeTools();
-const NO_PROJECT = new Set(['compare_firmware_pins', 'search_parts', 'web_search', 'web_fetch', 'list_my_parts', 'enclosure_script_help', 'list_batteries']);
+const NO_PROJECT = new Set(['chip_status', 'chip_setup', 'chip_cancel', 'compare_firmware_pins', 'search_parts', 'web_search', 'web_fetch', 'list_my_parts', 'enclosure_script_help', 'list_batteries']);
 let RO = new Set(Engine.TOOLS.filter(t => t.ro).map(t => t.name));
 
 // the code this server runs vs. the files on disk: an update while it runs is not in its tool list — say so
@@ -467,6 +477,44 @@ async function otherDbHint() {
     return other ? ` There is another database at ${path.join(other, 'projects.db')}: if the project is there, the server is on the wrong one — restart it with CP_DATA_DIR=${other}.` : '';
   } catch { return ''; }
 }
+// ---------- ChipPilot: the chip design of the project, simulation and builds (they run in the app: /api/chip-tools) ----------
+const ChipPilot = createRequire(import.meta.url)('../js/chippilot.js');
+async function chipApi(op, body) {
+  const r = await fetch(BASE + '/api/chip-tools/' + op, { method: 'POST', headers: Object.assign({ 'content-type': 'application/json', 'X-CircuitPilot-App': '1' }, headers), body: JSON.stringify(body || {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || (r.status === 404 ? 'This CircuitPilot server has no chip tools (update the app)' : 'chip tools: ' + r.statusText));
+  return j;
+}
+// the chip settings of the loaded project (as the ChipPilot window keeps them in the design)
+function chipCfg() {
+  const c = Object.assign({ files: {}, top: '', clock: '', period: 20, pdk: 'sky130A', util: 40, die: '', last: '', kind: 'core', drive: 16, blocks: [], extra: '' }, JSON.parse(JSON.stringify((Model.S.pilots && Model.S.pilots.chip) || {})));
+  if (!c.files || typeof c.files !== 'object') c.files = {};
+  return c;
+}
+function chipView(c) {
+  const mods = ChipPilot.modules(ChipPilot.designOnly(c.files)), top = mods.find(m => m.name === c.top), tb = ChipPilot.benchOf(c.files, c.top);
+  const out = { top: c.top || null, clock: c.clock || null, period_ns: +c.period, process: c.pdk, build: c.kind, modules: mods.map(m => m.name), testbench: tb ? tb.file : null,
+    ports: top ? top.ports.map(p => `${p.dir} ${p.width ? p.width + ' ' : ''}${p.name}`) : [], findings: Object.keys(c.files).length ? ChipPilot.check(c).map(i => `${i.level}: ${i.text}`) : ['no Verilog yet: chip_set_design'] };
+  if (c.kind === 'chip' && top) { const ch = ChipPilot.makeChip(top, { pdk: c.pdk, clock: c.clock || '', drive: c.drive }); if (ch.errors.length) out.findings.push(...ch.errors.map(e => 'error: ' + e)); else out.chip = { pads: ch.signals + ch.supplies, signal_pads: ch.signals, analog_pads: ch.analog, supply_pads: ch.supplies, die_um: ch.die, pad_ring: ch.pads }; }
+  if (!tb && Object.keys(c.files).length) out.findings.push(`note: no testbench (${c.top || 'design'}_tb.v), so chip_simulate cannot run`);
+  return out;
+}
+async function chipJob(id, waitS = 0) {
+  let j = await chipApi('job', { id, metrics: 1, tail: 3000 });
+  for (const end = Date.now() + waitS * 1000; j.state === 'running' && Date.now() < end;) { await new Promise(r => setTimeout(r, 2500)); j = await chipApi('job', { id, metrics: 1, tail: 3000 }); }
+  const p = ChipPilot.progress(j), out = { id, state: j.state, kind: j.to ? 'check (synthesis only)' : j.full ? 'full chip' : 'core block', top: j.top, process: j.pdk, seconds: j.seconds };
+  if (j.state === 'running') return Object.assign(out, { step: p.label, percent: Math.round(p.done * 100), next: 'chip_job {wait_seconds: 50} until state is done or failed' });
+  const s = ChipPilot.summary(j.metrics, j);
+  if (j.state === 'done') {
+    Object.assign(out, { cells: s.cells, cell_area_um2: s.cellArea, die_um: s.w ? [+s.w.toFixed(2), +s.h.toFixed(2)] : null, pads: j.pads || undefined, fastest_clock_MHz: s.fmax ? +s.fmax.toFixed(1) : null, setup_slack_ns: s.setup, hold_slack_ns: s.hold, power_W: s.power, wire_length_um: s.wire,
+      checks: Object.fromEntries([['magic_drc', s.drc], ['klayout_drc', s.kdrc], ['routing', s.routeDrc], ['lvs', s.lvs], ['antenna', s.antenna], ['klayout_antenna', s.kantenna], ['density', s.density], ['xor', s.xor], ['setup_paths', s.setupViol], ['hold_paths', s.holdViol]].filter(c => c[1] != null)),
+      clean: j.to ? undefined : s.clean, problems: s.problems, cells_used: j.cells, warnings: (j.warnings || []).slice(0, 8) });
+    out.files = {};
+    for (const k of j.files || []) { try { out.files[k] = (await chipApi('file', { id, kind: k, path_only: true })).path; } catch { } }
+  } else Object.assign(out, { step: j.step, error: String(j.error || '').slice(-3000), log: String(j.log || '').slice(-1500) });
+  return out;
+}
+
 async function callTool(name, input = {}) {
   if (input.project != null && input.project !== '' && !NO_PROJECT_ARG.has(name)) {
     const ref = input.project; input = Object.assign({}, input); delete input.project;
@@ -647,6 +695,52 @@ async function callTool(name, input = {}) {
       await api('PUT', '/api/projects/' + tgt.id, JSON.parse(Model.snapshot()));
       return Object.assign({ from: src, to: tgt.id, to_name: tgt.name, note_current: 'The current project is still ' + src }, r);
     }
+    case 'chip_status': { const st = await chipApi('status'); let runs = []; try { runs = (await chipApi('runs')).runs.slice(0, 8); } catch { } return { ready: st.ready, how: st.how || null, setting_up: st.setting_up, progress_percent: st.setting_up ? st.progress : undefined, need: st.need === 'wsl' ? 'Windows has WSL switched off: the user must press "Turn on WSL" in ChipPilot (administrator rights) and restart the PC' : undefined, error: st.error || undefined, log: st.setting_up || st.error ? String(st.log || '').split('\n').slice(-4).join('\n') : undefined, building: st.busy ? st.job : null, builds: runs, next: st.ready ? 'chip_set_design, chip_simulate, chip_build' : st.setting_up ? 'chip_status again in a minute' : 'chip_setup' }; }
+    case 'chip_setup': { const st = await chipApi('setup'); return { setting_up: st.setting_up, ready: st.ready, error: st.error || undefined, next: 'chip_status until ready is true (the download is 1.5 GB)' }; }
+    case 'chip_cancel': await chipApi('cancel', input.id ? { id: String(input.id) } : {}); return { cancelled: true };
+    case 'chip_get_design': return withProject(() => { const c = chipCfg(); return Object.assign(chipView(c), { files: c.files }); }, false);
+    case 'chip_set_design': return withProject(() => {
+      const c = chipCfg(), files = input.replace_all ? {} : Object.assign({}, c.files);
+      for (const [n, t] of Object.entries(input.files || {})) { const name = String(n).replace(/[^\w.-]/g, '_'); if (t == null) delete files[name]; else files[/\.(v|sv|vh|svh)$/i.test(name) ? name : name + '.v'] = String(t); }
+      if (!Object.keys(files).length) throw new Error('give at least one Verilog file in files');
+      c.files = files;
+      if (input.top != null) c.top = String(input.top);
+      if (input.clock != null) c.clock = String(input.clock) || null;
+      if (input.period_ns > 0) c.period = +input.period_ns;
+      if (input.process) { if (!['sky130A', 'gf180mcuD', 'ihp-sg13g2'].includes(input.process)) throw new Error('process: sky130A, gf180mcuD or ihp-sg13g2'); c.pdk = input.process; }
+      if (input.build) { c.kind = input.build === 'chip' ? 'chip' : 'core'; if (c.kind === 'chip' && !ChipPilot.PADS[c.pdk]) c.pdk = 'ihp-sg13g2'; }
+      if (input.pad_drive_mA) c.drive = +input.pad_drive_mA;
+      const mods = ChipPilot.modules(ChipPilot.designOnly(c.files));
+      if (!mods.some(m => m.name === c.top)) { c.top = (mods.find(m => m.top) || mods[0] || { name: '' }).name; if (input.clock == null) c.clock = ''; }
+      const top = mods.find(m => m.name === c.top);
+      if (top && !c.clock && c.clock !== null && input.clock == null) c.clock = ChipPilot.guessClock(top.ports);
+      Model.mutate(() => { if (!Model.S.pilots) Model.S.pilots = {}; Model.S.pilots.chip = c; });
+      return Object.assign({ saved: Object.keys(c.files) }, chipView(c));
+    });
+    case 'chip_simulate': {
+      const c = await withProject(() => chipCfg(), false), tb = ChipPilot.benchOf(c.files, c.top);
+      if (!tb) throw new Error(`The design has no testbench: add a file named ${c.top || 'design'}_tb.v with chip_set_design`);
+      const r = await chipApi('sim', { files: c.files, top: tb.top, seconds: input.seconds });
+      const v = ChipPilot.verdict(r);
+      return { passed: !!v.pass, failed: !!v.bad, verdict: v.text, testbench: tb.file, seconds: r.seconds, output: String(r.output || '').slice(-8000), signals: r.waves ? r.waves.signals.map(s => s.name + (s.width > 1 ? `[${s.width}]` : '')) : [] };
+    }
+    case 'chip_build': {
+      const pid = await ensureProject(), c = await withProject(() => chipCfg(), false), files = ChipPilot.designOnly(c.files);
+      const bad = ChipPilot.check(c).filter(i => i.level === 'error'); if (bad.length) throw new Error('The design cannot be built yet: ' + bad.map(i => i.text).join(' '));
+      const mod = ChipPilot.modules(files).find(m => m.name === c.top), full = c.kind === 'chip' && !input.check_only;
+      const chip = full ? ChipPilot.makeChip(mod, { pdk: c.pdk, clock: c.clock || '', drive: c.drive }) : null;
+      if (chip && chip.errors.length) throw new Error(chip.errors.join(' '));
+      let extra = {}; try { extra = String(c.extra || '').trim() ? JSON.parse(c.extra) : {}; } catch { }
+      const mac = ChipPilot.macros(c.blocks, !!chip); if (Object.keys(mac.macros).length) extra = Object.assign({ MACROS: mac.macros }, extra);
+      const die = /^\s*([\d.]+)\s*[x×,* ]\s*([\d.]+)\s*$/i.exec(c.die || '');
+      const r = await chipApi('build', { files, top: c.top, clock: c.clock || '', period: +c.period || 20, pdk: c.pdk === 'own' ? c.ownPdk : c.pdk, util: +c.util || 40, die: die && c.kind === 'core' ? [+die[1], +die[2]] : null, to: input.check_only ? 'synth' : '', name: c.top,
+        chip: chip ? { verilog: chip.verilog, sdc: chip.sdc, pads: chip.pads, die: chip.die, core: chip.core, clockPort: chip.clockPort, clockNet: chip.clockNet } : null, flow: c.kind === 'mine' && !input.check_only ? 'Chip' : '', magic_drc: !!(input.magic_drc || c.magicDrc),
+        own: c.pdk === 'own' ? { root: c.ownRoot, pdk: c.ownPdk, scl: c.ownScl, pad: c.ownPad } : null, folder: c.folder || '', extra });
+      await withProject(() => { const cc = chipCfg(); cc.last = r.id; Model.mutate(() => { if (!Model.S.pilots) Model.S.pilots = {}; Model.S.pilots.chip = cc; }); });
+      void pid;
+      return chipJob(r.id, 40);
+    }
+    case 'chip_job': { const id = input.id ? String(input.id) : (await withProject(() => chipCfg().last, false)); if (!id) throw new Error('No build yet: chip_build starts one'); return chipJob(id, Math.max(0, Math.min(50, +input.wait_seconds || 0))); }
     case 'compare_firmware_pins': {
       let list = [];
       if (input.match) { const q = String(input.match).toLowerCase(); list = (await api('GET', '/api/projects')).filter(p => (p.name || '').toLowerCase().includes(q)); }
@@ -895,6 +989,7 @@ JLCPCB: jlcpcb_parts gives live stock / price for LCSC parts; jlcpcb_quote uploa
 Draw single tracks yourself with add_track (pads "U1.3" + [x, y] corners, {x, y, via: true} to change layer; route_pcb keeps them), list them with get_tracks, delete with remove_tracks.
 Vias: add_via {near: "U2.9"} (a pad) or {near: [x, y], net} finds the closest legal spot itself (all clearances, hole to hole, edge, keep-outs, no via in pad) and, from a pad, adds the short track to it — prefer it over guessing x, y. When run_drc says "Net GND is not routed" on a board with GND pours (pads the pour cannot reach with the full clearance), or the EasyEDA export warns about pads reached only through thin pour copper: connect_pads_to_pour {net: "GND"} joins every cut-off pad group with a via to the other layer's pour; then run_drc.
 GitHub: save_to_github saves the open design (all: true: every design on this PC) to the user's GitHub repository, set up in the app's ⌥ GitHub dialog. Look at your work: view_design returns a screenshot (schematic, pcb, pcb_3d, enclosure) drawn by the CircuitPilot tab open in the browser. Check the result after changes and fix what looks wrong.
+Chip design (experimental): chip_status → chip_set_design (Verilog files and a testbench <top>_tb.v, kept with the project) → chip_simulate until it passes → chip_build {check_only: true} → chip_build → chip_job. build: "chip" makes a full chip with IO pads, bond pads and seal ring on IHP 130 nm. The user sees the same design in 🧭 Tools → ChipPilot.
 Datasheet: get_documentation / set_documentation write the product text of the Documentation tab (the user exports the PDF there). For a readable schematic run organize_schematic (parts next to the pins they connect to, GND down, supplies up, wires routed); auto_layout sparingly.`;
 
 // ---------- MCP over stdio (JSON-RPC 2.0, newline delimited) ----------

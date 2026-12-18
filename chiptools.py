@@ -1,12 +1,18 @@
 """ChipPilot (experimental): Verilog in, GDS out, on this PC.
 
-The work is done by LibreLane (the free RTL-to-GDS flow: Yosys, OpenROAD, Magic, Netgen, KLayout) in its own
-Docker image, with an open process (SkyWater 130 nm by default). Nothing of it is part of the app download: the
-first use pulls the image (1.5 GB to download, 5.5 GB on disk) and LibreLane then fetches the process files (about 1 GB) into a Docker
-volume. Every build is a folder in <data>/chip/runs/<id>/ with the sources, the log and the results.
+The work is done by LibreLane (the free RTL-to-GDS flow: Yosys, OpenROAD, Magic, Netgen, KLayout), with an open
+process (SkyWater 130 nm by default). Nothing of it is part of the app download. Set up fetches LibreLane's Linux
+image (1.5 GB to download, 5.5 GB on disk) and LibreLane then fetches the process files. Two ways to run it:
 
-    api("status")            {docker, engine, image, busy, job, runs_dir, log}
-    api("setup")             starts Docker Desktop if needed and pulls the image (progress in status().log)
+    wsl     Windows: the image becomes a private WSL instance ("CircuitPilot-Chip") in <data>/chip/wsl. The app
+            downloads it from the registry itself, so nothing else has to be installed. This is the default.
+    docker  Any system with Docker running: the same image as a container.
+
+Every build is a folder in <data>/chip/runs/<id>/ with the sources, the log and the results.
+
+    api("status")            {ready, how, wsl, distro, docker, engine, image, need, busy, job, runs_dir, log}
+    api("setup")             one step: downloads and installs everything (progress in status().log)
+    api("enable_wsl")        Windows without WSL: turns it on (asks for administrator rights; restart afterwards)
     api("build", {...})      starts a build -> {id}    files {name: text}, top, clock, period, util, pdk, to
     api("job", {id})         {state, step, steps, log, metrics, files, error}
     api("file", {id, kind})  {name, b64}    kind: gds | png | netlist | def | metrics | log
@@ -16,6 +22,7 @@ volume. Every build is a folder in <data>/chip/runs/<id>/ with the sources, the 
     api("remove", {id})
 """
 import base64
+import hashlib
 import json
 import os
 import re
@@ -23,11 +30,15 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.request
 
 DATA = os.environ.get("CP_DATA_DIR") or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "CircuitPilot")
 RUNS = os.path.join(DATA, "chip", "runs")
 IMAGE = os.environ.get("CP_CHIP_IMAGE") or "ghcr.io/librelane/librelane:3.0.17"
 PDK_VOLUME = "circuitpilot-pdk"
+DISTRO = os.environ.get("CP_CHIP_DISTRO") or "CircuitPilot-Chip"     # the private WSL instance
+WSL_DIR = os.path.join(DATA, "chip", "wsl")
+DOWNLOADS = os.path.join(DATA, "chip", "download")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PDKS = {"sky130A": "sky130_fd_sc_hd", "gf180mcuD": "gf180mcu_fd_sc_mcu7t5v0", "ihp-sg13g2": "sg13g2_stdcell"}
 STOP_AT = {"lint": "Verilator.Lint", "synth": "Yosys.Synthesis", "place": "OpenROAD.DetailedPlacement", "route": "OpenROAD.DetailedRouting"}
@@ -81,23 +92,271 @@ def _call(args, timeout=10):
         return -1, str(e)
 
 
+# ---------- the private WSL instance (Windows) ----------
+def _wsl_exe():
+    return shutil.which("wsl") if os.name == "nt" else ""
+
+
+def _wsl(args, timeout=20, stdin=None):
+    """(exit code, output) of a wsl.exe call; (-1, why) when it cannot run or does not answer"""
+    exe = _wsl_exe()
+    if not exe:
+        return -1, "WSL is not available"
+    try:
+        r = subprocess.run([exe] + args, stdin=stdin, capture_output=True, timeout=timeout, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+    except subprocess.TimeoutExpired:
+        return -1, "WSL does not answer"
+    except OSError as e:
+        return -1, str(e)
+    raw = (r.stdout or b"") + (r.stderr or b"")
+    text = raw.decode("utf-16-le", "replace") if raw[1:2] == b"\x00" else raw.decode("utf-8", "replace")
+    return r.returncode, text.replace("\x00", "")
+
+
+def _wsl_env():
+    """the image's own environment (PATH into /nix/store, certificates ...), saved at set-up"""
+    try:
+        with open(os.path.join(WSL_DIR, "env.json"), encoding="utf-8") as f:
+            return [e for e in json.load(f) if isinstance(e, str) and "=" in e]
+    except (OSError, ValueError):
+        return []
+
+
+def _q(text):
+    return "'" + str(text).replace("'", "'\\''") + "'"
+
+
+def _wsl_argv(script):
+    exports = "".join("export %s=%s; " % (e.split("=", 1)[0], _q(e.split("=", 1)[1])) for e in _wsl_env() if re.fullmatch(r"[A-Za-z_]\w*", e.split("=", 1)[0]) and not e.startswith("EDITOR="))
+    return [_wsl_exe(), "-d", DISTRO, "-u", "root", "--exec", "/bin/sh", "-c", exports + "export HOME=/root; " + script]
+
+
+def _mnt(path):
+    """D:\\chip\\runs -> /mnt/d/chip/runs, as the WSL instance sees a Windows folder"""
+    p = os.path.abspath(path)
+    m = re.match(r"^([A-Za-z]):[\\/]*(.*)$", p)
+    if not m:
+        raise ValueError(f"this folder must be on a drive of this PC (C:, D: ...): {path}")
+    return "/mnt/" + m.group(1).lower() + ("/" + m.group(2).replace("\\", "/") if m.group(2) else "")
+
+
+def _argv(name, mounts, cwd, script):
+    """the command that runs `script` (sh) in the tools' Linux, with Windows folders seen at fixed places:
+    mounts {"/work": folder, "/user": folder ...}. Read-only for everything but /work and /sim under Docker."""
+    if _engine()["how"] == "wsl":
+        links = "".join(f"rm -f {m}; ln -sfn {_q(_mnt(p))} {m}; " for m, p in mounts.items())
+        gone = "".join(f"rm -f {m}; " for m in ("/user", "/userpdk") if m not in mounts)
+        return _wsl_argv(f"{gone}{links}mkdir -p /pdk; cd {cwd} && {script}")
+    args = [_docker(), "run", "--rm", "--name", name, "-v", PDK_VOLUME + ":/pdk"]
+    for m, p in mounts.items():
+        args += ["-v", p + ":" + m + ("" if m in ("/work", "/sim") else ":ro")]
+    return args + ["-w", cwd, IMAGE, "sh", "-c", script]
+
+
 def _engine(fresh=False):
-    """{docker, engine, image}: what is ready. Asked at most every 4 s (the page polls)."""
+    """what is ready: {ready, how: "wsl" | "docker" | "", wsl, distro, docker, engine, image}. Asked at most every 4 s."""
     if not fresh and _cache["v"] and time.time() - _cache["t"] < 4:
         return _cache["v"]
-    v = {"docker": bool(_docker()), "engine": False, "image": False}
-    if v["docker"]:
+    v = {"docker": bool(_docker()), "engine": False, "image": False, "wsl": False, "distro": False, "how": "", "ready": False, "windows": os.name == "nt"}
+    if _wsl_exe():
+        rc, out = _wsl(["-l", "-q"], 10)
+        # WSL is there when it lists its instances, or (with none yet) when it reports its status or version
+        v["wsl"] = rc == 0 or _wsl(["--status"], 10)[0] == 0 or _wsl(["--version"], 10)[0] == 0
+        v["distro"] = rc == 0 and DISTRO.lower() in [l.strip().lower() for l in out.splitlines()] and bool(_wsl_env())
+    if v["distro"]:
+        v["how"] = "wsl"
+    elif v["docker"]:
         v["engine"] = _call(["version", "--format", "{{.Server.Version}}"], 8)[0] == 0
         if v["engine"]:
             v["image"] = _call(["image", "inspect", "--format", "{{.Id}}", IMAGE], 8)[0] == 0
+            if v["image"]:
+                v["how"] = "docker"
+    v["ready"] = bool(v["how"])
+    # what set-up needs first: Windows without WSL (and without a working Docker) has to turn WSL on once
+    v["need"] = "" if v["ready"] or v["wsl"] or not v["windows"] else "wsl"
     _cache.update(t=time.time(), v=v)
     return v
 
 
 def status():
     j = _state["job"]
-    return dict(_engine(), setting_up=_state["setting_up"], error=_state["error"], log=_state["log"][-1500:], image_name=IMAGE,
+    return dict(_engine(), setting_up=_state["setting_up"], error=_state["error"], log=_state["log"][-1500:], image_name=IMAGE, progress=_state.get("progress") or 0,
                 busy=bool(j and _job_state(j) == "running"), job=j, runs_dir=RUNS, pdks=sorted(PDKS))
+
+
+def enable_wsl():
+    """Windows' Linux layer is off: `wsl --install --no-distribution` with administrator rights (Windows asks). A restart follows."""
+    if os.name != "nt":
+        raise ValueError("this is only needed on Windows")
+    subprocess.Popen(["powershell", "-NoProfile", "-Command", "Start-Process wsl.exe -ArgumentList '--install','--no-distribution' -Verb RunAs"], creationflags=NO_WINDOW, env=_env())
+    return {"ok": True, "note": "Allow the Windows prompt, wait until it finishes, restart the PC, then press Set up."}
+
+
+# a /bin/mount for the image, which has none: WSL calls it to attach the Windows drives (/mnt/c ...)
+WSL_MOUNT = r"""#!%s
+import ctypes, os, sys
+a = sys.argv[1:]
+if "-a" in a or not a:
+    sys.exit(0)
+t, o, pos, i = None, "", [], 0
+while i < len(a):
+    if a[i] == "-t" and i + 1 < len(a):
+        t = a[i + 1]; i += 2
+    elif a[i] == "-o" and i + 1 < len(a):
+        o = a[i + 1]; i += 2
+    elif a[i].startswith("-"):
+        i += 1
+    else:
+        pos.append(a[i]); i += 1
+if len(pos) < 2 or not t:
+    sys.exit(1)
+FLAGS = {"ro": 1, "nosuid": 2, "nodev": 4, "noexec": 8, "sync": 16, "remount": 32, "noatime": 1024, "nodiratime": 2048, "bind": 4096, "relatime": 1 << 21, "rw": 0, "defaults": 0, "suid": 0, "dev": 0, "exec": 0, "atime": 0}
+flags, data = 0, []
+for x in o.split(","):
+    if x in FLAGS:
+        flags |= FLAGS[x]
+    elif x:
+        data.append(x)
+libc = ctypes.CDLL(None, use_errno=True)
+os.makedirs(pos[1], exist_ok=True)
+if libc.mount(pos[0].encode(), pos[1].encode(), t.encode(), ctypes.c_ulong(flags), ",".join(data).encode()):
+    sys.stderr.write("mount %%s on %%s: %%s\n" %% (pos[0], pos[1], os.strerror(ctypes.get_errno())))
+    sys.exit(32)
+"""
+
+
+def _image_ref():
+    """("ghcr.io", "librelane/librelane", "3.0.17") of IMAGE"""
+    host, _, rest = IMAGE.partition("/")
+    repo, _, tag = rest.rpartition(":")
+    return host, repo, tag or "latest"
+
+
+def _registry(url, token="", rng=None, timeout=60):
+    h = {"Accept": "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json"}
+    if token:
+        h["Authorization"] = "Bearer " + token
+    if rng:
+        h["Range"] = rng
+    return urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=timeout)
+
+
+def _download(url, token, dest, size, digest, label):
+    """one layer of the image, resumed where an earlier try stopped, checked against its SHA-256"""
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    part = dest + ".part"
+    for attempt in range(40):
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if have >= size:
+            break
+        try:
+            r = _registry(url, token, f"bytes={have}-")
+            if have and r.status != 206:      # the server sent the whole file again
+                have = 0
+            last = 0
+            with open(part, "ab" if have else "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    have += len(chunk)
+                    if time.time() - last > 1:
+                        last = time.time()
+                        _state["progress"] = round(have / size * 100, 1)
+                        _state["log"] = f"{label}: {have / 1e6:,.0f} of {size / 1e6:,.0f} MB ({have / size * 100:.0f} %)\n"
+        except Exception as e:      # a dropped connection: go on from what is there
+            _log(f"\n(connection lost, trying again: {str(e)[:80]})\n")
+            time.sleep(min(20, 2 + attempt))
+    if not os.path.exists(part) or os.path.getsize(part) != size:
+        raise RuntimeError("the download did not finish; check the internet connection and press Set up again (it continues where it stopped)")
+    _state["log"] = f"{label}: checking the download…\n"
+    h = hashlib.sha256()
+    with open(part, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 22), b""):
+            h.update(chunk)
+    if "sha256:" + h.hexdigest() != digest:
+        os.remove(part)
+        raise RuntimeError("the download was damaged on the way; press Set up again")
+    os.replace(part, dest)
+
+
+def _merge_layers(files, dest, total):
+    """The image's layers as one tar: Windows imports only a complete Linux file system. Later layers win, as in the image."""
+    import tarfile
+    done = last = 0
+    with tarfile.open(dest, "w|", format=tarfile.PAX_FORMAT) as out:
+        for path in files:
+            with tarfile.open(path, "r|gz") as src:
+                for m in src:
+                    base = os.path.basename(m.name)
+                    if base.startswith(".wh."):          # a layer's "deleted here" marker: nothing to carry over
+                        continue
+                    out.addfile(m, src.extractfile(m) if m.isreg() else None)
+                    done += m.size
+                    if time.time() - last > 1:
+                        last = time.time()
+                        _state["progress"] = round(min(99, done / max(1, total) * 100), 1)
+                        _state["log"] = f"Unpacking the chip tools: {done / 1e6:,.0f} MB\n"
+
+
+def _setup_wsl():
+    """The image from its registry into a private WSL instance. No Docker and no other program is needed."""
+    import platform
+    host, repo, tag = _image_ref()
+    _log("Asking the registry for the chip tools…\n")
+    token = json.loads(_registry(f"https://{host}/token?scope=repository:{repo}:pull&service={host}").read()).get("token", "")
+    man = json.loads(_registry(f"https://{host}/v2/{repo}/manifests/{tag}", token).read())
+    if "manifests" in man:
+        arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "amd64"
+        d = next((m["digest"] for m in man["manifests"] if (m.get("platform") or {}).get("architecture") == arch), None)
+        if not d:
+            raise RuntimeError(f"the chip tools are not published for this kind of PC ({arch})")
+        man = json.loads(_registry(f"https://{host}/v2/{repo}/manifests/{d}", token).read())
+    cfg = json.loads(_registry(f"https://{host}/v2/{repo}/blobs/{man['config']['digest']}", token).read())
+    layers = man["layers"]
+    need = sum(l["size"] for l in layers) * 9      # the download, the unpacked file and the installed disk, for a while together
+    free = shutil.disk_usage(os.path.dirname(os.path.abspath(DATA)) if not os.path.isdir(DATA) else DATA).free
+    if free < need:
+        raise RuntimeError(f"not enough free disk space: about {need / 1e9:.0f} GB are needed, {free / 1e9:.0f} GB are free")
+    files = []
+    for n, l in enumerate(layers):
+        dest = os.path.join(DOWNLOADS, l["digest"].split(":")[1][:24] + ".tar.gz")
+        if not os.path.exists(dest):
+            _download(f"https://{host}/v2/{repo}/blobs/{l['digest']}", token, dest, l["size"], l["digest"], f"Downloading the chip tools ({n + 1} of {len(layers)})")
+        files.append(dest)
+    rootfs = os.path.join(DOWNLOADS, "rootfs.tar")
+    _state["progress"] = 0
+    _merge_layers(files, rootfs, sum(l["size"] for l in layers) * 3.7)
+    _state["progress"] = 100
+    _state["log"] = "Installing the chip tools (a few minutes)…\n"
+    _wsl(["--unregister", DISTRO], 120)          # a half-made one from an earlier try
+    shutil.rmtree(WSL_DIR, ignore_errors=True)
+    os.makedirs(WSL_DIR, exist_ok=True)
+    rc, out = _wsl(["--import", DISTRO, WSL_DIR, rootfs, "--version", "2"], 3600)
+    try:
+        os.remove(rootfs)
+    except OSError:
+        pass
+    if rc != 0:
+        why = [l.strip() for l in out.splitlines() if l.strip() and "Removing leading" not in l]
+        raise RuntimeError("Windows could not install the tools: " + " ".join(why[-2:])[:300])
+    with open(os.path.join(WSL_DIR, "env.json"), "w", encoding="utf-8") as f:
+        json.dump((cfg.get("config") or {}).get("Env") or [], f)
+    rc, out = _wsl(_wsl_argv("which python3")[1:], 120)
+    py = next((l.strip() for l in out.splitlines() if l.strip().startswith("/") and l.strip().endswith("python3")), "")
+    if not py:
+        raise RuntimeError("the installed tools do not start: " + out.strip()[-300:])
+    script = "cat > /bin/mount && chmod 755 /bin/mount && printf '[interop]\\nappendWindowsPath=false\\n[automount]\\nenabled=true\\n' > /etc/wsl.conf && mkdir -p /pdk"
+    r = subprocess.run(_wsl_argv(script), input=(WSL_MOUNT % py).encode(), capture_output=True, timeout=120, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+    if r.returncode != 0:
+        raise RuntimeError("the tools could not be prepared")
+    _wsl(["-t", DISTRO], 60)                      # start again, so that the drives are attached
+    rc, out = _wsl(_wsl_argv("librelane --version 2>&1 | head -1; ls /mnt | head -30")[1:], 180)
+    if "LibreLane" not in out:
+        raise RuntimeError("the installed tools do not start: " + out.strip()[-300:])
+    shutil.rmtree(DOWNLOADS, ignore_errors=True)
+    _log((next((l for l in out.splitlines() if "LibreLane" in l), "") or "LibreLane") + " is installed.\n")
 
 
 def _docker_desktop_running():
@@ -129,41 +388,55 @@ def _clear_stale_sockets():
         pass
 
 
+def _setup_docker():
+    if not _engine(True)["engine"]:
+        exe = _desktop()
+        if not exe:
+            raise RuntimeError("Docker is not running. Start Docker, then press Set up again.")
+        _clear_stale_sockets()
+        _log("Starting Docker Desktop…\n")
+        subprocess.Popen([exe], creationflags=NO_WINDOW, env=_env())
+        end = time.time() + 240
+        while time.time() < end and not _engine(True)["engine"]:
+            time.sleep(4)
+        if not _engine(True)["engine"]:
+            raise RuntimeError("Docker Desktop did not start. Open it on this PC, wait until it says it is running, then press Set up again.")
+    if not _engine(True)["image"]:
+        _log(f"Downloading {IMAGE} (1.5 GB, once; Docker then unpacks it, which takes some minutes more)…\n")
+        p = subprocess.Popen([_docker(), "pull", IMAGE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                             errors="replace", creationflags=NO_WINDOW, env=_env())
+        for line in p.stdout:
+            _log(line)
+        if p.wait():
+            raise RuntimeError("the download failed (see the log); check the internet connection and try again")
+
+
 def _setup():
     try:
-        if not _engine(True)["engine"]:
-            exe = _desktop()
-            if not exe:
-                raise RuntimeError("Docker Desktop is not installed. Install it from docker.com, start it once, then press Set up again.")
-            _clear_stale_sockets()
-            _log("Starting Docker Desktop…\n")
-            subprocess.Popen([exe], creationflags=NO_WINDOW, env=_env())
-            end = time.time() + 240
-            while time.time() < end and not _engine(True)["engine"]:
-                time.sleep(4)
-            if not _engine(True)["engine"]:
-                raise RuntimeError("Docker Desktop did not start. Open it on this PC, wait until it says it is running, then press Set up again.")
-        if not _engine(True)["image"]:
-            _log(f"Downloading {IMAGE} (1.5 GB, once; Docker then unpacks it, which takes some minutes more)…\n")
-            p = subprocess.Popen([_docker(), "pull", IMAGE], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                 errors="replace", creationflags=NO_WINDOW, env=_env())
-            for line in p.stdout:
-                _log(line)
-            if p.wait():
-                raise RuntimeError("the download failed (see the log); check the internet connection and try again")
+        e = _engine(True)
+        if not e["ready"]:
+            if e["wsl"]:
+                _setup_wsl()                      # Windows: everything by itself
+            elif e["docker"]:
+                _setup_docker()
+            elif e["windows"]:
+                raise RuntimeError("Windows' Linux layer (WSL) is switched off on this PC. Press Turn on WSL, allow the Windows prompt, restart the PC, then press Set up.")
+            else:
+                raise RuntimeError("Install Docker (docker.com) and start it, then press Set up again.")
         _log("Ready.\n")
     except Exception as e:
         _state["error"] = str(e)
         _log(f"\n{e}\n")
     finally:
         _state["setting_up"] = False
+        _state["progress"] = 0
         _cache["t"] = 0
 
 
 def setup():
     with _lock:
         if not _state["setting_up"]:
-            _state.update(setting_up=True, error="", log="")
+            _state.update(setting_up=True, error="", log="", progress=0)
             threading.Thread(target=_setup, daemon=True).start()
     return status()
 
@@ -387,8 +660,7 @@ def build(b):
         raise ValueError("name the top module")
     if top not in tops:
         raise ValueError(f"there is no module '{top}' in the Verilog" + (f" (found: {', '.join(tops[:8])})" if tops else ""))
-    e = _engine(True)
-    if not (e["engine"] and e["image"]):
+    if not _engine(True)["ready"]:
         raise ValueError("the chip tools are not set up yet: press Set up first")
     with _lock:
         j = _state["job"]
@@ -431,17 +703,16 @@ def build(b):
         _set_meta(jid, id=jid, state="running", top=cfg["DESIGN_NAME"], core=top, chip=bool(chip), full=full, pdk=pdk, own=bool(own), to=to, started=time.time(),
                   name=str(b.get("name") or top)[:80], clock=cfg.get("CLOCK_PORT") or "", period=cfg.get("CLOCK_PERIOD") or 0,
                   pads=sum(len(cfg.get("PAD_" + x) or []) for x in ("SOUTH", "EAST", "NORTH", "WEST")))
-        mounts = ["-v", d + ":/work", "-v", PDK_VOLUME + ":/pdk"]
+        mounts = {"/work": d}
         if own:
-            mounts += ["-v", own["root"] + ":/userpdk:ro"]
+            mounts["/userpdk"] = own["root"]
             flow_args = ["--pdk-root", "/userpdk", "--manual-pdk", "--pdk", pdk] + (["--scl", own["scl"]] if own.get("scl") else []) + (["--pad", own["pad"]] if own.get("pad") else [])
         else:
             flow_args = ["--pdk-root", "/pdk", "--pdk", pdk, "--scl", PDKS[pdk]]
         if folder:
-            mounts += ["-v", folder + ":/user:ro"]
+            mounts["/user"] = folder
         flow_args += ["--run-tag", "run", "--overwrite"] + (["--to", STOP_AT[to]] if to else []) + ["config.json"]
-        args = [_docker(), "run", "--rm", "--name", "cp-chip-" + jid] + mounts + ["-w", "/work", IMAGE]
-        args += ["sh", "-c", prelude + "librelane " + " ".join(flow_args)] if prelude else ["librelane"] + flow_args
+        args = _argv("cp-chip-" + jid, mounts, "/work", prelude + "librelane " + " ".join(flow_args))
         log = open(os.path.join(d, "log.txt"), "w", encoding="utf-8", errors="replace")
         p = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW, env=_env())
         _state.update(job=jid, proc=p)
@@ -574,8 +845,10 @@ def file(b):
     p = _find(str(b.get("id") or ""), str(b.get("kind") or ""))
     if not p or not os.path.isfile(p):
         raise ValueError("this build has no such file")
-    if os.path.getsize(p) > MAX_FILE:
+    if os.path.getsize(p) > MAX_FILE and not b.get("path_only"):
         raise ValueError(f"the file is too large to send ({os.path.getsize(p) // 1_000_000} MB); it is at {p}")
+    if b.get("path_only"):
+        return {"name": os.path.basename(p), "path": p, "size": os.path.getsize(p)}
     with open(p, "rb") as f:
         return {"name": os.path.basename(p), "path": p, "b64": base64.b64encode(f.read()).decode()}
 
@@ -584,7 +857,10 @@ def cancel(b=None):
     jid = str((b or {}).get("id") or _state["job"] or "")
     if jid and _job_state(jid) == "running":
         _set_meta(jid, state="cancelled", finished=time.time())
-        _call(["kill", "cp-chip-" + jid], 15)
+        if _engine()["how"] == "wsl":
+            _wsl(["-t", DISTRO], 60)              # stops everything in the private instance
+        else:
+            _call(["kill", "cp-chip-" + jid], 15)
         p = _state["proc"]
         if p and p.poll() is None:
             try:
@@ -683,8 +959,7 @@ def sim(b):
     tb = str(b.get("top") or "").strip()
     if not re.fullmatch(r"[A-Za-z_][\w$]*", tb):
         raise ValueError("name the testbench module")
-    e = _engine(True)
-    if not (e["engine"] and e["image"]):
+    if not _engine(True)["ready"]:
         raise ValueError("the chip tools are not set up yet: press Set up first")
     limit = max(5, min(120, int(b.get("seconds") or 30)))
     if not _sim_lock.acquire(blocking=False):
@@ -702,10 +977,16 @@ def sim(b):
                 names.append("src/" + n)
         t0 = time.time()
         cmd = "iverilog -g2012 -Wall -Wno-timescale -I src -s %s -o sim.vvp %s 2>&1 && timeout %d vvp -n sim.vvp 2>&1; rc=$?; echo; echo \"[exit $rc]\"" % (tb, " ".join(names), limit)
-        code, out = _call(["run", "--rm", "--name", "cp-chip-sim", "-v", d + ":/work", "-w", "/work", IMAGE, "sh", "-c", cmd], limit + 40)
-        if code == -1:
-            _call(["kill", "cp-chip-sim"], 10)
-            raise ValueError("the simulation did not finish in time" if "answer" in out else out)
+        try:
+            r = subprocess.run(_argv("cp-chip-sim", {"/sim": d}, "/sim", cmd), capture_output=True, timeout=limit + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+            out = ((r.stdout or b"") + (r.stderr or b"")).decode("utf-8", "replace")
+        except subprocess.TimeoutExpired:
+            if _engine()["how"] == "docker":
+                _call(["kill", "cp-chip-sim"], 10)
+            raise ValueError("the simulation did not finish in time")
+        except OSError as e:
+            raise ValueError(str(e))
+        out = "\n".join(l for l in out.splitlines() if not l.startswith(("wsl: ", "<3>WSL")))
         out = _plain(out)
         m = re.search(r"\[exit (\d+)\]\s*$", out)
         rc = int(m.group(1)) if m else 1
@@ -727,6 +1008,8 @@ def api(op, body=None):
         return status()
     if op == "setup":
         return setup()
+    if op == "enable_wsl":
+        return enable_wsl()
     if op == "build":
         return build(b)
     if op == "job":

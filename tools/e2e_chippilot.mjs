@@ -61,10 +61,10 @@ try {
   ok((await text('#cpIssues')).trim() === '', 'no findings on the example');
   ok(!!(await ev(`Model.S.pilots && Model.S.pilots.chip && Model.S.pilots.chip.files['adder.v']`)), 'the Verilog is kept in the design');
   const st = await ev(`fetch('/api/chip-tools/status', { method: 'POST', headers: { 'X-CircuitPilot-App': '1', 'Content-Type': 'application/json' }, body: '{}' }).then(r => r.json())`);
-  ok(typeof st.docker === 'boolean' && typeof st.engine === 'boolean', 'the server reports the chip tools: docker ' + st.docker + ', engine ' + st.engine + ', image ' + st.image);
+  ok(typeof st.ready === 'boolean' && typeof st.wsl === 'boolean', 'the server reports the chip tools: ready ' + st.ready + ' (' + (st.how || 'not set up') + '), WSL ' + st.wsl + ', Docker ' + st.docker);
   const no = await ev(`fetch('/api/chip-tools/status', { method: 'POST', body: '{}' }).then(r => r.status)`);
   ok(no === 403, 'other pages cannot call the chip tools (' + no + ')');
-  if (!(st.engine && st.image)) await until(`/Set up the chip tools/i.test(document.querySelector('#cpSetup').innerText)`, 'the set-up card', 12000).then(() => ok(true, 'not set up: the tool says how to set up'), () => ok(false, 'not set up: the tool says how to set up'));
+  if (!(st.ready)) await until(`/Set up the chip tools/i.test(document.querySelector('#cpSetup').innerText)`, 'the set-up card', 12000).then(() => ok(true, 'not set up: the tool says how to set up'), () => ok(false, 'not set up: the tool says how to set up'));
   // full chip: pad ring, own process, own blocks
   await ev(`(() => { const s = document.querySelector('#cpSample'); s.value = 'counter'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(600);
   await ev(`(() => { const s = document.querySelector('#cpKind'); s.value = 'chip'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(600);
@@ -79,7 +79,7 @@ try {
   await ev(`(() => { const s = document.querySelector('#cpKind'); s.value = 'core'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(300);
   await ev(`(() => { for (const [id, v] of [['cpOwnRoot', 'D:\\\\no\\\\such\\\\pdk'], ['cpOwnPdk', 'mypdk']]) { const i = document.querySelector('#' + id); i.value = v; i.dispatchEvent(new Event('change', { bubbles: true })); } })()`); await sleep(500);
   ok((await ev(`Model.S.pilots.chip.ownPdk`)) === 'mypdk' && !/own process/.test(await text('#cpIssues')), 'the own process is kept with the design');
-  if (st.engine && st.image) {
+  if (st.ready) {
     const r = await ev(`fetch('/api/chip-tools/build', { method: 'POST', headers: { 'X-CircuitPilot-App': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ files: { 'a.v': 'module a (input x, output y); assign y = x; endmodule' }, top: 'a', own: { root: 'D:\\\\no\\\\such\\\\pdk', pdk: 'mypdk' } }) }).then(r => r.json())`);
     ok(/does not exist/.test(r.error || ''), 'a process folder that is not on the PC is refused: ' + (r.error || JSON.stringify(r)).slice(0, 80));
   }
@@ -120,7 +120,7 @@ try {
       await ev(`document.querySelector('#cpView').scrollIntoView()`); await sleep(800); await shot('chip-4-result');
     }
   }
-  if ((BUILD || process.argv.includes('--sim')) && st.engine && st.image) {
+  if ((BUILD || process.argv.includes('--sim')) && st.ready) {
     console.log('Simulation (counter testbench, Icarus Verilog)');
     await ev(`(() => { const s = document.querySelector('#cpSample'); s.value = 'counter'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(1200);
     ok((await ev(`document.querySelectorAll('#cpTabs [data-f]').length`)) === 2 && (await ev(`document.querySelector('#cpTop').value`)) === 'counter', 'the counter example has a testbench, and the top stays counter');
@@ -146,7 +146,30 @@ try {
     so = await text('#cpSimOut');
     ok(/Finished\./.test(so) && /done at/.test(so) && /signals over/.test(so), 'the generated testbench runs: ' + so.split('\n').slice(1, 3).join(' | ').slice(0, 120));
   }
-  if (BUILD && st.engine && st.image) {
+  if ((BUILD || process.argv.includes('--sim')) && st.ready) {
+    console.log('AI assistant (a scripted model, the real simulator)');
+    const tog = fix => `module tog (\n    input  wire clk,\n    input  wire rst_n,\n    output reg  q\n);\n    always @(posedge clk or negedge rst_n) begin\n        if (!rst_n) q <= 1'b0;\n        else        q <= ${fix ? '~q' : 'q'};\n    end\nendmodule`;
+    const tb = `module tog_tb;\n    reg clk = 0, rst_n = 0; wire q;\n    tog dut (.clk(clk), .rst_n(rst_n), .q(q));\n    always #10 clk = ~clk;\n    initial begin\n        $dumpfile("waves.vcd"); $dumpvars(0, tog_tb);\n        #45 rst_n = 1;\n        @(negedge clk);\n        if (q === 1'b1) $display("PASS: q toggled"); else $display("FAIL: q = %b", q);\n        $finish;\n    end\nendmodule`;
+    const replies = [
+      `I wrote a toggle flip-flop and a testbench.\n\n=== FILE: tog.v ===\n${tog(false)}\n=== END ===\n=== FILE: tog_tb.v ===\n${tb}\n=== END ===\nTOP: tog\nCLOCK: clk\nPERIOD: 10\nNEXT: simulate`,
+      `The register kept its value instead of inverting it. Fixed.\n\n=== FILE: tog.v ===\n${tog(true)}\n=== END ===\nNEXT: simulate`,
+      `The testbench passes now. Say "build" when you want the layout.\nNEXT: ask`];
+    await ev(`(() => { window.__ai = []; const replies = ${JSON.stringify(replies)}; AI.modelReady = () => true; AI.currentModel = () => ({ label: 'test model' }); AI.complete = async (sys, prompt) => { window.__ai.push({ sys, prompt }); return replies[Math.min(window.__ai.length - 1, replies.length - 1)]; }; Pilots.close(); Pilots.open('chip'); })()`);
+    await until(`!!document.querySelector('#cpAsk')`, 'the chat box'); await sleep(1500);
+    ok(/test model/.test(await text('#cpChatCard')) && /Tell the assistant/.test(await text('#cpChat')), 'the chat box shows the model and an invitation');
+    await ev(`(() => { document.querySelector('#cpAsk').value = 'Make a flip-flop that toggles every clock'; document.querySelector('#cpSend').click(); })()`);
+    await until(`/passes now/.test(document.querySelector('#cpChat').innerText) && document.querySelector('#cpStop').classList.contains('hidden')`, 'the assistant to finish', 120000);
+    const ai = await ev(`window.__ai.map(x => ({ sys: x.sys.length, prompt: x.prompt }))`);
+    ok(ai.length === 3, 'three turns: write, fix, report (' + ai.length + ')');
+    if (process.argv.includes('--debug')) console.log(ai[1].prompt.slice(-1200));
+    ok(/USER:\nMake a flip-flop that toggles every clock/.test(ai[0].prompt) && /simulation and build are available/.test(ai[0].prompt) && ai[0].sys > 1500, 'the first request carries the wish, the files and the rules');
+    ok(/SIMULATION RESULT: The testbench reports a failure/.test(ai[1].prompt) && /FAIL: q = 0/.test(ai[1].prompt) && /q <= q;/.test(ai[1].prompt), 'the failure and the current files go back to the assistant');
+    ok(/SIMULATION RESULT: Passed/.test(ai[2].prompt) && /q <= ~q;/.test(ai[2].prompt), 'after the fix the pass goes back');
+    ok(/q <= ~q;/.test(await ev(`Model.S.pilots.chip.files['tog.v']`)) && (await ev(`Model.S.pilots.chip.top`)) === 'tog' && (await ev(`Model.S.pilots.chip.period`)) === 10, 'the files and settings it wrote are in the design');
+    ok(/Passed\./.test(await text('#cpSimOut')) && /wrote tog\.v, tog_tb\.v/.test(await text('#cpChat')), 'the simulation result is on the page');
+    await ev(`document.querySelector('#cpChatCard').scrollIntoView()`); await sleep(400); await shot('chip-2c-assistant');
+  }
+  if (BUILD && st.ready) {
     console.log('Build (counter, SkyWater 130 nm)');
     await ev(`(() => { const s = document.querySelector('#cpSample'); s.value = 'counter'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(1200);
     ok(!(await ev(`document.querySelector('#cpBuild').disabled`)), 'the Build button is ready');

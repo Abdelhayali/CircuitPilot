@@ -7,6 +7,11 @@ const GdsView = (() => {
   const SKY130 = { '64/20': ['nwell', '#5a6a3a', 0], '65/20': ['diff', '#c8a24a', 0], '65/44': ['tap', '#b48a3a', 0], '66/20': ['poly', '#e0483e', 1], '66/44': ['licon', '#9a9a9a', 0], '67/20': ['li1', '#c58a4f', 1], '67/44': ['mcon', '#cfcfcf', 0],
     '68/20': ['met1', '#4f8bff', 1], '68/44': ['via', '#dfe6ff', 0], '69/20': ['met2', '#e56fd0', 1], '69/44': ['via2', '#ffd9f6', 0], '70/20': ['met3', '#3ecf8e', 1], '70/44': ['via3', '#d4ffe9', 0], '71/20': ['met4', '#f0b429', 1], '71/44': ['via4', '#fff0c2', 0], '72/20': ['met5', '#b07cff', 1],
     '93/44': ['nsdm', '#666', 0], '94/20': ['psdm', '#666', 0], '95/20': ['hvtp', '#666', 0], '78/44': ['hvi', '#666', 0], '81/4': ['cell area', '#555', 0], '235/4': ['outline', '#8a94a6', 1], '236/0': ['cell outline', '#555', 0], '122/16': ['pad', '#aaa', 0] };
+  // IHP SG13G2: drawing layers are datatype 0; pins 2, fill 22, text 25 are named after their layer and hidden at first
+  const SG13 = { '1/0': ['Activ', '#c8a24a', 0], '5/0': ['GatPoly', '#e0483e', 1], '6/0': ['Cont', '#9a9a9a', 0], '7/0': ['nSD', '#666', 0], '14/0': ['pSD', '#666', 0], '31/0': ['NWell', '#5a6a3a', 0], '8/0': ['Metal1', '#4f8bff', 1], '19/0': ['Via1', '#dfe6ff', 0],
+    '10/0': ['Metal2', '#e56fd0', 1], '29/0': ['Via2', '#ffd9f6', 0], '30/0': ['Metal3', '#3ecf8e', 1], '49/0': ['Via3', '#d4ffe9', 0], '50/0': ['Metal4', '#f0b429', 1], '66/0': ['Via4', '#fff0c2', 0], '67/0': ['Metal5', '#2cc5d2', 1], '125/0': ['TopVia1', '#cfefff', 0],
+    '126/0': ['TopMetal1', '#ff8f4a', 1], '133/0': ['TopVia2', '#ffe1cc', 0], '134/0': ['TopMetal2', '#b07cff', 1], '9/0': ['Passiv (pad opening)', '#e8e8e8', 1], '39/0': ['EdgeSeal', '#8a94a6', 1], '189/0': ['outline', '#8a94a6', 1], '189/4': ['outline', '#8a94a6', 1], '46/0': ['ThickGateOx', '#666', 0], '41/0': ['dfpad', '#777', 0] };
+  const SG13_DT = { 2: ' pin', 22: ' fill', 23: ' no fill', 25: ' text', 1: ' label', 4: ' boundary', 29: ' slit' };
   const PALETTE = ['#4f8bff', '#e56fd0', '#3ecf8e', '#f0b429', '#b07cff', '#2cc5d2', '#ff8f4a', '#e0483e', '#9aa6b5', '#c58a4f'];
 
   // 8-byte GDS real: sign, exponent (base 16, excess 64), 56-bit fraction
@@ -95,19 +100,26 @@ const GdsView = (() => {
     const t = (r.angle || 0) * Math.PI / 180, cs = Math.round(Math.cos(t) * 1e9) / 1e9, sn = Math.round(Math.sin(t) * 1e9) / 1e9, m = r.mag || 1, f = r.mirror ? -1 : 1;
     return [m * cs, m * sn, -m * sn * f, m * cs * f];
   }
-  // sky130 also writes pins (datatype 16) and labels (5) on the layer numbers of its metals: named, hidden at first
-  function layerInfo(key, i) {
+  // which process a file is from, by its layer numbers
+  const techOf = layers => layers.includes('134/0') || layers.includes('126/0') || (layers.includes('8/0') && layers.includes('5/0')) ? 'sg13' : layers.includes('68/20') || layers.includes('67/20') ? 'sky130' : '';
+  // [name, colour, shown at first] of a layer. Pins, labels and fill are named after their layer and hidden at first.
+  function layerInfo(key, i, tech) {
+    const [l, d] = key.split('/');
+    if (tech === 'sg13') {
+      if (SG13[key]) return SG13[key];
+      const base = SG13[l + '/0'];
+      return base ? [base[0] + (SG13_DT[d] || ' /' + d), base[1], 0] : [key, PALETTE[i % PALETTE.length], 0];
+    }
     if (SKY130[key]) return SKY130[key];
-    const [l, d] = key.split('/'), base = SKY130[l + '/20'];
+    const base = SKY130[l + '/20'];
     if (base && (d === '16' || d === '5')) return [base[0] + (d === '16' ? ' pin' : ' label'), base[1], 0];
-    return [key, PALETTE[i % PALETTE.length], 1];
+    return [key, PALETTE[i % PALETTE.length], tech ? 0 : 1];
   }
 
   // draws into el: a canvas, a row of layer switches and a readout. Returns { destroy, fit }.
   function mount(el, gds, o = {}) {
-    const names = {}; gds.layers.forEach((k, i) => { names[k] = layerInfo(k, i); });
-    const known = gds.layers.some(k => SKY130[k]) && gds.layers.includes('68/20');
-    const on = {}; for (const k of gds.layers) on[k] = known ? !!names[k][2] : true;
+    const tech = techOf(gds.layers), names = {}; gds.layers.forEach((k, i) => { names[k] = layerInfo(k, i, tech); });
+    const on = {}; for (const k of gds.layers) on[k] = !!names[k][2];
     el.innerHTML = `<div style="position:relative"><canvas style="width:100%;height:${o.height || 460}px;display:block;background:#0b0d12;border:1px solid var(--line);border-radius:6px;touch-action:none;cursor:grab"></canvas>
       <div class="gv-info small" style="position:absolute;left:8px;bottom:6px;color:#aab;pointer-events:none"></div>
       <div style="position:absolute;right:8px;top:6px;display:flex;gap:4px"><button class="gv-fit" title="Show the whole layout">Fit</button><button class="gv-in">+</button><button class="gv-out">−</button></div></div>
@@ -194,6 +206,6 @@ const GdsView = (() => {
     fit();
     return { fit, destroy() { dead = true; if (ro) ro.disconnect(); cancelAnimationFrame(raf); el.innerHTML = ''; }, layers: on };
   }
-  return { parse, mount, matrix, real8 };
+  return { parse, mount, matrix, real8, techOf, layerInfo };
 })();
 if (typeof module !== 'undefined') module.exports = GdsView;

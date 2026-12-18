@@ -51,5 +51,9 @@ const g2 = G.parse(new Uint8Array([...recs.slice(0, cut), 0, 4, 7, 0, 0, 4, 4, 0
 ok(JSON.stringify(g2.cells.get('top').bbox) === '[-200,-1200,5710,5600]', 'box from references ' + g2.cells.get('top').bbox);
 ok(G.parse(new Uint8Array(recs.slice(0, cut + 9)).buffer).cells.size === 2, 'a cut-off file keeps what was read');
 ok(G.parse(new ArrayBuffer(0)).top === '' && G.parse(new Uint8Array([0, 6, 0, 2, 2, 88]).buffer).cells.size === 0, 'empty and header-only files');
+// layer names by process
+ok(G.techOf(['8/0', '10/0', '134/0']) === 'sg13' && G.techOf(['67/20', '68/20']) === 'sky130' && G.techOf(['1/0', '2/0']) === '', 'the process of a file');
+ok(G.layerInfo('134/0', 0, 'sg13')[0] === 'TopMetal2' && G.layerInfo('8/22', 0, 'sg13')[0] === 'Metal1 fill' && G.layerInfo('8/22', 0, 'sg13')[2] === 0 && G.layerInfo('10/2', 0, 'sg13')[0] === 'Metal2 pin', 'IHP layers, fill and pins');
+ok(G.layerInfo('68/20', 0, 'sky130')[0] === 'met1' && G.layerInfo('68/16', 0, 'sky130')[0] === 'met1 pin' && G.layerInfo('3/0', 2, '')[2] === 1, 'sky130 layers; unknown files show every layer');
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

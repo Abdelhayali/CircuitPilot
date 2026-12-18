@@ -27,7 +27,7 @@ await new Promise(r => ws.addEventListener('open', r));
 ws.addEventListener('message', e => {
   const m = JSON.parse(e.data);
   if (m.id && wait.has(m.id)) { wait.get(m.id)(m); wait.delete(m.id); }
-  if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+  if (m.method === 'Runtime.exceptionThrown') { const d = m.params.exceptionDetails; errors.push((d.exception?.description || d.text) + ' @ ' + (d.url || '') + ':' + d.lineNumber + ':' + d.columnNumber); }
   if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value || a.description).join(' '));
 });
 const send = (method, params = {}) => { const n = ++id; ws.send(JSON.stringify({ id: n, method, params })); return new Promise(r => wait.set(n, r)); };
@@ -65,6 +65,34 @@ try {
   const no = await ev(`fetch('/api/chip-tools/status', { method: 'POST', body: '{}' }).then(r => r.status)`);
   ok(no === 403, 'other pages cannot call the chip tools (' + no + ')');
   if (!(st.engine && st.image)) await until(`/Set up the chip tools/i.test(document.querySelector('#cpSetup').innerText)`, 'the set-up card', 12000).then(() => ok(true, 'not set up: the tool says how to set up'), () => ok(false, 'not set up: the tool says how to set up'));
+  // full chip: pad ring, own process, own blocks
+  await ev(`(() => { const s = document.querySelector('#cpSample'); s.value = 'counter'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(600);
+  await ev(`(() => { const s = document.querySelector('#cpKind'); s.value = 'chip'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(600);
+  ok((await ev(`document.querySelector('#cpPdk').value`)) === 'ihp-sg13g2', 'Full chip switches to the process that has pads');
+  let note = await text('#cpChipNote');
+  ok(/16 pads/.test(note) && /12 digital/.test(note) && /4 supply/.test(note) && /1060 x 1060 µm/.test(note) && /seal ring/.test(note), 'the pad ring is described: ' + note.slice(0, 90));
+  ok(!!(await ev(`document.querySelector('#cpDrive')`)) && !(await ev(`document.querySelector('#cpUtil')`)), 'pad drive replaces fill and die');
+  await ev(`(() => { const a = document.querySelector('#cpCode'); a.value = a.value.replace('input  wire       en,', 'input  wire       en,\\n    inout  wire       vin,'); a.dispatchEvent(new Event('input')); })()`); await sleep(900);
+  note = await text('#cpChipNote'); ok(/17 pads/.test(note) && /1 analog/.test(note), 'an inout port becomes an analog pad: ' + note.slice(0, 60));
+  await ev(`(() => { const s = document.querySelector('#cpPdk'); s.value = 'own'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(500);
+  ok(!!(await ev(`document.querySelector('#cpOwnRoot')`)) && /folder and the name of your own process|IHP/.test(await text('#cpIssues')), 'My own process asks for its folder: ' + (await text('#cpIssues')).slice(0, 110).replace(/\n/g, ' | '));
+  await ev(`(() => { const s = document.querySelector('#cpKind'); s.value = 'core'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(300);
+  await ev(`(() => { for (const [id, v] of [['cpOwnRoot', 'D:\\\\no\\\\such\\\\pdk'], ['cpOwnPdk', 'mypdk']]) { const i = document.querySelector('#' + id); i.value = v; i.dispatchEvent(new Event('change', { bubbles: true })); } })()`); await sleep(500);
+  ok((await ev(`Model.S.pilots.chip.ownPdk`)) === 'mypdk' && !/own process/.test(await text('#cpIssues')), 'the own process is kept with the design');
+  if (st.engine && st.image) {
+    const r = await ev(`fetch('/api/chip-tools/build', { method: 'POST', headers: { 'X-CircuitPilot-App': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ files: { 'a.v': 'module a (input x, output y); assign y = x; endmodule' }, top: 'a', own: { root: 'D:\\\\no\\\\such\\\\pdk', pdk: 'mypdk' } }) }).then(r => r.json())`);
+    ok(/does not exist/.test(r.error || ''), 'a process folder that is not on the PC is refused: ' + (r.error || JSON.stringify(r)).slice(0, 80));
+  }
+  await ev(`document.querySelector('#cpAddBlock').click()`); await sleep(400);
+  ok((await ev(`document.querySelectorAll('#cpBlocks [data-blk]').length`)) === 1, 'Add a block opens a row');
+  await ev(`(() => { for (const [k, v] of [['name', 'my_adc'], ['gds', 'my_adc.gds'], ['lef', 'my_adc.lef'], ['inst', 'u_adc']]) { const i = document.querySelector('[data-bk="' + k + '"]'); i.value = v; i.dispatchEvent(new Event('change', { bubbles: true })); } })()`); await sleep(500);
+  ok(/My files folder/.test(await text('#cpIssues')), 'own blocks need the files folder');
+  await ev(`(() => { const i = document.querySelector('#cpExtra'); i.value = '{ bad'; i.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(400);
+  ok(/not valid JSON/.test(await text('#cpIssues')), 'broken extra settings are named');
+  await shot('chip-1b-own');
+  await ev(`(() => { document.querySelector('[data-bkdel]').click(); const i = document.querySelector('#cpExtra'); i.value = ''; i.dispatchEvent(new Event('change', { bubbles: true })); const s = document.querySelector('#cpPdk'); s.value = 'sky130A'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(500);
+  ok((await text('#cpIssues')).trim() === '', 'back to a plain core block: no findings');
+  await ev(`(() => { const s = document.querySelector('#cpSample'); s.value = 'alu'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(500);
   await shot('chip-1-editor');
   // the layout viewer on a small GDS made here
   await ev(`(() => {

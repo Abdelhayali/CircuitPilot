@@ -32,7 +32,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PDKS = {"sky130A": "sky130_fd_sc_hd", "gf180mcuD": "gf180mcu_fd_sc_mcu7t5v0", "ihp-sg13g2": "sg13g2_stdcell"}
 STOP_AT = {"lint": "Verilator.Lint", "synth": "Yosys.Synthesis", "place": "OpenROAD.DetailedPlacement", "route": "OpenROAD.DetailedRouting"}
 MAX_SRC = 2_000_000      # bytes of Verilog per build
-MAX_FILE = 40_000_000    # largest result file sent to the page
+MAX_FILE = 300_000_000   # largest result file sent to the page (a chip with pads is some 40 MB)
 
 _lock = threading.Lock()
 _state = {"setting_up": False, "log": "", "error": "", "job": None, "proc": None}
@@ -219,23 +219,146 @@ def top_modules(files):
     return [m for m in mods if m not in used] + [m for m in mods if m in used]
 
 
+BONDPAD_LEF = """VERSION 5.8 ;
+
+MACRO %(name)s
+  CLASS COVER ;
+  ORIGIN 0 0 ;
+  FOREIGN %(name)s 0 0 ;
+  SIZE %(size)s BY %(size)s ;
+  SYMMETRY X Y R90 ;
+  SITE sg13g2_ioSite ;
+  PIN pad
+    USE SIGNAL ;
+    PORT
+%(pins)s    END
+  END pad
+
+  OBS
+%(obs)s  END
+END %(name)s
+"""
+# moves the bond pad the PDK's generator made (centred on 0,0) so that its lower left corner is the origin, as its LEF says
+BONDPAD_PY = """import sys
+import klayout.db as k
+l = k.Layout()
+l.read(sys.argv[1])
+top = l.top_cell()
+b = top.bbox()
+top.transform(k.Trans(-b.left, -b.bottom))
+l.write(sys.argv[2])
+print("bond pad", top.name, top.dbbox())
+"""
+# what a full chip needs per process: the pad library, the bond pad and how it is made
+CHIP = {"ihp-sg13g2": {"pad": "sg13g2_io", "bond": "bondpad_70x70", "size": 70,
+                       "layers": ["Metal2", "Metal3", "Metal4", "Metal5", "TopMetal1", "TopMetal2"],
+                       "make": "export KLAYOUT_HOME=/pdk/ihp-sg13g2/libs.tech/klayout; klayout -n sg13g2 -zz "
+                               "-r /pdk/ihp-sg13g2/libs.tech/klayout/tech/scripts/bondpad.py -rd diameter=70.0 -rd shape=square "
+                               "-rd output=/work/ip/raw/bondpad_70x70.gds && python3 ip/mkbondpad.py ip/raw/bondpad_70x70.gds "
+                               "ip/bondpad_70x70.gds && unset KLAYOUT_HOME"}}
+NAME = r"[A-Za-z_][\w$]*"
+
+
+def _own(b):
+    """the user's own process: {root (a folder on this PC), pdk, scl, pad} or None"""
+    o = b.get("own")
+    if not isinstance(o, dict) or not str(o.get("root") or "").strip():
+        return None
+    root = os.path.abspath(os.path.expanduser(str(o["root"]).strip().strip('"')))
+    pdk = str(o.get("pdk") or "").strip()
+    if not os.path.isdir(root):
+        raise ValueError(f"the process folder does not exist on this PC: {root}")
+    if not re.fullmatch(r"[\w.+-]{1,60}", pdk):
+        raise ValueError("name the process (the folder inside your process folder, for example sky130A)")
+    if not os.path.isdir(os.path.join(root, pdk)):
+        raise ValueError(f"there is no folder '{pdk}' in {root}. The process folder is the one that holds it (the PDK root).")
+    out = {"root": root, "pdk": pdk}
+    for k in ("scl", "pad"):
+        v = str(o.get(k) or "").strip()
+        if v and not re.fullmatch(r"[\w.+-]{1,80}", v):
+            raise ValueError("the library name may only have letters, digits, _ . + -")
+        out[k] = v
+    return out
+
+
+def _folder(b):
+    """the user's own files (cells, IO, seal ring script ...): a folder on this PC, seen by the flow as /user"""
+    p = str(b.get("folder") or "").strip().strip('"')
+    if not p:
+        return ""
+    p = os.path.abspath(os.path.expanduser(p))
+    if not os.path.isdir(p):
+        raise ValueError(f"the files folder does not exist on this PC: {p}")
+    return p
+
+
 def _config(b, names):
-    pdk = b.get("pdk") if b.get("pdk") in PDKS else "sky130A"
+    own = _own(b)
+    pdk = own["pdk"] if own else b.get("pdk") if b.get("pdk") in PDKS else "sky130A"
     cfg = {"DESIGN_NAME": b["top"], "VERILOG_FILES": ["dir::src/" + n for n in names]}
     clock = str(b.get("clock") or "").strip()
-    if clock:
-        cfg["CLOCK_PORT"] = clock
-        cfg["CLOCK_PERIOD"] = max(0.2, min(10000.0, float(b.get("period") or 20)))
+    period = max(0.2, min(10000.0, float(b.get("period") or 20)))
+    chip = b.get("chip") if isinstance(b.get("chip"), dict) else None
+    flow = "Chip" if chip or b.get("flow") == "Chip" else ""
+    if chip:                                         # a pad ring made by the page around the design
+        if pdk not in CHIP or own:
+            raise ValueError("a generated pad ring is available on the IHP 130 nm process (ihp-sg13g2)")
+        pads = chip.get("pads") or {}
+        sides = {}
+        for side in ("south", "east", "north", "west"):
+            lst = pads.get(side)
+            if not isinstance(lst, list) or not lst or not all(isinstance(x, str) and re.fullmatch(NAME, x) for x in lst):
+                raise ValueError("the pad ring is not complete: every side needs at least one pad")
+            sides[side] = lst
+        die, core = chip.get("die"), chip.get("core")
+        if not (isinstance(die, list) and len(die) == 2 and isinstance(core, list) and len(core) == 4 and all(isinstance(x, (int, float)) and 0 <= x <= 20000 for x in die + core)):
+            raise ValueError("the die size of the chip is missing")
+        cp, cn = str(chip.get("clockPort") or ""), str(chip.get("clockNet") or "")
+        if (cp and not re.fullmatch(NAME, cp)) or (cn and not re.fullmatch(NAME + "/" + NAME, cn)):
+            raise ValueError("the clock of the chip is not a plain name")
+        c = CHIP[pdk]
+        cfg.update({
+            "DESIGN_NAME": "chip_top",
+            "PRIMARY_GDSII_STREAMOUT_TOOL": "klayout",
+            "PAD_SOUTH": sides["south"], "PAD_EAST": sides["east"], "PAD_NORTH": sides["north"], "PAD_WEST": sides["west"],
+            "PNR_SDC_FILE": "dir::chip_top.sdc", "SIGNOFF_SDC_FILE": "dir::chip_top.sdc", "FALLBACK_SDC": "dir::chip_top.sdc",
+            "VDD_NETS": ["VDD"], "GND_NETS": ["VSS"],
+            "FP_SIZING": "absolute", "DIE_AREA": [0, 0, die[0], die[1]], "CORE_AREA": core,
+            "GRT_ALLOW_CONGESTION": True,
+            "PDN_CORE_RING": True, "PDN_CORE_RING_VWIDTH": 15, "PDN_CORE_RING_HWIDTH": 15, "PDN_CORE_RING_VSPACING": 5, "PDN_CORE_RING_HSPACING": 5,
+            "PDN_CORE_RING_CONNECT_TO_PADS": True, "PDN_ENABLE_PINS": False,
+            "EXTRA_GDS": [f"dir::ip/{c['bond']}.gds"], "EXTRA_LEFS": [f"dir::ip/{c['bond']}.lef"], "IGNORE_DISCONNECTED_MODULES": [c["bond"]],
+            "MAGIC_EXT_UNIQUE": "notopports",       # several supply pads on one net
+            "CLOCK_PERIOD": period,
+        })
+        if cp:
+            cfg["CLOCK_PORT"], cfg["CLOCK_NET"] = cp, cn
+        else:
+            cfg["CLOCK_PORT"] = None
+        if b.get("density"):
+            cfg["PL_TARGET_DENSITY_PCT"] = max(5, min(90, int(float(b["density"]))))
     else:
-        cfg["CLOCK_PORT"] = None
-    die = b.get("die")
-    if isinstance(die, (list, tuple)) and len(die) == 2 and all(float(x) > 0 for x in die):   # [width, height] in µm
-        cfg["FP_SIZING"] = "absolute"
-        cfg["DIE_AREA"] = [0, 0, round(float(die[0]), 2), round(float(die[1]), 2)]
-    else:
-        cfg["FP_CORE_UTIL"] = max(5, min(80, int(float(b.get("util") or 40))))
+        if clock:
+            cfg["CLOCK_PORT"] = clock
+            cfg["CLOCK_PERIOD"] = period
+        else:
+            cfg["CLOCK_PORT"] = None
+        die = b.get("die")
+        if isinstance(die, (list, tuple)) and len(die) == 2 and all(float(x) > 0 for x in die):   # [width, height] in µm
+            cfg["FP_SIZING"] = "absolute"
+            cfg["DIE_AREA"] = [0, 0, round(float(die[0]), 2), round(float(die[1]), 2)]
+        else:
+            cfg["FP_CORE_UTIL"] = max(5, min(80, int(float(b.get("util") or 40))))
+    if flow:
+        # the checks stay on; the overlap check Magic reports falsely on pad rings is left out (as the PDK's template does)
+        # ... and the picture is taken after the seal ring and the fill, so that it shows the finished chip
+        cfg["meta"] = {"version": 3, "flow": "Chip", "substituting_steps": {"Checker.IllegalOverlap": None, "KLayout.Render": None, "+KLayout.Filler": "KLayout.Render"}}
+        if not b.get("magic_drc"):
+            # Magic's rule check takes very long on pad cells (over an hour on a small chip) and is not the foundry's deck:
+            # KLayout DRC is. It runs only when asked for.
+            cfg["meta"]["substituting_steps"].update({"Magic.DRC": None, "Checker.MagicDRC": None})
     extra = b.get("extra")
-    if isinstance(extra, dict):     # advanced: any LibreLane variable
+    if isinstance(extra, dict):     # advanced: any LibreLane variable (own cells, IO, seal ring script ...)
         for k, v in extra.items():
             if re.fullmatch(r"[A-Z][A-Z0-9_]{1,60}", str(k)) and k not in ("VERILOG_FILES", "DESIGN_NAME"):
                 cfg[k] = v
@@ -254,6 +377,10 @@ def build(b):
         clean[n] = str(text)
     if sum(len(t) for t in clean.values()) > MAX_SRC:
         raise ValueError("the Verilog is too large for this tool")
+    chip = b.get("chip") if isinstance(b.get("chip"), dict) else None
+    if chip:
+        if "chip_top.v" in clean or not isinstance(chip.get("verilog"), str) or "module chip_top" not in chip["verilog"]:
+            raise ValueError("the chip's top level (chip_top.v) is made by the tool: rename your own file")
     tops = top_modules(clean)
     top = str(b.get("top") or "").strip() or (tops[0] if tops else "")
     if not re.fullmatch(r"[A-Za-z_][\w$]*", top):
@@ -274,21 +401,47 @@ def build(b):
             jid = time.strftime("%Y%m%d-%H%M%S") + f"-{n}"
         d = os.path.join(RUNS, jid)
         os.makedirs(os.path.join(d, "src"))
+        if chip:
+            clean = dict({"chip_top.v": chip["verilog"]}, **clean)      # the pad ring first: it is the top
         sources = [n for n in clean if n.lower().endswith((".v", ".sv"))]
         for n, t in clean.items():
             with open(os.path.join(d, "src", n), "w", encoding="utf-8", newline="\n") as f:
                 f.write(t)
-        pdk, cfg = _config(dict(b, top=top), sources)
+        try:
+            pdk, cfg = _config(dict(b, top=top), sources)
+            own, folder = _own(b), _folder(b)
+        except Exception:
+            shutil.rmtree(d, ignore_errors=True)
+            raise
+        prelude = ""
+        if chip:
+            c = CHIP[pdk]
+            os.makedirs(os.path.join(d, "ip"))
+            rect = "".join(f"      LAYER {l} ;\n        RECT 0 0 {c['size']}.0 {c['size']}.0 ;\n" for l in c["layers"])
+            files_out = {"chip_top.sdc": str(chip.get("sdc") or ""), f"ip/{c['bond']}.lef": BONDPAD_LEF % {"name": c["bond"], "size": f"{c['size']}.0", "pins": rect, "obs": rect.replace("      LAYER", "    LAYER").replace("        RECT", "      RECT")},
+                         "ip/mkbondpad.py": BONDPAD_PY}
+            for n, t in files_out.items():
+                with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as f:
+                    f.write(t)
+            prelude = c["make"] + " && "
         with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=1)
         to = b.get("to") if b.get("to") in STOP_AT else ""
-        _set_meta(jid, id=jid, state="running", top=top, pdk=pdk, to=to, started=time.time(), name=str(b.get("name") or top)[:80],
-                  clock=cfg.get("CLOCK_PORT") or "", period=cfg.get("CLOCK_PERIOD") or 0)
-        args = [_docker(), "run", "--rm", "--name", "cp-chip-" + jid, "-v", d + ":/work", "-v", PDK_VOLUME + ":/pdk", "-w", "/work",
-                IMAGE, "librelane", "--pdk-root", "/pdk", "--pdk", pdk, "--scl", PDKS[pdk], "--run-tag", "run", "--overwrite"]
-        if to:
-            args += ["--to", STOP_AT[to]]
-        args.append("config.json")
+        full = cfg.get("meta", {}).get("flow") == "Chip"
+        _set_meta(jid, id=jid, state="running", top=cfg["DESIGN_NAME"], core=top, chip=bool(chip), full=full, pdk=pdk, own=bool(own), to=to, started=time.time(),
+                  name=str(b.get("name") or top)[:80], clock=cfg.get("CLOCK_PORT") or "", period=cfg.get("CLOCK_PERIOD") or 0,
+                  pads=sum(len(cfg.get("PAD_" + x) or []) for x in ("SOUTH", "EAST", "NORTH", "WEST")))
+        mounts = ["-v", d + ":/work", "-v", PDK_VOLUME + ":/pdk"]
+        if own:
+            mounts += ["-v", own["root"] + ":/userpdk:ro"]
+            flow_args = ["--pdk-root", "/userpdk", "--manual-pdk", "--pdk", pdk] + (["--scl", own["scl"]] if own.get("scl") else []) + (["--pad", own["pad"]] if own.get("pad") else [])
+        else:
+            flow_args = ["--pdk-root", "/pdk", "--pdk", pdk, "--scl", PDKS[pdk]]
+        if folder:
+            mounts += ["-v", folder + ":/user:ro"]
+        flow_args += ["--run-tag", "run", "--overwrite"] + (["--to", STOP_AT[to]] if to else []) + ["config.json"]
+        args = [_docker(), "run", "--rm", "--name", "cp-chip-" + jid] + mounts + ["-w", "/work", IMAGE]
+        args += ["sh", "-c", prelude + "librelane " + " ".join(flow_args)] if prelude else ["librelane"] + flow_args
         log = open(os.path.join(d, "log.txt"), "w", encoding="utf-8", errors="replace")
         p = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW, env=_env())
         _state.update(job=jid, proc=p)

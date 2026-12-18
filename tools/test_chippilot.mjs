@@ -73,5 +73,45 @@ eq(['dfrtp_2', 'dfxtp_1', 'a21oi_2', 'o2bb2a_2', 'nand3_2', 'clkbuf_4', 'inv_2',
 // real figures of a build (the counter on sky130A, 20 ns): stdcell count, die, fastest clock
 const real = C.summary({ design__instance__count: 141, design__instance__count__stdcell: 63, design__instance__area__stdcell: 680.653, design__die__bbox: '0.0 0.0 42.23 52.95', design__die__area: 2236.08, design__instance__utilization: 0.738128, timing__setup__ws: 11.894841, timing__hold__ws: 0.135183, power__total: 0.000158, route__wirelength: 1018, magic__drc_error__count: 0, klayout__drc_error__count: 0, design__lvs_error__count: 0, antenna__violating__nets: 0, design__xor_difference__count: 0 }, { period: 20 });
 ok(real.cells === 63 && real.clean && Math.abs(real.fmax - 123.38) < 0.01 && Math.abs(real.w - 42.23) < 1e-9, 'a real build: ' + real.cells + ' cells, ' + real.fmax.toFixed(1) + ' MHz');
+// ---------- a full chip: the pad ring around a design ----------
+const cmod = C.modules(C.designOnly(C.SAMPLES.counter.files))[0];
+const chip = C.makeChip(cmod, { pdk: 'ihp-sg13g2', clock: 'clk' });
+eq(chip.errors, [], 'the counter becomes a chip');
+ok(chip.signals === 12 && chip.supplies === 4 && chip.analog === 0, '12 signal pads and one set of supply pads');
+const allPads = [...chip.pads.south, ...chip.pads.east, ...chip.pads.north, ...chip.pads.west];
+ok(allPads.length === 16 && new Set(allPads).size === 16 && chip.pads.south[0] === 'pad_clk', 'every pad once, the clock first: ' + chip.pads.south);
+ok(['south', 'east', 'north', 'west'].every(s => chip.pads[s].length === 4), 'four pads per side');
+ok(['pad_vdd_0', 'pad_vss_0', 'pad_iovdd_0', 'pad_iovss_0'].every(p => allPads.includes(p)), 'core and IO supply pads');
+// the die holds the pads: two corners, the edge room and the pads of a side fit, and the core is inside the ring
+const PD = C.PADS['ihp-sg13g2'];
+ok(chip.die[0] === chip.die[1] && chip.die[0] % 10 === 0 && chip.die[0] - 2 * (PD.edge + PD.corner) >= 4 * PD.w, 'the pads fit on a side: die ' + chip.die[0]);
+ok(chip.core[0] === PD.edge + PD.h + PD.ring && chip.core[2] === chip.die[0] - chip.core[0] && chip.core[2] - chip.core[0] >= 200, 'the core is inside the pad ring: ' + chip.core);
+ok(chip.clockPort === 'clk_PAD' && chip.clockNet === 'pad_clk/p2c', 'the clock comes through its pad');
+const cv = chip.verilog;
+ok(/module chip_top \(/.test(cv) && /inout wire \[7:0\] count_PAD/.test(cv) && /sg13g2_IOPadIn pad_clk \(/.test(cv) && /\.p2c\(clk_core\), \.pad\(clk_PAD\)/.test(cv), 'input pads');
+ok(/sg13g2_IOPadOut16mA pad_count_7 \(/.test(cv) && /\.c2p\(count_core\[7\]\), \.pad\(count_PAD\[7\]\)/.test(cv) && /sg13g2_IOPadOut16mA pad_tc \(/.test(cv), 'output pads, one per bit');
+ok(/\(\* keep \*\) sg13g2_IOPadVdd pad_vdd_0/.test(cv) && /sg13g2_IOPadIOVss pad_iovss_0/.test(cv) && /\(\* keep \*\) counter i_core \(/.test(cv) && /\.count\(count_core\)/.test(cv), 'supply pads and the core');
+ok((cv.match(/`ifdef USE_POWER_PINS/g) || []).length === 17 && (cv.match(/`endif/g) || []).length === 17, 'power pins only when asked for');
+eq(C.modules({ 'chip_top.v': cv }).map(m => m.name), ['chip_top'], 'the chip top is one complete module');
+ok(/create_clock \[get_pins \{pad_clk\/p2c\}\]/.test(chip.sdc) && /set_input_delay -max \$io_delay .*\{rst_n_PAD\} \{en_PAD\}/.test(chip.sdc) && /set_output_delay .*\{count_PAD\[0\]\}.*\{tc_PAD\}/.test(chip.sdc) && !/\{clk_PAD\}/.test(chip.sdc), 'timing of the pins');
+ok(/Out30mA pad_tc/.test(C.makeChip(cmod, { pdk: 'ihp-sg13g2', clock: 'clk', drive: 30 }).verilog) && /Out16mA pad_tc/.test(C.makeChip(cmod, { pdk: 'ihp-sg13g2', clock: 'clk', drive: 7 }).verilog), 'pad drive');
+// many pins: more supply pads, a larger die
+const wide = C.makeChip(C.modules({ 'w.v': 'module wide (input clk, input [31:0] a, output [31:0] y); assign y = a; endmodule' })[0], { pdk: 'ihp-sg13g2', clock: 'clk' });
+ok(wide.signals === 65 && wide.supplies === 16 && wide.die[0] > chip.die[0] && [...wide.pads.south, ...wide.pads.east, ...wide.pads.north, ...wide.pads.west].length === 81, 'a wide design: ' + wide.die[0] + ' µm, ' + wide.supplies + ' supply pads');
+ok(wide.die[0] - 2 * (PD.edge + PD.corner) >= Math.max(...['south', 'east', 'north', 'west'].map(s => wide.pads[s].length)) * PD.w, 'the pads of the wide design fit');
+// an inout port is an analog pin
+const mixed = C.makeChip(C.modules({ 'm.v': 'module mixed (input clk, inout vin, inout [1:0] vref, output d); endmodule' })[0], { pdk: 'ihp-sg13g2', clock: 'clk' });
+ok(mixed.analog === 3 && /\(\* keep \*\) sg13g2_IOPadAnalog pad_vin \(/.test(mixed.verilog) && /\.padres\(vref_core\[1\]\), \.pad\(vref_PAD\[1\]\)/.test(mixed.verilog) && !/vin_PAD/.test(mixed.sdc), 'analog pads for inout ports');
+// what cannot become a chip
+ok(/IHP/.test(C.makeChip(cmod, { pdk: 'sky130A' }).errors[0]), 'no pad ring on sky130');
+ok(/parameter/.test(C.makeChip(C.modules({ 'p.v': 'module p #(parameter W = 4) (input [W-1:0] a, output y); endmodule' })[0], { pdk: 'ihp-sg13g2' }).errors[0]), 'a width with a parameter');
+ok(/Rename/.test(C.makeChip(C.modules({ 'c.v': 'module chip_top (input a, output y); endmodule' })[0], { pdk: 'ihp-sg13g2' }).errors[0]), 'a design called chip_top');
+ok(/no ports/.test(C.makeChip(C.modules({ 'c.v': 'module e; endmodule' })[0], { pdk: 'ihp-sg13g2' }).errors[0]), 'no ports');
+ok(!C.makeChip(C.modules({ 'c.v': 'module comb (input a, output y); assign y = a; endmodule' })[0], { pdk: 'ihp-sg13g2' }).clockPort, 'a chip without a clock');
+// own blocks
+const mb = C.macros([{ name: 'my_adc', gds: 'adc\\my_adc.gds', lef: './my_adc.lef', inst: 'u_adc', x: 400, y: 420.5 }, { name: 'my_adc', gds: 'x', lef: 'y', inst: 'u_adc2', x: 0, y: 0, rot: 'E' }, {}], true);
+eq(mb, { macros: { my_adc: { gds: ['/user/adc/my_adc.gds'], lef: ['/user/my_adc.lef'], instances: { 'i_core.u_adc': { location: [400, 420.5], orientation: 'N' }, 'i_core.u_adc2': { location: [0, 0], orientation: 'E' } } } }, errors: [] }, 'own blocks become MACROS');
+eq(Object.keys(C.macros([{ name: 'ram', gds: 'pdk_dir::libs.ref/x.gds', lef: '/user/r.lef', inst: 'u_ram' }], false).macros.ram.instances), ['u_ram'], 'in a core block the instance is not inside i_core');
+ok(C.macros([{ name: 'bad name', gds: 'a', lef: 'b', inst: 'u' }]).errors.length === 1 && C.macros([{ name: 'a', gds: 'a', inst: 'u' }]).errors.length === 1 && C.macros([{ name: 'a', gds: 'a', lef: 'b', inst: '' }]).errors.length === 1, 'incomplete blocks are named');
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

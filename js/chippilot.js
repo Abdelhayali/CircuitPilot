@@ -205,6 +205,112 @@ endmodule
     return out;
   }
 
+  // ---------- the full chip: a pad ring around the design ----------
+  // Pad libraries of the processes that have one in this flow. w, h: pad cell; corner: corner cell; edge: room kept
+  // between the pads and the die edge (bond pads and seal ring); ring: room between the pads and the core.
+  const PADS = {
+    'ihp-sg13g2': { lib: 'sg13g2_io', w: 80, h: 180, corner: 180, edge: 140, ring: 45, bond: 'bondpad_70x70',
+      in: 'sg13g2_IOPadIn', out: d => `sg13g2_IOPadOut${d}mA`, drives: [4, 16, 30], drive: 16, vdd: 'sg13g2_IOPadVdd', vss: 'sg13g2_IOPadVss', iovdd: 'sg13g2_IOPadIOVdd', iovss: 'sg13g2_IOPadIOVss',
+      analog: 'sg13g2_IOPadAnalog', pin: { pad: 'pad', toCore: 'p2c', fromCore: 'c2p', analog: 'padres' }, power: [['iovdd', 'IOVDD'], ['iovss', 'IOVSS'], ['vdd', 'VDD'], ['vss', 'VSS']], core: '1.2 V', io: '3.3 V' },
+  };
+  // The chip around a module: { top, verilog, sdc, pads: { south, east, north, west }, die: [w, h], core: [x0, y0, x1, y1], list, errors }
+  // One input or output pad per pin, core and IO supply pads (one set per 20 signal pads), in a square ring.
+  function makeChip(mod, o = {}) {
+    const P = PADS[o.pdk], errors = [];
+    if (!P) return { errors: ['A full chip with pads is available on the IHP 130 nm process. On the other processes this tool builds the core block only.'] };
+    const sig = [];
+    for (const p of mod.ports) {
+      const m = /\[\s*(\d+)\s*:\s*(\d+)\s*\]/.exec(p.width || '');
+      if (p.width && !m) { errors.push(`The width of "${p.name}" (${p.width}) uses a parameter. A chip needs a fixed number of pins: write the numbers.`); continue; }
+      const hi = m ? Math.max(+m[1], +m[2]) : 0, lo = m ? Math.min(+m[1], +m[2]) : 0;
+      for (let b = lo; b <= hi; b++) sig.push({ port: p.name, bit: m ? b : null, dir: p.dir, inst: 'pad_' + p.name + (m ? '_' + b : ''), kind: p.dir === 'input' ? 'in' : p.dir === 'inout' ? 'analog' : 'out' });   // an inout port is an analog pin
+    }
+    if (/^(chip_top|bondpad)/.test(mod.name)) errors.push(`Rename the module "${mod.name}": the chip around it is called chip_top.`);
+    if (!sig.length && !errors.length) errors.push('The design has no ports, so the chip would have no pins.');
+    if (errors.length) return { errors };
+    const drive = P.drives.includes(+o.drive) ? +o.drive : P.drive, sets = Math.max(1, Math.ceil(sig.length / 20)), power = [];
+    for (let i = 0; i < sets; i++) for (const k of ['vdd', 'vss', 'iovdd', 'iovss']) power.push({ inst: `pad_${k}_${i}`, kind: k });
+    // the clock first, then the signals in port order, the supply pads spread evenly between them
+    const clk = sig.findIndex(s => s.port === o.clock); if (clk > 0) sig.unshift(sig.splice(clk, 1)[0]);
+    const total = sig.length + power.length, list = [], step = total / power.length;
+    let si = 0, pi = 0;
+    for (let i = 0; i < total; i++) { if (pi < power.length && i >= Math.floor(step * pi + step / 2)) list.push(power[pi++]); else if (si < sig.length) list.push(sig[si++]); else list.push(power[pi++]); }
+    const per = Math.ceil(total / 4), side = Math.max(Math.ceil((2 * (P.edge + P.corner) + per * (P.w + 10) + 60) / 10) * 10, +o.minDie || 0), names = ['south', 'east', 'north', 'west'], pads = {};
+    names.forEach((n, k) => { pads[n] = list.slice(k * per, (k + 1) * per).map(x => x.inst); });
+    for (const n of names) if (!pads[n].length) { const from = names.find(x => pads[x].length > 1); pads[n] = [pads[from].pop()]; }      // every side needs a pad
+    const off = P.edge + P.h + P.ring, core = [off, off, side - off, side - off];
+    const pw = '`ifdef USE_POWER_PINS\n        ' + P.power.map(([pin, net]) => `.${pin}(${net})`).join(', '), groups = {};
+    for (const s of sig) (groups[s.port] = groups[s.port] || []).push(s);
+    const decl = (n, g) => (g[0].bit === null ? '' : `[${Math.max(...g.map(x => x.bit))}:${Math.min(...g.map(x => x.bit))}] `) + n, ref = (n, s) => n + (s.bit === null ? '' : `[${s.bit}]`);
+    const verilog = `// The chip around "${mod.name}": one pad per pin, supply pads, made by ChipPilot. Edit the design, not this file.
+\`default_nettype none
+module chip_top (
+\`ifdef USE_POWER_PINS
+    inout wire IOVDD, inout wire IOVSS, inout wire VDD, inout wire VSS,
+\`endif
+${Object.entries(groups).map(([n, g]) => `    inout wire ${decl(n + '_PAD', g)}`).join(',\n')}
+);
+${Object.entries(groups).map(([n, g]) => `    wire ${decl(n + '_core', g)};`).join('\n')}
+
+    // supply pads: core (${P.core}) and IO ring (${P.io})
+${power.map(p => `    (* keep *) ${P[p.kind]} ${p.inst} (
+${pw}
+\`endif
+    );`).join('\n')}
+
+    // signal pads
+${sig.map(s => `    ${s.kind === 'analog' ? '(* keep *) ' + P.analog : s.kind === 'in' ? P.in : P.out(drive)} ${s.inst} (
+${pw},
+\`endif
+        .${s.kind === 'analog' ? P.pin.analog : s.kind === 'in' ? P.pin.toCore : P.pin.fromCore}(${ref(s.port + '_core', s)}), .${P.pin.pad}(${ref(s.port + '_PAD', s)})
+    );`).join('\n')}
+
+    (* keep *) ${mod.name} i_core (
+${Object.keys(groups).map(n => `        .${n}(${n}_core)`).join(',\n')}
+    );
+endmodule
+\`default_nettype wire
+`;
+    const ports = d => sig.filter(s => s.dir === d && s.port !== o.clock).map(s => ref(s.port + '_PAD', s)).map(x => '{' + x + '}').join(' ');
+    const sdc = `# Timing of the chip's pins, made by ChipPilot
+current_design $::env(DESIGN_NAME)
+set_units -time ns
+${o.clock ? `create_clock [get_pins {pad_${o.clock}/${P.pin.toCore}}] -name clk -period $::env(CLOCK_PERIOD)` : 'create_clock -name clk -period $::env(CLOCK_PERIOD)'}
+set clocks [get_clocks clk]
+set io_delay [expr $::env(CLOCK_PERIOD) * $::env(IO_DELAY_CONSTRAINT) / 100]
+${ports('input') ? `set_input_delay -min 0 -clock $clocks [get_ports [list ${ports('input')}]]\nset_input_delay -max $io_delay -clock $clocks [get_ports [list ${ports('input')}]]` : ''}
+${ports('output') ? `set_output_delay $io_delay -clock $clocks [get_ports [list ${ports('output')}]]\nset_load [expr $::env(OUTPUT_CAP_LOAD) / 1000.0] [get_ports [list ${ports('output')}]]` : ''}
+set_max_fanout $::env(MAX_FANOUT_CONSTRAINT) [current_design]
+if { [info exists ::env(MAX_TRANSITION_CONSTRAINT)] } { set_max_transition $::env(MAX_TRANSITION_CONSTRAINT) [current_design] }
+if { [info exists ::env(MAX_CAPACITANCE_CONSTRAINT)] } { set_max_capacitance $::env(MAX_CAPACITANCE_CONSTRAINT) [current_design] }
+set_clock_uncertainty $::env(CLOCK_UNCERTAINTY_CONSTRAINT) $clocks
+set_clock_transition $::env(CLOCK_TRANSITION_CONSTRAINT) $clocks
+set_timing_derate -early [expr 1 - [expr $::env(TIME_DERATING_CONSTRAINT) / 100]]
+set_timing_derate -late [expr 1 + [expr $::env(TIME_DERATING_CONSTRAINT) / 100]]
+${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
+`;
+    return { errors, top: 'chip_top', verilog, sdc, pads, die: [side, side], core, list, signals: sig.length, analog: sig.filter(s => s.kind === 'analog').length, supplies: power.length, drive, lib: P.lib, bond: P.bond,
+      clockPort: o.clock ? o.clock + '_PAD' : '', clockNet: o.clock ? `pad_${o.clock}/${P.pin.toCore}` : '' };
+  }
+
+  // The user's own blocks (an analog block drawn elsewhere, a memory...): [{ name, gds, lef, inst, x, y, rot }] → LibreLane's MACROS.
+  // gds and lef are file names in "My files folder" (seen by the flow as /user). In a full chip the design sits in i_core.
+  function macros(list, chip) {
+    const out = {}, errors = [];
+    for (const b of list || []) {
+      if (!b || !(b.name || b.gds || b.lef)) continue;
+      const path = f => /^(\/|pdk_dir::|dir::)/.test(f) ? f : '/user/' + String(f).replace(/^[.\\/]+/, '').replace(/\\/g, '/');
+      if (!/^[A-Za-z_][\w$]*$/.test(b.name || '')) { errors.push('An own block needs the name of its module.'); continue; }
+      if (!b.gds || !b.lef) { errors.push(`The block "${b.name}" needs its GDS and its LEF file.`); continue; }
+      const m = out[b.name] = out[b.name] || { gds: [path(b.gds)], lef: [path(b.lef)], instances: {} };
+      if (b.lib) m.lib = { '*': [path(b.lib)] };
+      if (b.spice) m.spice = [path(b.spice)];
+      if (!/^[A-Za-z_][\w$.\[\]]*$/.test(b.inst || '')) { errors.push(`Give the instance name of "${b.name}" as written in your Verilog (for example u_adc).`); continue; }
+      m.instances[(chip ? 'i_core.' : '') + b.inst] = { location: [+b.x || 0, +b.y || 0], orientation: ['N', 'S', 'E', 'W', 'FN', 'FS', 'FE', 'FW'].includes(b.rot) ? b.rot : 'N' };
+    }
+    return { macros: out, errors };
+  }
+
   // ---------- results ----------
   const num = (m, ...keys) => { for (const k of keys) { const v = m && m[k]; if (typeof v === 'number' && isFinite(v)) return v; if (typeof v === 'string' && v !== '' && isFinite(+v)) return +v; } return null; };
   // the figures of a finished build, from LibreLane's metrics
@@ -217,6 +323,8 @@ endmodule
       setup, hold, power: num(m, 'power__total'), wire: num(m, 'route__wirelength', 'detailedroute__route__wirelength'), vias: num(m, 'route__vias'),
       drc: num(m, 'magic__drc_error__count'), kdrc: num(m, 'klayout__drc_error__count'), routeDrc: num(m, 'route__drc_errors'), lvs: num(m, 'design__lvs_error__count'),
       antenna: num(m, 'antenna__violating__nets'), xor: num(m, 'design__xor_difference__count'), ios: num(m, 'design__io'),
+      kantenna: num(m, 'klayout__antenna_error__count', 'klayout__antenna__count'), density: num(m, 'klayout__density_error__count', 'klayout__density__count'), overlap: num(m, 'magic__illegal_overlap__count'), unmapped: num(m, 'design__lvs_unmatched_device__count'),
+      disconnected: num(m, 'design__disconnected_pin__count'), wireViol: num(m, 'route__wirelength__max') === null ? null : null, irdrop: num(m, 'ir__drop__worst', 'design_powergrid__drop__worst__net:VDD__corner:nom_typ_1p20V_25C'),
       setupViol: num(m, 'timing__setup_vio__count'), holdViol: num(m, 'timing__hold_vio__count'), slew: num(m, 'design__max_slew_violation__count'), cap: num(m, 'design__max_cap_violation__count'),
     };
     const bb = /([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(String(m.design__die__bbox || ''));
@@ -225,7 +333,7 @@ endmodule
     o.problems = [];
     if (setup != null && setup < 0) o.problems.push(`Too slow for the clock: the slowest path misses by ${(-setup).toFixed(2)} ns. Use a longer clock period${o.fmax ? ' (it reaches about ' + o.fmax.toFixed(1) + ' MHz)' : ''} or shorten the logic between flip-flops.`);
     if (hold != null && hold < 0) o.problems.push(`Hold time is missed by ${(-hold).toFixed(2)} ns on at least one path.`);
-    for (const [v, what] of [[o.drc, 'layout rule errors (Magic)'], [o.kdrc, 'layout rule errors (KLayout)'], [o.routeDrc, 'routing errors'], [o.lvs, 'differences between layout and netlist (LVS)'], [o.antenna, 'nets with an antenna violation'], [o.xor, 'differences between the two GDS writers']]) if (v) o.problems.push(`${v} ${what}.`);
+    for (const [v, what] of [[o.drc, 'layout rule errors (Magic)'], [o.kdrc, 'layout rule errors (KLayout)'], [o.routeDrc, 'routing errors'], [o.lvs, 'differences between layout and netlist (LVS)'], [o.antenna, 'nets with an antenna violation'], [o.kantenna, 'antenna errors (KLayout)'], [o.density, 'metal density errors'], [o.xor, 'differences between the two GDS writers']]) if (v) o.problems.push(`${v} ${what}.`);
     if (o.slew) o.problems.push(`${o.slew} pins switch too slowly (slew limit).`);
     o.clean = !o.problems.length;
     return o;
@@ -244,7 +352,7 @@ endmodule
   const stepName = s => String(s || '').replace(/^\d+-/, '').replace(/^(openroad|yosys|magic|klayout|netgen|odb|checker|verilator|misc)-/, '').replace(/-/g, ' ');
   // how far a build is: { phase, done (0..1), label }
   function progress(job) {
-    const steps = job.steps || [], last = steps[steps.length - 1] || '', total = job.to === 'lint' ? 3 : job.to === 'synth' ? 8 : job.to === 'place' ? 32 : job.to === 'route' ? 48 : 78;
+    const steps = job.steps || [], last = steps[steps.length - 1] || '', total = job.to === 'lint' ? 3 : job.to === 'synth' ? 8 : job.to === 'place' ? 32 : job.to === 'route' ? 48 : job.full ? 86 : 78;
     let ph = 0; for (const s of steps) ph = Math.max(ph, phaseOf(s));
     return { phase: ph, done: Math.min(0.98, steps.length / total), label: steps.length ? PHASES[ph][2] + ': ' + stepName(last) : 'Starting' };
   }
@@ -300,7 +408,7 @@ endmodule
   // ---------- the workspace ----------
   function open(root, P) {
     const esc = P.esc, saved = P.settings('chip');
-    const cfg = Object.assign({ files: null, name: '', top: '', clock: '', period: 20, pdk: 'sky130A', util: 40, die: '', last: '' }, saved);
+    const cfg = Object.assign({ files: null, name: '', top: '', clock: '', period: 20, pdk: 'sky130A', util: 40, die: '', last: '', kind: 'core', drive: 16, magicDrc: false, ownRoot: '', ownPdk: '', ownScl: '', ownPad: '', folder: '', extra: '', blocks: [] }, saved);
     if (!cfg.files || !Object.keys(cfg.files).length) { const s = SAMPLES.counter; cfg.files = JSON.parse(JSON.stringify(s.files)); cfg.top = s.name; cfg.clock = 'clk'; }
     let cur = Object.keys(cfg.files)[0], st = null, job = null, timer = 0, closed = false, png = '', pngFor = '', runsList = [], viewer = null, simBusy = false;
     const base = (typeof AI !== 'undefined' && AI.websiteLocalOrigin) || '';
@@ -325,11 +433,23 @@ endmodule
         <div class="note" id="cpFreq"></div>
       </div>
       <div class="card"><h3>Process and size</h3>
-        <div class="field"><label>Process</label><select id="cpPdk">${Object.entries(PDK_NAMES).map(([k, n]) => `<option value="${k}"${k === cfg.pdk ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
-        <div class="field"><label>Fill of the core (%)</label><input id="cpUtil" type="number" min="5" max="80" value="${esc(cfg.util)}"></div>
-        <div class="field"><label>Fixed die, µm (w x h)</label><input id="cpDie" placeholder="automatic" value="${esc(cfg.die || '')}"></div>
-        <div class="note">Lower fill gives the router more room. A very small design needs a low fill or a fixed die (for example 100 x 100) so that the power grid fits.</div>
+        <div class="field"><label>Build</label><select id="cpKind"><option value="core"${cfg.kind === 'core' ? ' selected' : ''}>Core block (no pads)</option><option value="chip"${cfg.kind === 'chip' ? ' selected' : ''}>Full chip: pads, bond pads, seal ring</option><option value="mine"${cfg.kind === 'mine' ? ' selected' : ''}>Full chip, my own top with pads</option></select></div>
+        <div class="field"><label>Process</label><select id="cpPdk">${Object.entries(PDK_NAMES).map(([k, n]) => `<option value="${k}"${k === cfg.pdk ? ' selected' : ''}>${esc(n)}</option>`).join('')}<option value="own"${cfg.pdk === 'own' ? ' selected' : ''}>My own process (folder)…</option></select></div>
+        <div id="cpOwn"></div>
+        <div id="cpSize"></div>
+        <div id="cpChipNote" class="note"></div>
       </div>
+      <details class="card"${cfg.folder || cfg.extra || (cfg.blocks || []).length ? ' open' : ''}><summary style="cursor:pointer"><b class="small" style="text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Own cells, IO, seal ring, analog blocks</b></summary>
+        <div class="field" style="margin-top:8px"><label>My files folder (on this PC)</label><input id="cpFolder" placeholder="D:\\chip\\my_ip" value="${esc(cfg.folder || '')}" spellcheck="false"></div>
+        <div class="note">The flow sees this folder as <code>/user</code> (read only). Put your own cells, IO cells, seal ring script or analog blocks there.</div>
+        <div class="small" style="margin:8px 0 4px"><b>Own blocks</b> (an analog block drawn in KLayout or Magic, a memory…)</div>
+        <div id="cpBlocks"></div>
+        <button id="cpAddBlock">+ Add a block</button>
+        <div class="note">A block needs its layout (GDS) and its outline with pins (LEF), and a module of the same name in the Verilog: <code>(* blackbox *) module my_adc (inout vin, output [7:0] d); endmodule</code>. An <code>inout</code> port of the design becomes an analog pad in a full chip.</div>
+        <div class="small" style="margin:8px 0 4px"><b>Extra LibreLane settings</b> (JSON)</div>
+        <textarea id="cpExtra" spellcheck="false" placeholder='{ "KLAYOUT_SEALRING_SCRIPT": "/user/sealring.py", "EXTRA_LEFS": ["/user/my_cells.lef"] }' style="width:100%;height:74px;box-sizing:border-box;font:11px ui-monospace,Consolas,monospace">${esc(cfg.extra || '')}</textarea>
+        <div class="note" id="cpExtraNote"></div>
+      </details>
       <div class="card"><h3>Simulate</h3>
         <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="cpSim">Run testbench</button><button id="cpMkTb">Add a testbench</button></div>
         <div class="note" id="cpSimNote"></div>
@@ -370,7 +490,30 @@ endmodule
       $('#cpFreq').textContent = cfg.clock ? `${(1000 / per).toFixed(per >= 10 ? 1 : 0)} MHz target` : '';
       const pins = ps.reduce((a, p) => a + bits(p.width), 0);
       $('#cpPorts').textContent = top ? `${top.name}: ${ps.length} ports, ${pins} pins (${ps.filter(p => p.dir === 'input').length} in, ${ps.filter(p => p.dir === 'output').length} out)` : '';
+      // the process: built in, or the user's own folder
+      $('#cpOwn').innerHTML = cfg.pdk === 'own' ? `<div class="field"><label>Process folder (PDK root)</label><input id="cpOwnRoot" placeholder="D:\\pdks" value="${esc(cfg.ownRoot)}" spellcheck="false"></div>
+        <div class="field"><label>Process name</label><input id="cpOwnPdk" placeholder="sky130A" value="${esc(cfg.ownPdk)}" spellcheck="false"></div>
+        <div class="field"><label>Standard cell library</label><input id="cpOwnScl" placeholder="the process's default" value="${esc(cfg.ownScl)}" spellcheck="false"></div>
+        <div class="field"><label>IO pad library</label><input id="cpOwnPad" placeholder="the process's default" value="${esc(cfg.ownPad)}" spellcheck="false"></div>
+        <div class="note">The folder must hold the process as LibreLane expects it: <code>&lt;folder&gt;/&lt;name&gt;/libs.tech/librelane/config.tcl</code> and <code>libs.ref/&lt;library&gt;</code>.</div>` : '';
+      const chipOpts = { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive }, chip = cfg.kind === 'chip' && top ? makeChip(top, chipOpts) : null;
+      $('#cpSize').innerHTML = cfg.kind === 'chip' ? (PADS[cfg.pdk] ? `<div class="field"><label>Output pad drive</label><select id="cpDrive">${PADS[cfg.pdk].drives.map(d => `<option value="${d}"${d === +cfg.drive ? ' selected' : ''}>${d} mA</option>`).join('')}</select></div>
+        <label class="small" style="display:block;margin:4px 0" title="Magic's rule check is a second opinion. On pad cells it can take more than an hour."><input type="checkbox" id="cpMagic"${cfg.magicDrc ? ' checked' : ''}> Also run Magic's rule check (slow)</label>` : '')
+        : cfg.kind === 'mine' ? '' : `<div class="field"><label>Fill of the core (%)</label><input id="cpUtil" type="number" min="5" max="80" value="${esc(cfg.util)}"></div>
+        <div class="field"><label>Fixed die, µm (w x h)</label><input id="cpDie" placeholder="automatic" value="${esc(cfg.die || '')}"></div>`;
+      $('#cpChipNote').innerHTML = cfg.kind === 'chip' ? (chip && !chip.errors.length ? `<b>${chip.signals + chip.supplies} pads</b>: ${chip.signals - chip.analog} digital${chip.analog ? ', ' + chip.analog + ' analog' : ''}, ${chip.supplies} supply (core ${esc(PADS[cfg.pdk].core)}, IO ${esc(PADS[cfg.pdk].io)}). Die <b>${chip.die[0]} x ${chip.die[1]} µm</b> with a bond pad on every pad and a seal ring. The sign-off checks run: layout rules (KLayout, the foundry's deck), LVS, antenna, metal density. A full chip takes much longer than a core block. <a href="#" id="cpShowTop">Show chip_top.v</a>` : '')
+        : cfg.kind === 'mine' ? 'Your top module instantiates the pad cells itself. Give the pad instance names per side in Extra LibreLane settings: <code>PAD_SOUTH</code>, <code>PAD_EAST</code>, <code>PAD_NORTH</code>, <code>PAD_WEST</code>, with <code>DIE_AREA</code>, <code>CORE_AREA</code> and <code>"FP_SIZING": "absolute"</code>. The process must define its pad library and seal ring.'
+        : 'Lower fill gives the router more room. A very small design needs a low fill or a fixed die (for example 100 x 100) so that the power grid fits.';
+      drawBlocks();
+      let extraErr = ''; if ((cfg.extra || '').trim()) { try { const x = JSON.parse(cfg.extra); if (!x || typeof x !== 'object' || Array.isArray(x)) extraErr = 'The extra settings must be one JSON object: { "NAME": value }'; } catch (e) { extraErr = 'The extra settings are not valid JSON: ' + e.message; } }
+      $('#cpExtraNote').textContent = extraErr || 'Any LibreLane variable. They win over what the tool sets.';
       const issues = check(cfg);
+      if (chip) for (const e of chip.errors) issues.push({ level: 'error', text: e });
+      if (cfg.pdk === 'own' && !(cfg.ownRoot && cfg.ownPdk)) issues.push({ level: 'error', text: 'Give the folder and the name of your own process.' });
+      if (cfg.kind === 'mine' && !/PAD_SOUTH/.test(cfg.extra || '')) issues.push({ level: 'error', text: 'A chip with your own pads needs PAD_SOUTH, PAD_EAST, PAD_NORTH and PAD_WEST in Extra LibreLane settings.' });
+      if (extraErr) issues.push({ level: 'error', text: extraErr });
+      const mac = macros(cfg.blocks, cfg.kind === 'chip'); for (const e of mac.errors) issues.push({ level: 'error', text: e });
+      if (Object.keys(mac.macros).length && !cfg.folder) issues.push({ level: 'error', text: 'Own blocks need "My files folder": the folder on this PC that holds their GDS and LEF files.' });
       $('#cpIssues').innerHTML = issues.map(i => `<div class="warnbox"${i.level === 'error' ? ' style="border-color:var(--bad)"' : ''}>${esc(i.text)}</div>`).join('');
       const busy = job && job.state === 'running', ready = st && st.engine && st.image, bad = issues.some(i => i.level === 'error');
       $('#cpBuild').disabled = $('#cpSynth').disabled = busy || !ready || bad;
@@ -408,15 +551,15 @@ endmodule
       if (viewer && box.contains(document.querySelector('#cpView canvas'))) { viewer.destroy(); viewer = null; }
       if (!job || job.state === 'running') { box.innerHTML = ''; return; }
       const m = job.metrics || {}, s = summary(m, job), has = k => (job.files || []).includes(k);
-      const head = job.state === 'done' ? (job.to ? 'Check finished' : s.clean ? 'GDS ready, all checks clean' : 'GDS ready, with findings') : job.state === 'cancelled' ? 'Cancelled' : job.state === 'stopped' ? 'Stopped (the app was closed)' : 'The build failed';
+      const what = job.full ? 'Chip GDS' : 'GDS', head = job.state === 'done' ? (job.to ? 'Check finished' : s.clean ? what + ' ready, all checks clean' : what + ' ready, with findings') : job.state === 'cancelled' ? 'Cancelled' : job.state === 'stopped' ? 'Stopped (the app was closed)' : 'The build failed';
       const kpi = (v, label) => v == null || v === '–' ? '' : `<div class="kpi"><b>${v}</b><span>${label}</span></div>`;
       const size = s.w ? `${s.w.toFixed(0)} x ${s.h.toFixed(0)} µm` : s.dieArea ? `${Math.sqrt(s.dieArea).toFixed(0)} µm square` : null;
       const cellRows = Object.entries(job.cells || {}).sort((x, y) => y[1] - x[1]);
-      const checks = [['Layout rules (Magic)', s.drc], ['Layout rules (KLayout)', s.kdrc], ['Routing', s.routeDrc], ['Layout matches netlist (LVS)', s.lvs], ['Antenna', s.antenna], ['Setup timing paths', s.setupViol], ['Hold timing paths', s.holdViol]].filter(c => c[1] != null);
+      const checks = [['Layout rules (Magic)', s.drc], ['Layout rules (KLayout)', s.kdrc], ['Routing', s.routeDrc], ['Layout matches netlist (LVS)', s.lvs], ['Antenna', s.antenna], ['Antenna (KLayout)', s.kantenna], ['Metal density', s.density], ['The two GDS writers agree (XOR)', s.xor], ['Setup timing paths', s.setupViol], ['Hold timing paths', s.holdViol]].filter(c => c[1] != null);
       box.innerHTML = `<div class="card${job.state === 'failed' ? ' bad' : ''}"><h3>${esc(head)} · ${esc(job.top || '')} · ${esc(PDK_NAMES[job.pdk] || job.pdk || '')} · ${Math.floor(job.seconds / 60)} min ${job.seconds % 60} s</h3>
         ${job.error ? `<div class="warnbox" style="border-color:var(--bad);white-space:pre-wrap">${esc(job.error)}</div>` : ''}
         ${s.problems.map(p => `<div class="warnbox">${esc(p)}</div>`).join('')}
-        <div class="kpis">${kpi(s.cells, 'cells')}${kpi(s.cellArea != null ? s.cellArea.toFixed(0) + ' µm²' : null, 'cell area')}${kpi(size, 'die')}${kpi(s.util != null ? (s.util * (s.util <= 1 ? 100 : 1)).toFixed(0) + ' %' : null, 'core filled')}
+        <div class="kpis">${kpi(job.pads || null, 'pads')}${kpi(s.cells, 'cells')}${kpi(s.cellArea != null ? s.cellArea.toFixed(0) + ' µm²' : null, 'cell area')}${kpi(size, 'die')}${kpi(s.util != null ? (s.util * (s.util <= 1 ? 100 : 1)).toFixed(0) + ' %' : null, 'core filled')}
           ${kpi(s.fmax ? s.fmax.toFixed(s.fmax >= 100 ? 0 : 1) + ' MHz' : null, 'fastest clock')}${kpi(s.setup != null ? fmt(s.setup) + ' ns' : null, 'setup slack')}${kpi(s.hold != null ? fmt(s.hold) + ' ns' : null, 'hold slack')}
           ${kpi(s.power != null ? P.eng(s.power, 'W') : null, 'power')}${kpi(s.wire != null ? P.eng(s.wire * 1e-6, 'm') : null, 'wire length')}</div>
         ${checks.length ? `<table class="pt" style="max-width:420px"><tr><th>Check</th><th class="num">Errors</th></tr>${checks.map(c => `<tr><td>${c[0]}</td><td class="num" style="color:var(${c[1] ? '--bad' : '--ok, #3ecf8e'})">${c[1] ? c[1] : '0 ✓'}</td></tr>`).join('')}</table>` : ''}
@@ -434,6 +577,15 @@ endmodule
       try { if (pngFor !== id) { const f = await api('file', { id, kind: 'png' }); png = 'data:image/png;base64,' + f.b64; pngFor = id; } }
       catch (e) { const el = $('#cpPng'); if (el) el.textContent = 'No layout picture: ' + e.message; return; }
       const el = $('#cpPng'); if (el && job && job.id === id) el.innerHTML = `<img src="${png}" alt="Layout" style="max-width:100%;max-height:70vh;border:1px solid var(--line);border-radius:6px;background:#000;image-rendering:auto">`;
+    }
+    function drawBlocks() {
+      const el = $('#cpBlocks'); if (!el || el.contains(document.activeElement)) return;
+      el.innerHTML = (cfg.blocks || []).map((b, i) => `<div style="border:1px solid var(--line);border-radius:6px;padding:6px;margin-bottom:6px" data-blk="${i}">
+        <div class="field"><label>Module name</label><input data-bk="name" value="${esc(b.name || '')}" placeholder="my_adc" spellcheck="false"></div>
+        <div class="field"><label>GDS file</label><input data-bk="gds" value="${esc(b.gds || '')}" placeholder="my_adc.gds" spellcheck="false"></div>
+        <div class="field"><label>LEF file</label><input data-bk="lef" value="${esc(b.lef || '')}" placeholder="my_adc.lef" spellcheck="false"></div>
+        <div class="field"><label>Instance in the Verilog</label><input data-bk="inst" value="${esc(b.inst || '')}" placeholder="u_adc" spellcheck="false"></div>
+        <div class="field"><label>Place at x, y (µm)</label><input data-bk="x" type="number" value="${esc(b.x || 0)}" style="width:70px;flex:none"><input data-bk="y" type="number" value="${esc(b.y || 0)}" style="width:70px;flex:none"><button data-bkdel="${i}" title="Remove this block">✕</button></div></div>`).join('');
     }
     function drawRuns() {
       $('#cpRuns').innerHTML = runsList.length ? `<table class="pt">${runsList.slice(0, 12).map(r => `<tr><td><a href="#" data-run="${esc(r.id)}">${esc(r.name || r.top)}</a>${r.to ? ' <span class="muted">(check)</span>' : ''}</td><td class="muted">${esc(new Date((r.started || 0) * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td><td>${r.state === 'done' ? '✓' : r.state === 'running' ? '…' : '✕'}</td><td><a href="#" data-rm="${esc(r.id)}" title="Delete this build" style="text-decoration:none">✕</a></td></tr>`).join('')}</table>` : 'None yet.';
@@ -465,7 +617,13 @@ endmodule
       cfg.files[cur] = $('#cpCode').value; save();
       const die = /^\s*([\d.]+)\s*[x×,* ]\s*([\d.]+)\s*$/i.exec(cfg.die || '');
       try {
-        const r = await api('build', { files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk, util: +cfg.util || 40, die: die ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top });
+        const mod = modules(designOnly(cfg.files)).find(m => m.name === cfg.top), full = cfg.kind === 'chip' && !to;
+        const chip = full && mod ? makeChip(mod, { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive }) : null;
+        let extra = {}; try { extra = (cfg.extra || '').trim() ? JSON.parse(cfg.extra) : {}; } catch (e) { }
+        const mac = macros(cfg.blocks, !!chip); if (Object.keys(mac.macros).length) extra = Object.assign({ MACROS: mac.macros }, extra);
+        const r = await api('build', { files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk === 'own' ? cfg.ownPdk : cfg.pdk, util: +cfg.util || 40, die: die && cfg.kind === 'core' ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top,
+          chip: chip ? { verilog: chip.verilog, sdc: chip.sdc, pads: chip.pads, die: chip.die, core: chip.core, clockPort: chip.clockPort, clockNet: chip.clockNet } : null, flow: cfg.kind === 'mine' && !to ? 'Chip' : '', magic_drc: !!cfg.magicDrc,
+          own: cfg.pdk === 'own' ? { root: cfg.ownRoot, pdk: cfg.ownPdk, scl: cfg.ownScl, pad: cfg.ownPad } : null, folder: cfg.folder || '', extra });
         cfg.last = r.id; save(); png = ''; pngFor = '';
         job = await api('job', { id: r.id });
         drawAll(); if (!timer) timer = setInterval(tick, 1500);
@@ -509,6 +667,9 @@ endmodule
       if (t.id === 'cpOpen') { $('#cpFile').click(); return; }
       if (t.id === 'cpMkTb') { const mod = modules(designOnly(cfg.files)).find(m => m.name === cfg.top); if (!mod) return; cfg.files[cur] = $('#cpCode').value; const name = cfg.top + '_tb.v'; cfg.files[name] = makeBench(mod, cfg.clock, cfg.period); cur = name; save(); drawTabs(); drawDesign(); return; }
       if (t.id === 'cpSim') return simulate();
+      if (t.id === 'cpAddBlock') { cfg.blocks = cfg.blocks || []; cfg.blocks.push({ name: '', gds: '', lef: '', inst: '', x: 0, y: 0 }); save(); drawDesign(); return; }
+      if (t.dataset.bkdel) { cfg.blocks.splice(+t.dataset.bkdel, 1); save(); if (document.activeElement) document.activeElement.blur(); drawDesign(); return; }
+      if (t.id === 'cpShowTop') { e.preventDefault(); const mod = modules(designOnly(cfg.files)).find(m => m.name === cfg.top), c = mod && makeChip(mod, { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive }); if (c && c.verilog) P.download('chip_top.v', c.verilog, 'text/plain'); return; }
       if (t.id === 'cpBuild') return start('');
       if (t.id === 'cpSynth') return start('synth');
       if (t.id === 'cpCancel') { try { await api('cancel', { id: job.id }); } catch (er) { } return tick(); }
@@ -529,9 +690,14 @@ endmodule
       if (t.id === 'cpClock') cfg.clock = t.value || null;
       if (t.id === 'cpPeriod') cfg.period = Math.max(0.5, +t.value || 20);
       if (t.id === 'cpPdk') cfg.pdk = t.value;
+      if (t.id === 'cpKind') { cfg.kind = t.value; if (cfg.kind === 'chip' && !PADS[cfg.pdk]) { cfg.pdk = 'ihp-sg13g2'; $('#cpPdk').value = cfg.pdk; P.toast('A pad ring is made on the IHP 130 nm process: the process was switched.', 5000); } }
+      if (t.id === 'cpDrive') cfg.drive = +t.value;
+      if (t.id === 'cpMagic') { cfg.magicDrc = t.checked; save(); return; }
+      for (const [id, key] of [['cpOwnRoot', 'ownRoot'], ['cpOwnPdk', 'ownPdk'], ['cpOwnScl', 'ownScl'], ['cpOwnPad', 'ownPad'], ['cpFolder', 'folder'], ['cpExtra', 'extra']]) if (t.id === id) cfg[key] = t.value.trim();
+      if (t.dataset.bk) { const i = +t.closest('[data-blk]').dataset.blk; cfg.blocks[i][t.dataset.bk] = /^(x|y)$/.test(t.dataset.bk) ? +t.value || 0 : t.value.trim(); save(); drawDesign(); return; }
       if (t.id === 'cpUtil') cfg.util = Math.max(5, Math.min(80, +t.value || 40));
       if (t.id === 'cpDie') cfg.die = t.value.trim();
-      if (/^cp(Top|Clock|Period|Pdk|Util|Die)$/.test(t.id)) { save(); drawDesign(); }
+      if (/^cp(Top|Clock|Period|Pdk|Util|Die|Kind|Drive|OwnRoot|OwnPdk|OwnScl|OwnPad|Folder|Extra)$/.test(t.id)) { save(); drawDesign(); }
     });
     let typing = 0;
     $('#cpCode').addEventListener('input', () => { cfg.files[cur] = $('#cpCode').value; clearTimeout(typing); typing = setTimeout(() => { save(); drawDesign(); }, 600); });
@@ -543,7 +709,7 @@ endmodule
     return () => { closed = true; if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
-  return { open, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, SAMPLES };
+  return { open, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, PADS, SAMPLES };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS (experimental)',
   long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks.', open: ChipPilot.open });

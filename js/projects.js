@@ -8,8 +8,10 @@ const Projects = (() => {
   let serverUpdated = 0; // server timestamp of the version we have
 
   // deletes the user clicked carry X-CircuitPilot-User (the server refuses bulk deletes without it)
-  async function api(method, path, body, user) {
-    const h = body ? { 'content-type': 'application/json' } : {}; if (user) h['X-CircuitPilot-User'] = '1';
+  // base: the stored version a save was made from. The store compares it with what it holds: when that changed in
+  // between (another window, Claude, a sync) the other state is kept in the history and the answer says conflict.
+  async function api(method, path, body, user, base) {
+    const h = body ? { 'content-type': 'application/json' } : {}; if (user) h['X-CircuitPilot-User'] = '1'; if (base) h['X-CircuitPilot-Base'] = String(base);
     const r = await fetch(path, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
     const j = await r.json().catch(() => ({ error: r.statusText }));
     if (!r.ok) { const e = new Error(j.error || r.statusText); e.status = r.status; e.job = j.job; throw e; }
@@ -27,6 +29,7 @@ const Projects = (() => {
   function remember() { try { localStorage.setItem('cp.base', JSON.stringify({ id: Model.S.id, updated: serverUpdated, hash: hash(lastSaved) })); } catch (e) { } }
 
   // ---------- autosave ----------
+  let elsewhereNote = 0;
   let paused = false;   // a folder import converts files in the editor model: those states must not be autosaved
   function loadSaved(data, undoable) {
     loading = true;
@@ -56,8 +59,9 @@ const Projects = (() => {
     try {
       while (pending.length) {
         const { id, snap } = pending[0], data = JSON.parse(snap);
-        const r = await api('PUT', '/api/projects/' + id, data);
+        const r = await api('PUT', '/api/projects/' + id, data, false, id && id === Model.S.id ? serverUpdated : 0);
         pending.shift();
+        if (r.conflict && Date.now() - elsewhereNote > 30000) { elsewhereNote = Date.now(); App.toast('This design was also changed somewhere else since you opened it (another window, Claude or a sync). Your edits are saved; the other state is kept in History.', 12000); }
         if (!id) {
           data.id = r.id;
           for (const entry of pending) if (!entry.id) {
@@ -138,7 +142,7 @@ const Projects = (() => {
     if (id === Model.S.id) {
       if (on) await requireSaved();
       if (on) Model.S.locked = true; else delete Model.S.locked;
-      await api('PUT', '/api/projects/' + id, JSON.parse(Model.snapshot())); lastSaved = Model.snapshot(); Model.emit('meta'); lockState();
+      const r = await api('PUT', '/api/projects/' + id, JSON.parse(Model.snapshot())); serverUpdated = r.updated; lastSaved = Model.snapshot(); remember(); Model.emit('meta'); lockState();
     } else { const d = await api('GET', '/api/projects/' + id); if (on) d.locked = true; else delete d.locked; await api('PUT', '/api/projects/' + id, d); }
     App.toast(on ? '🔒 Project locked — no edits, renaming or delete until you unlock it (▤ Projects → 🔓)' : '🔓 Project unlocked', 6000);
     render();
@@ -239,6 +243,14 @@ const Projects = (() => {
     list.innerHTML = '<div class="muted">Loading…</div>';
     try {
       const ps = await api('GET', '/api/projects'), q = $('#projSearch').value.toLowerCase(), goneNote = vanished(ps);
+      // how each project stands against GitHub (from the last sync), and the designs that wait for a choice
+      let gs = null; try { gs = window.GitHubSync && GitHubSync.ready() ? await GitHubSync.state() : null; } catch (e) { }
+      const stand = gs ? GitHubSync.status(gs, ps) : {}, clash = (gs && gs.conflicts) || {};
+      const ghBadge = p => ({ synced: ' <span class="badge" title="The same as on GitHub at the last sync">⌥ ✓</span>', changed: ' <span class="badge" title="Changed here since the last sync — it is sent with the next save or sync">⌥ ↑</span>',
+        local: gs ? ' <span class="badge" title="Not on GitHub yet — it is sent with the next sync">⌥ new</span>' : '', conflict: ' <span class="badge" style="background:var(--bad,#c44);color:#fff" title="Changed here and on GitHub: choose below">⚠ two versions</span>' })[stand[p.id]] || '';
+      const clashBox = p => { const c = clash[p.id]; if (!c) return ''; return `<div class="small" style="margin-top:4px;padding:6px 8px;border:1px solid var(--bad,#c44);border-radius:6px">This design has two versions (${esc(c.kind)}). Nothing was overwritten.<br>
+        <b>Here:</b> ${c.localParts} parts, edited ${c.localEdited ? esc(stamp(c.localEdited)) : 'at an unknown time'} · <b>GitHub${c.remoteName && c.remoteName !== c.name ? ' (“' + esc(c.remoteName) + '”)' : ''}:</b> ${c.remoteParts} parts, edited ${c.remoteEdited ? esc(stamp(c.remoteEdited)) : 'at an unknown time'}<br>
+        <span class="row" style="margin-top:4px;gap:6px"><button data-a="res" data-pick="mine" title="Send the version on this PC to GitHub. GitHub keeps the other one in its history.">Keep mine</button><button data-a="res" data-pick="theirs" title="Load the GitHub version here. The version on this PC stays in History (⟲).">Use GitHub’s</button><button data-a="res" data-pick="both" title="This project takes the GitHub version; the version made here becomes a second project">Keep both</button></span></div>`; };
       const sort = $('#projSort') ? $('#projSort').value : 'edited-desc', created = createdOf, nm = p => String(p.name || 'Untitled');
       const order = { 'edited-desc': (a, b) => editedOf(b) - editedOf(a), 'edited-asc': (a, b) => editedOf(a) - editedOf(b), 'created-desc': (a, b) => created(b) - created(a), 'created-asc': (a, b) => created(a) - created(b),
         'name-asc': (a, b) => nm(a).localeCompare(nm(b), undefined, { numeric: true, sensitivity: 'base' }), 'name-desc': (a, b) => nm(b).localeCompare(nm(a), undefined, { numeric: true, sensitivity: 'base' }) }[sort] || ((a, b) => editedOf(b) - editedOf(a));
@@ -263,10 +275,10 @@ const Projects = (() => {
         : `<div class="muted small" style="margin-bottom:8px">${window.CPStatic && CPStatic.mode === 'static' ? 'Web version: projects are saved in this browser. ' : 'Projects are saved on this PC. '}<a href="#" id="projGh">⌥ Connect GitHub</a> to keep every project in your own repository and open them on any PC.</div>`;
       const note = signed ? `<div class="muted small" style="margin-bottom:8px">☁ Synced with the Google Drive of ${esc(Cloud.email)} — open CircuitPilot on any PC and sign in to get them.</div>` : ghNote;
       list.innerHTML = goneNote + note + dupNote + (rows.length ? rows.map(p => `<div class="proj${p.id === Model.S.id ? ' cur' : ''}" data-id="${esc(p.id)}">
-        <div class="pinfo"><div class="pname">${esc(p.name || 'Untitled')}${p.locked ? ' <span class="badge" title="Locked: no edits, renaming or delete until unlocked">🔒 locked</span>' : ''}${p.id === Model.S.id ? ' <span class="badge basic">open</span>' : ''}</div>
-        ${revNote(p)}<div class="muted small">${p.code ? `<span title="Board code printed on the PCB (search it to find this design)">${esc(p.code)}</span> · ` : ''}${p.parts} parts · ${p.nets} nets${p.pcb ? ' · PCB' : ''} · last edited <b title="${esc(new Date(editedOf(p) * 1000).toLocaleString())}">${stamp(editedOf(p))}</b> (${ago(editedOf(p))})${createdOf(p) ? ` · created ${stamp(createdOf(p))}` : ''}${IT[p.id] ? ` <span class="muted" title="Dates from the project list ${esc(IT[p.id].src.join(' and '))} (the same on every PC that syncs)">⇅</span>` : ''}</div></div>
+        <div class="pinfo"><div class="pname">${esc(p.name || 'Untitled')}${p.locked ? ' <span class="badge" title="Locked: no edits, renaming or delete until unlocked">🔒 locked</span>' : ''}${p.id === Model.S.id ? ' <span class="badge basic">open</span>' : ''}${ghBadge(p)}</div>
+        ${revNote(p)}${clashBox(p)}<div class="muted small">${p.code ? `<span title="Board code printed on the PCB (search it to find this design)">${esc(p.code)}</span> · ` : ''}${p.parts} parts · ${p.nets} nets${p.pcb ? ' · PCB' : ''} · last edited <b title="${esc(new Date(editedOf(p) * 1000).toLocaleString())}">${stamp(editedOf(p))}</b> (${ago(editedOf(p))})${createdOf(p) ? ` · created ${stamp(createdOf(p))}` : ''}${IT[p.id] ? ` <span class="muted" title="Dates from the project list ${esc(IT[p.id].src.join(' and '))} (the same on every PC that syncs)">⇅</span>` : ''}</div></div>
         <div class="pact"><button data-a="open" class="primary">Open</button><button data-a="dup" title="Duplicate">⧉</button><button data-a="hist" title="Earlier versions (restore)">⟲</button><button data-a="lock" title="${p.locked ? 'Unlock: allow edits and delete again' : 'Lock: no edits, renaming or delete (a finished / ordered design)'}">${p.locked ? '🔓' : '🔒'}</button><button data-a="ren" title="${p.locked ? 'Locked — unlock to rename' : 'Rename'}" ${p.locked ? 'disabled' : ''}>✎</button><button data-a="del" class="danger" title="${p.locked ? 'Locked — unlock to delete' : 'Delete'}" ${p.locked ? 'disabled' : ''}>🗑</button></div></div>`).join('')
-        : '<div class="muted">No projects yet.</div>') + '<div class="proj"><div class="pinfo muted small">Every project keeps earlier versions (⟲).</div><div class="pact"><button data-a="deleted">Deleted projects…</button></div></div>';
+        : '<div class="muted">No projects yet.</div>') + '<div class="proj"><div class="pinfo muted small">Every project keeps earlier versions (⟲). A backup of all projects is written every day.</div><div class="pact"><button data-a="storage">Storage and backups…</button><button data-a="deleted">Deleted projects…</button></div></div>';
       if ($('#projGh')) $('#projGh').onclick = e => { e.preventDefault(); close(); const b = $('#ghBtn'); if (b) b.click(); };
     } catch (e) { list.innerHTML = `<div class="bad">${esc(e.message)}</div>`; }
   }
@@ -281,15 +293,49 @@ const Projects = (() => {
     if (!gone.length || !Object.keys(k).length) return '';
     return `<div class="row-h" style="margin-bottom:8px;padding:6px 8px;border:1px solid var(--bad, #c44);border-radius:6px"><span class="small"><b class="bad">${gone.length} project${gone.length > 1 ? 's were' : ' was'} removed since you last looked</b> (not from this list — a sync or another tool): ${gone.slice(0, 8).map(([, n]) => esc(n)).join(', ')}${gone.length > 8 ? ' …' : ''}.</span><button data-a="deleted">Restore…</button></div>`;
   }
-  // Both project stores keep the previous state of each completed change.
+  // ---------- design history ----------
+  // Every save keeps the state it replaces (thinned with age: all of the last 40, then one per 10 minutes, per day,
+  // per week). Named versions and the copies kept by a restore, a delete or a sync conflict all stay.
+  const WHY = { save: 'autosave', 'parts removed': 'saved before parts were removed', deleted: 'state when deleted', 'before restore': 'state before a restore', checkpoint: 'named version',
+    'GitHub version': 'the copy on GitHub when both sides had changed', 'changed elsewhere': 'replaced by a save from another window, Claude or a sync', 'unsaved edits': 'edits that were not saved when the project changed elsewhere' };
   async function showHistory(id, name) {
     if (id === Model.S.id) await requireSaved();
     const list = $('#projList'), vs = await api('GET', '/api/projects/' + id + '/versions');
-    const when = t => new Date(t * 1000).toLocaleString();
-    list.innerHTML = `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname">${esc(name)}</div><div class="muted small">Design history · newest first</div></div><div class="pact"><button data-a="back">← Back</button></div></div>` +
-      (vs.length ? vs.map(v => `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname" style="display:none">${esc(name)}</div><div>Version ${v.version} · ${esc(when(v.saved))}</div>
-        <div class="muted small">${v.parts} parts · ${esc(v.reason === 'parts removed' ? 'saved before parts were removed' : v.reason === 'deleted' ? 'state when deleted' : v.reason === 'before restore' ? 'state before a restore' : 'autosave')}</div></div>
-        <div class="pact"><button data-a="restore" data-v="${v.version}" data-when="${esc(when(v.saved))}" class="primary">Restore</button></div></div>`).join('') : '<div class="muted">No earlier versions yet. Each completed edit saves the previous state.</div>');
+    const when = t => new Date(t * 1000).toLocaleString(), gh = window.GitHubSync && GitHubSync.ready();
+    list.innerHTML = `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname">${esc(name)}</div><div class="muted small">Design history · newest first · ${vs.length} version${vs.length === 1 ? '' : 's'} on this ${window.CPStatic && CPStatic.mode === 'static' ? 'browser' : 'PC'}</div></div>
+      <div class="pact"><button data-a="vname" title="Keep the design as it is now under a name of your choice (before a big change, when a board is ordered …)">＋ Name this version…</button>${gh ? '<button data-a="ghist" title="Every save to GitHub is kept there: list them and bring one back">⌥ GitHub history</button>' : ''}<button data-a="back">← Back</button></div></div>` +
+      (vs.length ? vs.map(v => `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname" style="display:none">${esc(name)}</div><div>${v.reason === 'checkpoint' ? '★ <b>' + esc(v.note || 'Named version') + '</b> · ' : ''}Version ${v.version} · ${esc(when(v.saved))}</div>
+        <div class="muted small">${v.parts} parts · ${esc(WHY[v.reason] || v.reason || 'autosave')}${v.note && v.reason !== 'checkpoint' ? ' — ' + esc(v.note) : ''}</div></div>
+        <div class="pact"><button data-a="vcopy" data-v="${v.version}" title="Open this version as a new project and leave the design as it is">Open as a copy</button><button data-a="restore" data-v="${v.version}" data-when="${esc(when(v.saved))}" class="primary">Restore</button></div></div>`).join('') : '<div class="muted">No earlier versions yet. Each completed edit saves the previous state.</div>');
+  }
+  async function showGitHubHistory(id, name) {
+    const list = $('#projList'), when = t => new Date(t * 1000).toLocaleString();
+    list.innerHTML = '<div class="muted">Reading the history on GitHub…</div>';
+    const h = await GitHubSync.history(id);
+    const head = `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname">${esc(name)}</div><div class="muted small">History on GitHub${h ? ' · folder ' + esc(h.folder) : ''} · newest first</div></div><div class="pact"><button data-a="hist">← Versions on this PC</button><button data-a="back">← Projects</button></div></div>`;
+    if (!h) { list.innerHTML = head + '<div class="muted">This design has not been saved to GitHub yet.</div>'; return; }
+    list.innerHTML = head + (h.commits.length ? h.commits.map(c => `<div class="proj" data-id="${esc(id)}"><div class="pinfo"><div class="pname" style="display:none">${esc(name)}</div><div>${esc(when(c.at))}</div><div class="muted small">${esc(c.message)}</div></div>
+      <div class="pact"><button data-a="ghrestore" data-c="${esc(c.sha)}" data-folder="${esc(h.folder)}" data-when="${esc(when(c.at))}" class="primary">Restore</button></div></div>`).join('') : '<div class="muted">No saves of this design on GitHub yet.</div>');
+  }
+  // ---------- where the projects are, and the daily backups ----------
+  const mb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  async function showStorage(open) {
+    const list = $('#projList'), info = await api('GET', '/api/projects/_info'), bs = await api('GET', '/api/projects/_backups');
+    const back = '<div class="pact"><button data-a="back">← Back</button></div>';
+    let html = `<div class="proj"><div class="pinfo"><div class="pname">Storage and backups</div><div class="muted small">Projects are stored in <b>${esc(info.path)}</b> · ${info.projects} project${info.projects === 1 ? '' : 's'}${info.versions ? ' · ' + info.versions + ' earlier versions' : ''}${info.size ? ' · ' + mb(info.size) : ''}</div>
+      <div class="small ${info.healthy ? 'good' : 'bad'}">${info.healthy ? '✓ The project store passed its check' : '⚠ The project store reports a problem: ' + esc(String(info.check || '')) + ' — restore the projects from a backup below'}</div></div>${back}</div>`;
+    if (info.browser) html += `<div class="proj"><div class="pinfo small">${info.persistent ? '✓ The browser has agreed to keep this storage.' : '⚠ A browser may clear this storage when the disk is full or the site data is cleared.'} A browser has no backup files: connect <b>⌥ GitHub</b> (every save goes to your repository, with its full history) or use the Windows app, which writes a backup every day.</div></div>`;
+    else html += `<div class="proj"><div class="pinfo small">A backup of every project, the part library and the deleted projects is written once a day to <b>${esc(info.backup_dir)}</b> (14 days, then one a week for three months). Open a backup to bring a project back as it was that day.</div><div class="pact"><button data-a="bnow">Back up now</button></div></div>`;
+    for (const b of bs) {
+      html += `<div class="proj"><div class="pinfo"><div><b>${esc(b.day)}</b> <span class="muted small">· ${mb(b.size)}</span></div></div><div class="pact"><button data-a="bopen" data-b="${esc(b.name)}">${open === b.name ? 'Close' : 'Open'}</button></div></div>`;
+      if (open === b.name) {
+        const ps = await api('GET', '/api/projects/_backups/' + b.name);
+        html += ps.map(p => `<div class="proj" data-id="${esc(p.id)}" style="margin-left:18px"><div class="pinfo"><div class="pname">${esc(p.name || 'Untitled')}</div><div class="muted small">${p.parts} parts · saved ${esc(new Date(p.saved * 1000).toLocaleString())} · ${esc(p.deleted_then ? 'was in Deleted projects then · ' : '')}${esc(p.state)}</div></div>
+          <div class="pact">${p.state === 'same as now' ? '' : `<button data-a="brestore" data-b="${esc(b.name)}" data-day="${esc(b.day)}" class="primary">Restore</button>`}</div></div>`).join('') || '<div class="muted small" style="margin-left:18px">No projects in this backup.</div>';
+      }
+    }
+    if (!bs.length && !info.browser) html += '<div class="muted small">No backup yet. The first one is written after the next save.</div>';
+    list.innerHTML = html;
   }
   async function showDeleted() {
     const list = $('#projList'), ds = await api('GET', '/api/projects/_deleted');
@@ -298,6 +344,8 @@ const Projects = (() => {
         <div class="pact"><button data-a="hist" title="Versions of this project">⟲ Versions</button></div></div>`).join('') : '<div class="muted">No deleted projects.</div>');
   }
   function show() { $('#projModal').classList.remove('hidden'); $('#projSearch').value = ''; render(); }
+  // the open project is gone (deleted on another PC and carried over by a sync): show an empty design, save nothing
+  function closeGone() { loadSaved(Model.blank()); serverUpdated = 0; pending.length = 0; remember(); setStatus('saved'); if (window.Sch) Sch.fit(); }
   function close() { $('#projModal').classList.add('hidden'); }
 
   // ---------- My Library ----------
@@ -327,18 +375,13 @@ const Projects = (() => {
     try {
       const id = Model.S.id, d = await api('GET', '/api/projects/' + id), m = await api('GET', '/api/projects/' + id + '/meta');
       const local = pending.filter(entry=>entry.id===id);
-      if (local.length) {
-        const first = JSON.parse(local[0].snap), name = (first.name || 'Untitled') + ' (browser copy)';
-        delete first.id;
-        const copy = await api('PUT', '/api/projects/', {...first,name});
-        pending.splice(pending.indexOf(local[0]),1);
-        for (const entry of local.slice(1)) {
-          entry.id=copy.id; entry.snap=JSON.stringify({...JSON.parse(entry.snap),id:copy.id,name});
-        }
+      if (local.length) {   // edits made here while the job ran: kept in the history of this project, not as a second project
+        try { await api('POST', '/api/projects/' + id + '/versions', { data: JSON.parse(local[local.length - 1].snap), reason: 'unsaved edits', note: 'Edits made in the app while Claude was working on the project' }); } catch (e) { }
+        for (const entry of local) pending.splice(pending.indexOf(entry), 1);
       }
       serverUpdated = m.updated; loadSaved(d, true); remember();
       await saveNow();
-      App.toast('Claude finished. Its result is open.' + (local.length ? ' Your pending edits are in a browser copy.' : ''), 7000);
+      App.toast('Claude finished. Its result is open.' + (local.length ? ' Your own edits from the meantime are in History.' : ''), 9000);
     } catch (e) { setStatus('error', e.message); }
   }
   function lockedToast() { if (Date.now() - lockNote > 4000) { lockNote = Date.now(); App.toast('🔒 This project is locked — unlock it in ▤ Projects (🔓) to edit it', 4000); } }
@@ -411,9 +454,8 @@ const Projects = (() => {
           const newer = !base || m.updated > (base.updated || 0) + 0.001;
           if (newer) {
             loadSaved(d); const srv = Model.snapshot();
-            if (srv !== local && !clean) {   // edited in both places: the server's version stays, the browser's edits become a copy
-              const c = JSON.parse(local); delete c.id; c.name = (c.name || 'Untitled') + ' (browser copy)';
-              try { await api('PUT', '/api/projects/', c); setTimeout(() => App.toast('This project was changed by Claude while CircuitPilot was closed — showing that version. Your unsaved browser edits are in “' + c.name + '” (Projects).', 12000), 500); } catch (e) { }
+            if (srv !== local && !clean) {   // edited in both places: the stored version stays, the browser's edits go to its history
+              try { await api('POST', '/api/projects/' + id + '/versions', { data: JSON.parse(local), reason: 'unsaved edits', note: 'Edits in this browser that were not saved when the project changed elsewhere' }); setTimeout(() => App.toast('This project was changed elsewhere while CircuitPilot was closed — showing that version. Your unsaved edits from this browser are in History.', 12000), 500); } catch (e) { }
             }
             serverUpdated = m.updated; lastSaved = srv; remember();
           }
@@ -447,6 +489,9 @@ const Projects = (() => {
       const b = e.target.closest('button[data-a]'), row = e.target.closest('.proj');
       if (b && b.dataset.a === 'back') return render();
       if (b && b.dataset.a === 'deleted') return showDeleted().catch(err => App.toast(err.message));
+      if (b && b.dataset.a === 'storage') return showStorage().catch(err => App.toast(err.message));
+      if (b && b.dataset.a === 'bopen') return showStorage(b.textContent === 'Close' ? null : b.dataset.b).catch(err => App.toast(err.message));
+      if (b && b.dataset.a === 'bnow') { b.disabled = true; try { await api('POST', '/api/projects/_backups', {}); App.toast('Backup written'); await showStorage(); } catch (err) { App.toast(err.message); b.disabled = false; } return; }
       if (b && b.dataset.a === 'merge') {
         b.disabled = true;
         try { await mergeDuplicates(); } catch (err) { App.toast(err.message); }
@@ -463,6 +508,37 @@ const Projects = (() => {
         if (b.dataset.a === 'ren') { const n = prompt('Rename project', name); if (n && n.trim()) await rename(id, n.trim()); }
         if (b.dataset.a === 'del' && confirm(`Delete project “${name}”? It can be brought back later from ⟲ Deleted projects.`)) await remove(id);
         if (b.dataset.a === 'hist') await showHistory(id, name);
+        if (b.dataset.a === 'ghist') await showGitHubHistory(id, name);
+        if (b.dataset.a === 'res') {
+          const pick = b.dataset.pick, say = { mine: 'Keep the version on this PC and send it to GitHub?\n\nGitHub keeps its version in its history.', theirs: 'Load the GitHub version here?\n\nThe version on this PC stays in History (⟲).', both: 'Keep both?\n\nThis project takes the GitHub version. The version made here becomes a second project named “' + name + ' (my version)”.' }[pick];
+          if (!confirm(say)) return;
+          row.querySelectorAll('button').forEach(x => { x.disabled = true; });
+          if (id === Model.S.id) await requireSaved();
+          await GitHubSync.resolve(id, pick); App.toast('Done — this design has one version again' + (pick === 'both' ? ', and your version is a project of its own' : '')); render();
+        }
+        if (b.dataset.a === 'vname') {
+          const note = prompt('Name for the design as it is now (for example “before the reroute” or “ordered 18 Dec”)', '');
+          if (note && note.trim()) { if (id === Model.S.id) await requireSaved(); await api('POST', '/api/projects/' + id + '/versions', { reason: 'checkpoint', note: note.trim() }); await showHistory(id, name); App.toast('Version “' + note.trim() + '” kept'); }
+        }
+        if (b.dataset.a === 'vcopy') {
+          const d = await api('GET', '/api/projects/' + id + '/versions/' + b.dataset.v); delete d.id; delete d.fab; delete d.locked; d.name = name + ' (version ' + b.dataset.v + ')';
+          const made = await api('PUT', '/api/projects/', d); await open(made.id); App.toast('Opened version ' + b.dataset.v + ' as the new project “' + d.name + '”', 7000);
+        }
+        if (b.dataset.a === 'ghrestore' && confirm(`Restore “${name}” to the state saved to GitHub on ${b.dataset.when}? The current state is kept as a version too.`)) {
+          const d = await GitHubSync.readAt(b.dataset.folder, b.dataset.c);
+          if (!d) { App.toast('That save has no design file'); return; }
+          if (id === Model.S.id) await requireSaved();
+          await api('POST', '/api/projects/' + id + '/versions', { reason: 'before restore', note: 'before the GitHub save of ' + b.dataset.when + ' was restored' });
+          await api('PUT', '/api/projects/' + id, { ...d, id, edited: Date.now() / 1000 });
+          if (id === Model.S.id) await open(id, true); else render();
+          App.toast(`Restored “${name}” from GitHub (${b.dataset.when})`);
+        }
+        if (b.dataset.a === 'brestore' && confirm(`Bring “${name}” back as it was in the backup of ${b.dataset.day}?${''} If the project exists now, its current state is kept as a version.`)) {
+          if (id === Model.S.id) await requireSaved();
+          await api('POST', '/api/projects/_backups/' + b.dataset.b + '/restore', { id });
+          if (id === Model.S.id) await open(id, true); else await showStorage(b.dataset.b);
+          App.toast(`Restored “${name}” from the backup of ${b.dataset.day}`);
+        }
         if (b.dataset.a === 'restore') {
           const v = +b.dataset.v, d = b.dataset.when;
           if (confirm(`Restore “${name}” to version ${v} from ${d}? The current state is kept as a version too.`)) {
@@ -475,5 +551,5 @@ const Projects = (() => {
       } catch (err) { App.toast(err.message); }
     };
   }
-  return { init, show, close, saveNow, saveAs, create, nameKey, designContent, setIndexTimes, openId: id=>open(id), pause: v => { paused = !!v; }, get online() { return online; }, get myLib() { return myLib; }, loadLibrary, savePart, deletePart, markLoaded: () => { lastSaved = ''; } };
+  return { init, show, close, saveNow, saveAs, create, nameKey, designContent, setIndexTimes, closeGone, openId: id=>open(id), pause: v => { paused = !!v; }, get online() { return online; }, get myLib() { return myLib; }, loadLibrary, savePart, deletePart, markLoaded: () => { lastSaved = ''; } };
 })();

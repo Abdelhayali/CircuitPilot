@@ -91,11 +91,32 @@
   const dbDel = (s, k) => tx(s, st => st.delete(k), true);
   const dbPutMany = (s, vs) => tx(s, st => { for (const v of vs) st.put(v); }, true);
 
+  // ask the browser to keep this site's storage (without it a browser may clear the projects when the disk is full)
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => { }); } catch (e) { }
+
   // ---------- projects + My Library (same answers as store.py) ----------
   const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
-  const KEEP_VERSIONS = 200;
+  // Design history, thinned with age like store.py: the newest 40 autosaves all stay, then one per 10 minutes for a
+  // day, one per day for a month, one per week after that. Versions with a reason of their own all stay.
+  const KEEP_RECENT = 40, KEEP_AUTOSAVES = 260, KEEP_SPECIAL = 240;
+  async function thin(vs, pid) {
+    // reading every version is slow for a big design: only when there is something to thin, and not on every save
+    const keys=await resultOf(vs.index('project').getAllKeys(pid));
+    if (keys.length<=KEEP_RECENT || (keys.length%8 && keys.length<KEEP_AUTOSAVES+KEEP_SPECIAL)) return;
+    const rows=(await resultOf(vs.index('project').getAll(pid))).map(v=>({version:v.version,saved:v.saved,reason:v.reason})).sort((a,b)=>b.version-a.version);
+    const now=Date.now()/1000, seen=new Set(); let kept=0, i=0;
+    for (const v of rows.filter(r=>r.reason==='save')) {
+      if (i++>=KEEP_RECENT) {
+        const age=now-v.saved, key=age<86400 ? 'm'+Math.floor(v.saved/600) : age<30*86400 ? 'd'+Math.floor(v.saved/86400) : 'w'+Math.floor(v.saved/604800);
+        if (seen.has(key) || kept>=KEEP_AUTOSAVES) { vs.delete(v.version); continue; }
+        seen.add(key);
+      }
+      kept++;
+    }
+    for (const v of rows.filter(r=>r.reason!=='save').slice(KEEP_SPECIAL)) vs.delete(v.version);
+  }
   const resultOf = req => new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result); req.onerror=()=>reject(req.error);});
-  async function editProject(method, id, sub, body) {
+  async function editProject(method, id, sub, body, base) {
     const db = await openDb('circuitpilot');
     const t = db.transaction(['projects','versions'],'readwrite');
     const ps=t.objectStore('projects'), vs=t.objectStore('versions'), pid=id||newId();
@@ -104,7 +125,13 @@
       const old=await resultOf(ps.get(pid)), prev=old&&!old.deleted ? old : null;
       const now=Math.max(Date.now()/1000,(old?.updated||0)+.002);
       const restoring=method==='POST' && sub==='restore', deleting=method==='DELETE';
-      let stored=body, reason='save';
+      if (method==='POST' && sub==='versions') {   // keep a state in the history without changing the project
+        if (!prev) throw httpError(404,'project not found');
+        const b=body||{}, d=b.data ? {...b.data,id:pid} : prev.data, why=String(b.reason||'checkpoint').slice(0,40);
+        const version=await resultOf(vs.add({pid,name:b.data ? String(d.name||prev.name).slice(0,200) : prev.name,parts:(d.components||[]).length,data:d,saved:now,reason:why==='save'?'checkpoint':why,note:b.note?String(b.note).slice(0,300):''}));
+        await thin(vs,pid); await done; return {id:pid,version};
+      }
+      let stored=body, reason='save', conflict=false;
       if (restoring) {
         const v=await resultOf(vs.get(+body?.version || 0));
         if (!v || v.pid!==pid) throw httpError(404,'version not found');
@@ -125,22 +152,36 @@
       if (prev) {
         const before=(prev.data.components||[]).length, after=(data?.components||[]).length;
         if (reason==='save' && after<before && (before-after>=3 || after<before*.8)) reason='parts removed';
+        // changed here since the state this save was made from (another tab, a sync): keep that state, say so
+        conflict=!restoring && !deleting && base!=null && base!=='' && prev.updated>+base+.001;
+        if (conflict) reason='changed elsewhere';
         await resultOf(vs.add({pid,name:prev.name,parts:before,data:prev.data,saved:now,reason}));
-        const keys=await resultOf(vs.index('project').getAllKeys(pid));
-        for (const key of keys.slice(0,Math.max(0,keys.length-KEEP_VERSIONS))) vs.delete(key);
+        await thin(vs,pid);
       }
       ps.put(deleting ? {id:pid,name,deleted:now,parts:(prev.data.components||[]).length,created:prev.created,updated:now} :
         {id:pid,name,data,created:old?.created||now,updated:now});
       await done;
-      return deleting ? {ok:true} : restoring ? {id:pid,restored:+body.version,parts:(data.components||[]).length,updated:now} : {id:pid,name,updated:now};
+      return deleting ? {ok:true} : restoring ? {id:pid,restored:+body.version,parts:(data.components||[]).length,updated:now} : conflict ? {id:pid,name,updated:now,conflict:true} : {id:pid,name,updated:now};
     } catch (e) {
       try { t.abort(); } catch (_) { }
       await done.catch(()=>{});
       throw e;
     }
   }
-  async function projects(method, parts, body) {
+  async function projects(method, parts, body, base) {
     const [id, sub, version] = parts;
+    // shared state of the saving system (sync links): in this browser, next to the projects
+    if (id==='_state') {
+      const k='cp.state.'+sub;
+      if (method==='GET') { try { return JSON.parse(localStorage.getItem(k)||'null'); } catch (e) { return null; } }
+      localStorage.setItem(k,JSON.stringify(body)); return {ok:true};
+    }
+    if (id==='_backups') { if (method==='GET') return []; throw httpError(400,'Backups are made by the Windows app. In the browser, use ⌥ GitHub or Export to keep a copy.'); }
+    if (id==='_info') {
+      const all=await dbAll('projects'), est=navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate().catch(()=>({})) : {};
+      let kept=false; try { kept=!!(navigator.storage && navigator.storage.persisted && await navigator.storage.persisted()); } catch (e) { }
+      return {path:'this browser ('+location.host+')',browser:true,projects:all.filter(p=>!p.deleted).length,size:est.usage||0,healthy:true,persistent:kept,backups:0};
+    }
     if (method==='GET' && sub==='versions') {
       if (version) {
         const v=await dbGet('versions',+version);
@@ -148,7 +189,7 @@
         return v.data;
       }
       const entries=await tx('versions',st=>st.index('project').getAll(id));
-      return entries.reverse().map(({version,name,parts,saved,reason})=>({version,name,parts,saved,reason}));
+      return entries.reverse().map(({version,name,parts,saved,reason,note})=>({version,name,parts,saved,reason,note:note||''}));
     }
     if (method === 'GET' && (!id || id==='_deleted')) {
       const all = await dbAll('projects');
@@ -159,7 +200,7 @@
       const p = await dbGet('projects', id); if (!p || p.deleted) throw httpError(404, 'project not found');
       return sub === 'meta' ? { id: p.id, name: p.name, updated: p.updated } : p.data;
     }
-    if (method==='PUT' || method==='POST' || (method==='DELETE' && id)) return editProject(method,id,sub,body);
+    if (method==='PUT' || method==='POST' || (method==='DELETE' && id)) return editProject(method,id,sub,body,base);
     throw httpError(404, 'unknown endpoint');
   }
   async function library(method, key, body) {
@@ -619,7 +660,7 @@
     if (p.startsWith('/llm-cloud/') || p.startsWith('/llm-ext/')) return json({ error: 'This provider does not accept requests from web pages. In CircuitPilot on the web, API keys only go straight to the provider, never through our servers — use this provider in the desktop version.' }, 403);
     if (p.startsWith('/llm-proxy/')) return json({ error: 'Local model servers are reached directly in the web version' }, 404);
     const seg = p.split('/').filter(Boolean).slice(1).map(decodeURIComponent);   // ['projects', id, 'meta'] …
-    if (seg[0] === 'projects') return json(await projects(method, seg.slice(1), method === 'PUT' || method === 'POST' ? await bodyJson() : null));
+    if (seg[0] === 'projects') return json(await projects(method, seg.slice(1), method === 'PUT' || method === 'POST' ? await bodyJson() : null, header('X-CircuitPilot-Base')));
     if (seg[0] === 'library') return json(await library(method, seg[1], method === 'PUT' || method === 'POST' ? await bodyJson() : null));
     if (p === '/api/parts/search') return json(await partsSearch(q.get('q'), q.get('limit')));
     if (p === '/api/parts/local') return json({ source: 'local', results: await searchLocal(q.get('q'), +q.get('limit') || 50) });

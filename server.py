@@ -528,6 +528,20 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return self._send(423, json.dumps({"error": "Claude is running " + lk["tool"] + " on this project - saving is paused until it finishes", "job": lk["tool"]}).encode(), "application/json")
                 if m == "GET" and key == "_deleted":
                     out = store.deleted_projects()
+                elif key == "_state" and len(parts) > 2:      # shared state of the saving system (sync links)
+                    out = store.set_state(parts[2], body) if m in ("PUT", "POST") else store.get_state(parts[2])
+                elif key == "_info" and m == "GET":
+                    out = store.info()
+                elif key == "_backups":
+                    if m == "POST" and len(parts) > 3 and parts[3] == "restore":
+                        out = store.restore_from_backup(parts[2], (body or {}).get("id"))
+                    elif m == "POST":
+                        out = store.backup_now()
+                    else:
+                        out = store.backup_projects(parts[2]) if len(parts) > 2 else store.list_backups()
+                elif m == "POST" and key and len(parts) > 2 and parts[2] == "versions":
+                    b = body or {}
+                    out = store.add_version(key, b.get("data"), b.get("reason") or "checkpoint", b.get("note"))
                 elif m == "GET" and key and len(parts) > 2 and parts[2] == "meta":
                     out = store.get_meta(key)
                     if _job_lock(key):
@@ -539,7 +553,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 elif m == "GET":
                     out = store.get_project(key) if key else store.list_projects()
                 elif m in ("PUT", "POST"):
-                    out = store.save_project(key, body)
+                    base = self.headers.get("X-CircuitPilot-Base")
+                    out = store.save_project(key, body, float(base) if base else None)
                 elif m == "DELETE" and key:
                     # bulk-delete guard: a third project deleted within 20 s is refused unless the request says the user
                     # asked for it (the Projects list sends X-CircuitPilot-User: 1). A sync or script gone wrong stops here.

@@ -103,6 +103,35 @@ const GitHub = (() => {
     }
   }
 
+  // One commit on top of a snapshot that was read before: files written, paths removed. When someone else committed
+  // since the snapshot GitHub answers 422 and nothing is changed: the caller reads and decides again (js/sync.js).
+  async function commitOn({ repo, snap, files = {}, remove = [], message, onStep = () => { } }) {
+    const base = `/repos/${repo}`, entries = [], todo = [];
+    for (const [path, d] of Object.entries(files)) if (snap.files.get(path) !== await gitSha(d)) todo.push([path, d]);
+    const gone = remove.filter(p => snap.files.has(p) && !(p in files));
+    if (!todo.length && !gone.length) return { changed: 0 };
+    let next = 0, done = 0;
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      while (next < todo.length) { const [path, d] = todo[next++]; const blob = await api('POST', `${base}/git/blobs`, { content: b64(d), encoding: 'base64' }); entries.push({ path, mode: '100644', type: 'blob', sha: blob.sha }); onStep(`Uploading ${++done}/${todo.length}…`); }
+    }));
+    for (const path of gone) entries.push({ path, mode: '100644', type: 'blob', sha: null });
+    const nt = await api('POST', `${base}/git/trees`, { base_tree: snap.tree, tree: entries });
+    const nc = await api('POST', `${base}/git/commits`, { message, tree: nt.sha, parents: [snap.head] });
+    await api('PATCH', `${base}/git/refs/heads/${BRANCH}`, { sha: nc.sha, force: false });
+    return { changed: todo.length + gone.length };
+  }
+  // ---------- the history GitHub keeps: every save of a design folder is a commit ----------
+  async function history(repo, folder) {
+    const r = await api('GET', `/repos/${repo}/commits?sha=${BRANCH}&path=${encodeURIComponent(folder)}&per_page=60`);
+    return r.map(c => ({ sha: c.sha, at: Date.parse(c.commit.committer.date) / 1000, message: String(c.commit.message || '').split('\n')[0], by: (c.commit.committer && c.commit.committer.name) || '' }));
+  }
+  // the design of a folder as it was at one commit (null: the folder had no design file then)
+  async function readAt(repo, commit, folder) {
+    let list; try { list = await api('GET', `/repos/${repo}/contents/${folder.split('/').map(encodeURIComponent).join('/')}?ref=${commit}`); } catch (e) { if (e.status === 404) return null; throw e; }
+    const f = Array.isArray(list) && list.find(e => e.type === 'file' && /\.circuit\.json$/.test(e.name));
+    return f ? JSON.parse(await readBlob(repo, f.sha)) : null;
+  }
+
   // the README of one design folder: what the files are and where they came from (paths relative to the folder)
   function readme(name, paths) {
     const groups = [['Design', p => /\.json$/.test(p)], ['Gerbers and drill (fabrication)', p => p.startsWith('gerbers/')], ['JLCPCB assembly (BOM + CPL)', p => p.startsWith('jlcpcb/')],
@@ -205,12 +234,18 @@ const GitHub = (() => {
       catch (e) { if (e.status !== 422 || attempt >= 3) throw e; }
     }
   }
-  async function commitOnce({ repo, folder, name, files, index, onStep = () => { } }) {
+  async function commitOnce({ repo, folder, name, files, index, expect, onStep = () => { } }) {
     const base = `/repos/${repo}`, prefix = folder ? folder + '/' : '';
     const head = await api('GET', `${base}/git/ref/heads/${BRANCH}`);
     const commit = await api('GET', `${base}/git/commits/${head.object.sha}`);
     const tree = await api('GET', `${base}/git/trees/${commit.tree.sha}?recursive=1`);
     const remote = new Map(tree.tree.filter(e => e.type === 'blob' && e.path.startsWith(prefix)).map(e => [e.path, e.sha]));
+    // expect: the version of the design file this save is based on. Another one there now means another PC saved in
+    // between: stop instead of writing over it (the sync then shows both versions)
+    if (expect !== undefined) {
+      const there = [...remote].filter(([p]) => /^[^/]+\.circuit\.json$/.test(p.slice(prefix.length)));
+      if (there.length && !there.some(([, sha]) => sha === expect)) { const e = new Error('GitHub has another version of this design (saved from another PC). Nothing was overwritten.'); e.status = 409; throw e; }
+    }
     const want = Object.assign({}, files, { 'README.md': readme(name || folder, Object.keys(files).concat(['README.md'])) });
     // .circuitpilot-files lists what CircuitPilot wrote here last time: only those files are removed when they are no
     // longer made. Anything else in the folder (your notes, electrodes/, photos) is never touched. A folder saved before
@@ -283,5 +318,5 @@ const GitHub = (() => {
   }
   const account = () => { try { return localStorage.getItem('cp.github.login') || ''; } catch (e) { return ''; } };
 
-  return { INDEX, indexParse, indexCsv, snapshot, commitFiles, getToken, setToken, getIdToken, setIdToken, getRepo, setRepo, check, account, listRepos, createRepo, saveDesign, listDesigns, readBlob, gitSha, slug, oauthAvailable, signIn, finishSignIn, signOut };
+  return { INDEX, indexParse, indexCsv, snapshot, commitFiles, commitOn, history, readAt, getToken, setToken, getIdToken, setIdToken, getRepo, setRepo, check, account, listRepos, createRepo, saveDesign, listDesigns, readBlob, gitSha, slug, oauthAvailable, signIn, finishSignIn, signOut };
 })();

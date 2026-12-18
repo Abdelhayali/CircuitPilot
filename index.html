@@ -568,11 +568,11 @@
     <div id="ghSaveBox" style="display:none;margin-top:12px;padding-top:10px;border-top:1px solid var(--line, #333)">
       <p class="small" style="margin:0 0 8px" id="ghWhere"></p>
       <div class="row-h" style="margin-bottom:8px">
-        <button id="ghLoadAll" title="Download every design in the repository to this PC. Nothing is uploaded. A design you changed here since the last sync is kept, not overwritten.">⇩ Load all designs</button>
-        <button id="ghSync" title="Compares the project list in the repository (CircuitPilot-projects.csv — opens in Excel: name, created, last modified) with this PC: designs missing here or newer on GitHub are downloaded, designs missing on GitHub or newer here are uploaded. Every PC that syncs ends up with the same designs, the last edited copy of each.">⇅ Sync all designs</button>
+        <button id="ghLoadAll" title="Download every design in the repository to this PC. Nothing is uploaded and nothing here is overwritten: a design changed on both sides is listed in Projects for you to choose.">⇩ Load all designs</button>
+        <button id="ghSync" title="Makes this PC and the repository the same. Only one side changed: that side is copied. Both changed: nothing is overwritten, you choose in Projects. A delete is carried over (the design stays in Deleted projects and in the GitHub history). A rename keeps the folder.">⇅ Sync all designs</button>
       </div>
       <div class="row-h">
-        <label class="small"><input type="checkbox" id="ghAuto"> Auto-save after changes</label>
+        <label class="small" title="Every change is sent to GitHub a few seconds later, and designs changed on another PC are loaded at start, when you come back to the window and every ten minutes"><input type="checkbox" id="ghAuto"> Keep in sync automatically</label>
         <button id="ghSaveAll">Save all designs</button>
         <button id="ghGo" class="primary">Save design now</button>
       </div>
@@ -634,7 +634,7 @@
 <div id="toast"></div>
 
 <script src="js/config.js?v=202611231810"></script>
-<script src="js/static-backend.js?v=202611280600"></script>
+<script src="js/static-backend.js?v=202612180100"></script>
 <script src="js/lib.js?v=202611232100"></script>
 <script src="js/view.js?v=202612071200"></script>
 <dialog id="advancedRouteDialog" class="bench-dialog advanced-route" aria-labelledby="advancedRouteTitle">
@@ -852,13 +852,14 @@
 <script src="js/exports.js?v=202611111200"></script>
 <script src="js/pcbpdf.js?v=202611111200"></script>
 <script src="js/folder.js?v=202611231900"></script>
-<script src="js/projects.js?v=202611280700"></script>
+<script src="js/projects.js?v=202612180100"></script>
 <script src="js/cloud.js?v=202611232100"></script>
 <script src="js/editor.js?v=202610301800"></script>
 <script src="js/jlcorder.js?v=202611231400"></script>
-<script src="js/github.js?v=202611280500"></script>
+<script src="js/github.js?v=202612180100"></script>
+<script src="js/sync.js?v=202612180100"></script>
 <script src="js/welcome.js?v=202612172000"></script>
-<script src="js/app.js?v=202612161300"></script>
+<script src="js/app.js?v=202612180100"></script>
 <script src="js/pcb-blanks.js?v=202611281200"></script>
 <script src="js/design-sketch.js?v=202612071200"></script>
 <script src="js/bench-tools.js?v=202611271500"></script>

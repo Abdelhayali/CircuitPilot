@@ -1388,228 +1388,133 @@ const App = (() => {
 
   // ---------- save designs to GitHub (js/github.js): one folder per design in the repository the user chooses ----------
   const ghStorageKey = (key,repo) => key+':'+repo.toLowerCase();
+  // what older versions remembered in this browser (taken over once by ghState)
   function ghStorage(key,repo) {
     try {
       const scoped=localStorage.getItem(ghStorageKey(key,repo));
       if (scoped) return JSON.parse(scoped);
-      // The old app stored one set of links for the active repository.
       const legacyRepo=localStorage.getItem('cp.github.legacyRepo');
       if (legacyRepo && legacyRepo!==repo.toLowerCase()) return {};
-      localStorage.setItem('cp.github.legacyRepo',repo.toLowerCase());
       return JSON.parse(localStorage.getItem(key)||'{}');
     } catch (e) { return {}; }
   }
-  const ghMap = (repo=GitHub.getRepo()) => ghStorage('cp.github.folders',repo);
-  const ghSetMap = (repo,m) => { try { localStorage.setItem(ghStorageKey('cp.github.folders',repo),JSON.stringify(m)); } catch (e) { } };
-  // Folder guesses are for display. Only a completed save or match records the association.
+  // ---------- the sync links: which folder is which project and what both sides were at the last sync ----------
+  // They are stored with the projects (not in one browser), so the app window, a browser tab and Claude all see the
+  // same links, and they are lost only together with the projects themselves.
+  const ghStateKey = repo => 'github--' + repo.toLowerCase().replace('/', '--');
+  let ghCache = { repo: '', st: null };
+  async function ghState(repo) {
+    let st = null;
+    const r = await fetch('/api/projects/_state/' + ghStateKey(repo));
+    if (r.ok) st = await r.json(); else if (r.status !== 404) throw new Error('Could not read the sync links (' + r.status + ')');
+    if (!st || !st.links) {
+      st = { links: {}, conflicts: {} };
+      const map = ghStorage('cp.github.folders', repo), synced = ghStorage('cp.github.synced', repo);
+      for (const [folder, v] of Object.entries(synced)) if (v && v.pid && v.local) st.links[v.pid] = { folder, sha: v.sha || '', hash: v.local, u: 0 };
+      for (const [pid, folder] of Object.entries(map)) if (!st.links[pid] && typeof folder === 'string') st.links[pid] = { folder, sha: '', hash: '', u: 0 };
+    }
+    ghCache = { repo, st };
+    return st;
+  }
+  async function ghSetState(repo, st) {
+    const r = await fetch('/api/projects/_state/' + ghStateKey(repo), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(st) });
+    if (!r.ok) throw new Error('Could not store the sync links (' + r.status + ')');
+    ghCache = { repo, st };
+  }
+  // the folder of the open design (a guess until its first save)
   function ghFolder() {
-    return ghMap()[Model.S.id] || GitHub.slug(Model.S.name,'design');
+    const l = ghCache.repo === GitHub.getRepo() && ghCache.st && ghCache.st.links[Model.S.id];
+    return (l && l.folder) || GitHub.slug(Model.S.name,'design');
   }
   // one GitHub operation at a time (save, autosave, sync): two of them at once would fight over the branch
   let ghChain = Promise.resolve();
   const ghQueued = fn => { const p = ghChain.then(fn); ghChain = p.catch(() => { }); return p; };
-  // what each design looked like the last time it was saved to or loaded from GitHub: { folder: { sha, local } }
-  const ghSynced = repo => ghStorage('cp.github.synced',repo);
-  const ghSetSynced = (repo,m) => { try { localStorage.setItem(ghStorageKey('cp.github.synced',repo),JSON.stringify(m)); } catch (e) { } };
-  // hash of the project as the local store holds it (null: no such project here)
-  async function localHash(pid) {
-    const r = await fetch('/api/projects/' + encodeURIComponent(pid)); if (!r.ok) return null;
-    return ghDesignHash(await r.json());
+  // Compare design data with stable keys so download timestamps and local IDs do not look like edits.
+  const ghDesignHash = project => GitHub.gitSha(Projects.designContent(project, true));
+  // what the sync engine (js/sync.js) works with: this store, the repository, the links
+  function ghEnv(repo) {
+    const call = async (method, path, body, headers) => {
+      const r = await fetch(path, { method, headers: Object.assign(body ? { 'content-type': 'application/json' } : {}, headers || {}), body: body ? JSON.stringify(body) : undefined });
+      const out = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(out.error || 'The project store answered ' + r.status);
+      return out;
+    };
+    const at = id => '/api/projects/' + encodeURIComponent(id);
+    return {
+      repo,
+      io: { INDEX: GitHub.INDEX, indexParse: GitHub.indexParse, indexCsv: GitHub.indexCsv, gitSha: GitHub.gitSha, slug: GitHub.slug, fileSlug: n => Exports.slug(n), nameKey: Projects.nameKey, hash: ghDesignHash },
+      remote: { snapshot: () => GitHub.snapshot(repo), read: sha => GitHub.readBlob(repo, sha), commit: o => GitHub.commitOn(Object.assign({ repo }, o)) },
+      local: {
+        list: () => call('GET', '/api/projects'), deleted: () => call('GET', '/api/projects/_deleted'),
+        lastDeleted: async id => { const vs = await call('GET', at(id) + '/versions'); return vs.length ? call('GET', at(id) + '/versions/' + vs[0].version) : null; },
+        get: id => call('GET', at(id)), put: (id, d) => call('PUT', at(id), d),
+        remove: id => call('DELETE', at(id), undefined, { 'X-CircuitPilot-User': '1' }),
+        addVersion: (id, data, reason, note) => call('POST', at(id) + '/versions', { data, reason, note }),
+      },
+      state: { load: () => ghState(repo), save: st => ghSetState(repo, st) },
+    };
   }
-  async function putProject(pid, data) {
-    const r = await fetch('/api/projects/' + encodeURIComponent(pid), { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
-    if (!r.ok) throw new Error('could not store the project here (' + r.status + ')');
-    return r.json();
+  // after a sync: show the result the open design may have got, and say when a choice is waiting
+  async function ghAfterSync(rep, open) {
+    Projects.setIndexTimes('on GitHub ('+GitHub.getRepo()+')',rep.times);
+    if (rep.reopen && Model.S.id===open) { try { await Projects.openId(open); } catch (e) { Projects.closeGone(); } }
+    if (rep.conflicts.length) toast('⚠ ' + rep.conflicts.length + ' design' + (rep.conflicts.length === 1 ? ' was' : 's were') + ' changed here and on GitHub: ' + rep.conflicts.slice(0, 3).join(', ') + '. Nothing was overwritten — open ▤ Projects to choose.', 12000);
+    ghPaintIdle();
   }
   // one save: every file of the open design, or without images, PDFs and enclosure files when light (autosave)
   async function ghSaveRaw({ light = false, onStep = () => { } } = {}) {
     const repo = GitHub.getRepo(); if (!repo) throw new Error('Choose a repository first');
     if (Projects.online && !await Projects.saveNow()) throw new Error('Save this design locally before sending it to GitHub.');
-    const pid=Model.S.id, map=ghMap(repo), name=Model.S.name || 'Untitled';
-    let folder=map[pid];
+    const pid=Model.S.id, name=Model.S.name || 'Untitled', env=ghEnv(repo);
+    if (!pid) throw new Error('Save this design locally before sending it to GitHub.');
+    // first: does GitHub hold a version this PC has not seen (another PC saved)? Then it is loaded, or — when this
+    // design was changed here too — both are kept and the user chooses. It is never written over.
+    const chk = await Sync.run(env, { only: pid, open: pid, downloadOnly: true, say: onStep });
+    if (chk.conflicts.length) { await ghAfterSync(chk, pid); const e = new Error('Not saved: “' + name + '” was also changed on GitHub (from another PC). Open ▤ Projects to choose which version to keep.'); e.conflict = true; throw e; }
+    if (chk.down.length || chk.reopen) { await ghAfterSync(chk, pid); return { changed: 0, loaded: true, repo, folder: ghFolder(), url: `https://github.com/${repo}`, skipped: [] }; }
+    const st = await ghState(repo);
+    let folder = st.links[pid] && st.links[pid].folder;
     if (!folder) {
-      const snap=await GitHub.snapshot(repo), rows=await ghReadIndex(repo,snap,onStep);
-      folder=rows.find(r=>r.id===pid && pid)?.folder || ghFreeFolder(name,new Set(rows.map(r=>r.folder)));
+      const snap = await GitHub.snapshot(repo), rows = await Sync.readIndex(env, snap, onStep);
+      const taken = new Set(rows.map(r => r.folder));
+      if (snap.files.has(Sync.DELETED)) for (const t of Sync.parseDeleted(await GitHub.readBlob(repo, snap.files.get(Sync.DELETED)))) taken.add(t.folder);
+      folder = (rows.find(r => r.id === pid) || {}).folder;
+      if (!folder) { const base = GitHub.slug(name,'design'); let i = 2; folder = base; while (taken.has(folder)) folder = base + '-' + i++; }
     }
     const { base, files, skipped } = await buildAll({ light });
     const out = {}; for (const [n, d] of Object.entries(files)) out[n.slice(base.length + 1)] = d;
-    const meta = (await (await fetch('/api/projects')).json().catch(() => [])).find(p => p.id === Model.S.id) || {};
-    const r = await GitHub.saveDesign({ repo, folder, name, files: out, onStep, index: { name, id: Model.S.id || '', created: +meta.created || 0, edited: +Model.S.edited || +meta.edited || Date.now() / 1000, parts: Model.S.components.length } });
+    const meta = (await (await fetch('/api/projects')).json().catch(() => [])).find(p => p.id === pid) || {};
+    const expect = st.links[pid] && st.links[pid].folder === folder && st.links[pid].sha ? st.links[pid].sha : undefined;
+    const r = await GitHub.saveDesign({ repo, folder, name, files: out, onStep, expect, index: { name, id: pid, created: +meta.created || 0, edited: +Model.S.edited || +meta.edited || Date.now() / 1000, parts: Model.S.components.length } });
     const dk = Object.keys(out).find(k => /\.circuit\.json$/.test(k));
-    if (dk && pid) {
-      map[pid]=folder; ghSetMap(repo,map);
-      const m=ghSynced(repo); m[folder]={pid,sha:await GitHub.gitSha(out[dk]),local:(await localHash(pid))||''}; ghSetSynced(repo,m);
+    if (dk) {
+      const now = await ghState(repo), cur = await fetch('/api/projects/' + encodeURIComponent(pid));
+      if (cur.ok) { now.links[pid] = { folder, sha: await GitHub.gitSha(out[dk]), hash: await ghDesignHash(await cur.json()), u: +meta.updated || 0 }; delete now.conflicts[pid]; await ghSetState(repo, now); }
     }
     return Object.assign(r, { skipped, repo });
   }
   const ghSave = opts => ghQueued(() => ghSaveRaw(opts));
-  // Compare design data with stable keys so download timestamps and local IDs do not look like edits.
-  const ghDesignHash = project => GitHub.gitSha(Projects.designContent(project, true));
-  function ghFreeFolder(name,folders) {
-    const base=GitHub.slug(name,'design');
-    let folder=base, i=2;
-    while (folders.has(folder)) folder=base+'-'+i++;
-    folders.add(folder);
-    return folder;
-  }
-  async function ghProjectList() {
-    const r=await fetch('/api/projects');
-    if (!r.ok) throw new Error('Could not read the local project list.');
-    return r.json();
-  }
-  async function ghReadIndex(repo,snap,say) {
-    const saved=snap.files.has(GitHub.INDEX) ? GitHub.indexParse(await GitHub.readBlob(repo,snap.files.get(GitHub.INDEX))) : [];
-    const listed=new Map(saved.map(r=>[r.folder,r])), folders=new Map(), index=[];
-    for (const [path,sha] of snap.files) {
-      const m=/^([^/]+)\/[^/]+\.circuit\.json$/.exec(path);
-      if (!m) continue;
-      const choices=folders.get(m[1])||[];
-      choices.push({path,sha}); folders.set(m[1],choices);
-    }
-    for (const [folder,choices] of folders) {
-      const row=listed.get(folder)||{folder,created:0};
-      choices.sort((a,b)=>a.path.localeCompare(b.path));
-      const file=choices.find(f=>f.sha===row.sha) || choices.find(f=>f.path===folder+'/'+GitHub.slug(row.name,'design')+'.circuit.json') || choices[0];
-      row.path=file.path;
-      if (row.sha!==file.sha || !row.id || !row.edited) {
-        say('Reading '+folder+'…');
-        row.data=JSON.parse(await GitHub.readBlob(repo,file.sha));
-        Object.assign(row,{name:row.data.name||row.name||folder,id:row.data.id||'',edited:+row.data.edited||row.edited||0,parts:(row.data.components||[]).length});
-      }
-      row.sha=file.sha;
-      index.push(row);
-    }
-    const names=new Map();
-    for (const r of index) names.set(r.name,(names.get(r.name)||0)+1);
-    for (const r of index) if (names.get(r.name)>1) {
-      r.data ||= JSON.parse(await GitHub.readBlob(repo,r.sha));
-      r.content=await ghDesignHash(r.data);
-    }
-    return index;
-  }
-  function ghPairProjects(index,here,map,synced) {
-    const activeIds=new Set(here.map(p=>p.id)), byId=new Map(here.map(p=>[p.id,p]));
-    const linked=folder=>here.some(p=>map[p.id]===folder)||activeIds.has(synced[folder]?.pid);
-    const ordered=index.slice().sort((a,b)=>Number(linked(b.folder))-Number(linked(a.folder)) ||
-      (+b.edited||0)-(+a.edited||0) || a.folder.localeCompare(b.folder));
-    const byRemoteId=new Map(), bySha=new Map(), byContent=new Map(), canonical=new Map(), rows=[];
-    for (const r of ordered) {
-      const first=(r.id && byRemoteId.get(r.id))||bySha.get(r.sha)||(r.content && byContent.get(r.content));
-      canonical.set(r.folder,first||r);
-      if (r.id) byRemoteId.set(r.id,first||r);
-      bySha.set(r.sha,first||r);
-      if (r.content) byContent.set(r.content,first||r);
-      if (!first) rows.push(r);
-    }
-    const claimed=new Set(), paired=new Map();
-    const pair=(r,p)=>{ paired.set(r,p); claimed.add(p.id); };
-    for (const r of rows) {
-      const preferred=byId.get(synced[r.folder]?.pid), exact=byId.get(r.id);
-      const candidates=here.filter(p=>!claimed.has(p.id)&&canonical.get(map[p.id])===r);
-      const p=[preferred,exact,...candidates].find(p=>p && !claimed.has(p.id) &&
-        (p===preferred || candidates.includes(p)));
-      if (p) pair(r,p);
-    }
-    for (const r of rows) {
-      const p=byId.get(r.id);
-      if (!paired.has(r) && p && !claimed.has(p.id) && !canonical.has(map[p.id])) pair(r,p);
-    }
-    for (const r of rows) {
-      if (paired.has(r) || !Projects.nameKey(r.name)) continue;
-      const name=Projects.nameKey(r.name);
-      const match=here.filter(p=>!claimed.has(p.id)&&!canonical.has(map[p.id])&&Projects.nameKey(p.name)===name);
-      if (match.length===1 && rows.filter(x=>!paired.has(x)&&Projects.nameKey(x.name)===name).length===1) pair(r,match[0]);
-    }
-    const unmapped=here.filter(p=>!claimed.has(p.id)&&!paired.has(canonical.get(map[p.id]))&&!paired.has(byRemoteId.get(p.id)));
-    return {rows,paired,unmapped,aliases:index.length-rows.length};
-  }
-  async function ghSyncRaw(say,downloadOnly=false) {
+  // the whole store against the whole repository (js/sync.js has the rules)
+  async function ghSyncRaw(say,downloadOnly=false,extra={}) {
     const repo=GitHub.getRepo();
     if (!repo) throw new Error('Choose a repository first');
     if (!Projects.online || !await Projects.saveNow()) throw new Error('Save your local edits before syncing.');
-    say('Reading the project list in '+repo+'…');
-    const snap=await GitHub.snapshot(repo), index=await ghReadIndex(repo,snap,say);
-    const here=await ghProjectList(), map=ghMap(repo), synced=ghSynced(repo), open=Model.S.id;
-    const {rows,paired,unmapped,aliases}=ghPairProjects(index,here,map,synced);
-    const ids=new Set(here.map(p=>p.id)), folders=new Set(index.map(r=>r.folder)), files={}, times={};
-    const rep={up:[],down:[],same:0,skipped:[],kept:[],aliases,total:rows.length};
-    let reopen=false, indexChanged=false;
-    const readLocal=async id=>{
-      const r=await fetch('/api/projects/'+encodeURIComponent(id));
-      if (!r.ok) throw new Error('Could not read a local project.');
-      return r.json();
-    };
-    const readRemote=async r=>r.data || (r.data=JSON.parse(await GitHub.readBlob(repo,r.sha)));
-    const record=(r,pid,local)=>{
-      map[pid]=r.folder; synced[r.folder]={pid,sha:r.sha,local};
-      times[pid]={created:r.created||0,edited:r.edited||0};
-    };
-    const upload=async(p,r,d,hash)=>{
-      const text=JSON.stringify(d,null,1), file=r?.path;
-      if (!r) {
-        const folder=ghFreeFolder(p.name,folders);
-        r={folder,created:+p.created||0,path:folder+'/'+Exports.slug(p.name)+'.circuit.json'};
-        index.push(r);
-      }
-      files[file||r.path]=text;
-      Object.assign(r,{name:d.name||r.folder,id:p.id,edited:+d.edited||+p.edited||0,parts:(d.components||[]).length,sha:await GitHub.gitSha(text)});
-      indexChanged=true; record(r,p.id,hash); rep.up.push(r.name);
-    };
-    for (const r of rows) {
-      const p=paired.get(r), previous=synced[r.folder];
-      if (!p) {
-        say('Downloading '+r.folder+'…');
-        const d=await readRemote(r);
-        const source=typeof d.id==='string' && /^[A-Za-z0-9_.-]{1,80}$/.test(d.id) && !ids.has(d.id) ? d.id : '';
-        const stable='gh-'+(await GitHub.gitSha(repo.toLowerCase()+'/'+r.folder)).slice(0,24);
-        const pid=source||stable;
-        if (ids.has(pid)) { rep.kept.push(r.name||r.folder); continue; }
-        await putProject(pid,{...d,id:pid}); ids.add(pid);
-        record(r,pid,await ghDesignHash(d)); rep.down.push(d.name||r.folder);
-        continue;
-      }
-      map[p.id]=r.folder;
-      const d=await readLocal(p.id), current=await ghDesignHash(d);
-      const known=previous?.pid===p.id && !!previous.local;
-      const remoteChanged=!known || previous.sha!==r.sha;
-      const localChanged=!known || previous.local!==current;
-      if (known && !remoteChanged && !localChanged) { record(r,p.id,current); rep.same++; continue; }
-      const remote=await readRemote(r), remoteHash=await ghDesignHash(remote);
-      if (current===remoteHash) { record(r,p.id,current); rep.same++; continue; }
-      const appEdited=+d.edited||0, gitEdited=+remote.edited||0;
-      const differentRemote=known && remoteHash!==previous.local;
-      const remoteWins=known ? differentRemote&&!localChanged : gitEdited>appEdited && gitEdited>0;
-      const localWins=known ? localChanged&&!differentRemote : appEdited>gitEdited && gitEdited>0;
-      if (remoteWins && !p.locked) {
-        say('Downloading '+r.folder+'…');
-        await putProject(p.id,{...remote,id:p.id});
-        record(r,p.id,remoteHash); rep.down.push(remote.name||r.folder); if (p.id===open) reopen=true;
-      } else if (localWins && !downloadOnly) await upload(p,r,d,current);
-      else rep.kept.push(r.name||r.folder);
-    }
-    if (!downloadOnly) for (const p of unmapped) {
-      if (!p.parts && !p.pcb) { rep.skipped.push(p.name||'Untitled'); continue; }
-      const d=await readLocal(p.id), hash=await ghDesignHash(d);
-      let duplicate=false;
-      for (const r of index) if (r.name===d.name &&
-        (r.content || (r.content=await ghDesignHash(await readRemote(r))))===hash) { duplicate=true; break; }
-      if (duplicate) { rep.same++; continue; }
-      await upload(p,null,d,hash);
-      index.at(-1).content=hash;
-    }
-    if (indexChanged) {
-      files[GitHub.INDEX]=GitHub.indexCsv(index);
-      say('Saving to GitHub…');
-      await GitHub.commitFiles({repo,files,message:'Sync: '+rep.up.length+' up, '+rep.down.length+' down',onStep:say});
-    }
-    ghSetMap(repo,map); ghSetSynced(repo,synced);
-    Projects.setIndexTimes('on GitHub ('+repo+')',times);
-    if (reopen && Model.S.id===open) await Projects.openId(open);
-    rep.total=index.length-aliases;
+    const open=Model.S.id, rep=await Sync.run(ghEnv(repo),Object.assign({say,downloadOnly,open},extra));
+    await ghAfterSync(rep,open);
     return rep;
   }
   const ghLoadAll = say => ghQueued(()=>ghSyncRaw(say,true));
-  const ghSync = say => ghQueued(()=>ghSyncRaw(say));
+  const ghSync = (say,extra) => ghQueued(()=>ghSyncRaw(say,false,extra));
+  // for the Projects list: how each project stands, and the three answers to a conflict
+  window.GitHubSync = {
+    ready: () => !!(GitHub.getToken() && GitHub.getRepo()),
+    state: async () => GitHub.getRepo() ? ghState(GitHub.getRepo()) : null,
+    status: (st, projects) => Sync.status(st, projects),
+    resolve: (pid, pick) => ghSync(() => { }, { only: pid, resolve: { [pid]: pick } }),
+    sync: () => ghSync(() => { }),
+    history: async pid => { const repo = GitHub.getRepo(), st = await ghState(repo), l = st.links[pid]; return l ? { folder: l.folder, commits: await GitHub.history(repo, l.folder) } : null; },
+    readAt: (folder, commit) => GitHub.readAt(GitHub.getRepo(), commit, folder),
+  };
 
   function ghBusy(on) { for (const id of ['#ghLoadAll', '#ghSync', '#ghSaveAll', '#ghGo']) { const b = $(id); if (b) b.disabled = on; } if (on) $('#ghLink').innerHTML = ''; }
   async function ghLoadAllNow() {
@@ -1617,29 +1522,45 @@ const App = (() => {
     try {
       const r = await ghLoadAll(say);
       const parts = [`${r.total} design${r.total === 1 ? '' : 's'} on GitHub`, `${r.down.length} loaded`, `${r.same} already the same here`];
-      if (r.kept.length) parts.push(`kept local edits for ${r.kept.join(', ')}`);
+      if (r.conflicts.length) parts.push(`changed on both sides (choose in Projects): ${r.conflicts.join(', ')}`);
+      if (r.held.length) parts.push(`left as they are: ${r.held.join('; ')}`);
       if (r.aliases) parts.push(`${r.aliases} duplicate GitHub folder${r.aliases===1?'':'s'} skipped`);
       st.textContent = parts.join(' · ') + '. Open Projects to see every design.';
       ghPaintIdle();
     } catch (e) { st.textContent = e.message; }
     finally { ghBusy(false); }
   }
+  function ghReport(r) {
+    const few = a => a.slice(0, 8).join(', ') + (a.length > 8 ? ' …' : ''), parts = [r.total + ' designs on GitHub'];
+    parts.push(r.down.length ? 'downloaded ' + r.down.length + ': ' + few(r.down) : 'nothing to download');
+    parts.push(r.up.length ? 'uploaded ' + r.up.length + ': ' + few(r.up) : 'nothing to upload');
+    if (r.same) parts.push(r.same + ' already the same');
+    if (r.removedThere.length) parts.push('removed from GitHub (deleted here): ' + few(r.removedThere));
+    if (r.removedHere.length) parts.push('moved to Deleted projects (deleted on another PC): ' + few(r.removedHere));
+    if (r.restored.length) parts.push('brought back (changed on another PC after the delete): ' + few(r.restored));
+    if (r.conflicts.length) parts.push('changed on both sides — choose in ▤ Projects: ' + few(r.conflicts));
+    if (r.held.length) parts.push('left as they are: ' + r.held.slice(0, 6).join('; '));
+    if (r.aliases) parts.push(`${r.aliases} duplicate GitHub folder${r.aliases===1?'':'s'} skipped`);
+    if (r.skipped.length) parts.push('empty, not uploaded: ' + r.skipped.length);
+    return parts.join(' · ') + '.';
+  }
   async function ghSyncNow() {
     const st = $('#ghStatus'), say = t => { st.textContent = t; }; ghBusy(true);
     try {
-      const r = await ghSync(say), parts = [r.total + ' designs in ' + GitHub.INDEX];
-      parts.push(r.down.length ? 'downloaded ' + r.down.length + ': ' + r.down.slice(0, 8).join(', ') + (r.down.length > 8 ? ' …' : '') : 'nothing to download');
-      parts.push(r.up.length ? 'uploaded ' + r.up.length + ': ' + r.up.slice(0, 8).join(', ') + (r.up.length > 8 ? ' …' : '') : 'nothing to upload');
-      if (r.same) parts.push(r.same + ' already the same');
-      if (r.kept.length) parts.push('kept both versions for review: ' + r.kept.slice(0,8).join(', '));
-      if (r.aliases) parts.push(`${r.aliases} duplicate GitHub folder${r.aliases===1?'':'s'} skipped`);
-      if (r.skipped.length) parts.push('empty, not uploaded: ' + r.skipped.length);
-      st.textContent = parts.join(' · ') + '.';
-      ghPaintIdle(); if (Projects.show && !$('#projModal').classList.contains('hidden')) Projects.show();
+      let r = await ghSync(say);
+      // more than two deletes in one sync are held back until the user says so
+      const waiting = r.held.filter(h => /deleted here: not yet|deleted on another PC: still/.test(h));
+      if (waiting.length && confirm(waiting.length + ' more delete' + (waiting.length === 1 ? '' : 's') + ' wait' + (waiting.length === 1 ? 's' : '') + ' to be carried over:\n\n' + waiting.join('\n') + '\n\nCarry them over now? (Deleted designs stay in Deleted projects and in the GitHub history.)')) {
+        const r2 = await ghSync(say, { maxRemovals: 1000 });
+        r2.removedThere = r.removedThere.concat(r2.removedThere); r2.removedHere = r.removedHere.concat(r2.removedHere); r2.up = r.up.concat(r2.up); r2.down = r.down.concat(r2.down); r = r2;
+      }
+      st.textContent = ghReport(r);
+      if (Projects.show && !$('#projModal').classList.contains('hidden')) Projects.show();
     } catch (e) { st.textContent = e.message; }
     finally { ghBusy(false); }
   }
-  const ghAutoOn = () => { try { return localStorage.getItem('cp.github.auto') === '1'; } catch (e) { return false; } };
+  // on unless it was switched off (older versions: off until switched on)
+  const ghAutoOn = () => { try { const v = localStorage.getItem('cp.github.auto'); return v === null || v === '1'; } catch (e) { return false; } };
   let ghAutoT = null, ghAutoBusy = false, ghAutoAgain = false;
   function ghPaint(text, cls) { const b = $('#ghBtn'); if (b) { b.textContent = text; b.className = 'cloudbtn ghbtn ' + (cls || ''); } }
   function ghPaintIdle() { ghPaint(GitHub.getToken() ? '⌥ ' + (GitHub.account() || 'GitHub') : '⌥ GitHub', GitHub.getToken() && GitHub.getRepo() ? 'ok' : ''); }
@@ -1651,10 +1572,32 @@ const App = (() => {
   async function ghAutoRun() {
     if (ghAutoBusy) { ghAutoAgain = true; return; }
     ghAutoBusy = true; ghPaint('⌥ saving…', 'busy');
-    try { const r = await ghSave({ light: true }); ghPaint('⌥ ' + (GitHub.account() || 'GitHub') + ' ✓', 'ok'); if (r.changed) toast(`Saved to GitHub: ${r.folder} (${r.changed} changed files)`, 4000); }
-    catch (e) { ghPaint('⌥ GitHub !', 'error'); toast('GitHub auto-save: ' + e.message, 9000); }
+    try { const r = await ghSave({ light: true }); ghPaint('⌥ ' + (GitHub.account() || 'GitHub') + ' ✓', 'ok'); if (r.loaded) toast('GitHub had a newer version of this design (saved from another PC): it is open now.', 9000); else if (r.changed) toast(`Saved to GitHub: ${r.folder} (${r.changed} changed files)`, 4000); }
+    catch (e) { ghPaint(e.conflict ? '⌥ GitHub ⚠' : '⌥ GitHub !', 'error'); if (!e.conflict) toast('GitHub auto-save: ' + e.message, 9000); }
     finally { ghAutoBusy = false; if (ghAutoAgain) { ghAutoAgain = false; ghAutoRun(); } }
   }
+  // keep this PC and GitHub the same without being asked: at start, when the window gets the focus again and every
+  // ten minutes. Designs made on another PC arrive before they are edited here; conflicts are shown, never decided.
+  let ghAutoSyncAt = 0, ghAutoSyncing = false;
+  async function ghAutoSync(force) {
+    if (!ghAutoOn() || !GitHub.getToken() || !GitHub.getRepo() || !Projects.online || ghAutoSyncing || document.hidden) return;
+    if (!force && Date.now() - ghAutoSyncAt < 180000) return;
+    ghAutoSyncAt = Date.now(); ghAutoSyncing = true; ghPaint('⌥ syncing…', 'busy');
+    try {
+      const r = await ghSync(() => { });
+      const did = [];
+      if (r.down.length) did.push(r.down.length + ' loaded from GitHub (' + r.down.slice(0, 3).join(', ') + (r.down.length > 3 ? ' …' : '') + ')');
+      if (r.up.length) did.push(r.up.length + ' sent to GitHub');
+      if (r.removedHere.length) did.push(r.removedHere.length + ' moved to Deleted projects (deleted on another PC)');
+      if (r.removedThere.length) did.push(r.removedThere.length + ' removed from GitHub (deleted here)');
+      if (did.length) toast('GitHub sync: ' + did.join(' · '), 8000);
+      ghPaint('⌥ ' + (GitHub.account() || 'GitHub') + (r.open ? ' ⚠' : ' ✓'), r.open ? 'error' : 'ok');
+    } catch (e) { ghPaint('⌥ GitHub !', 'error'); console.warn('GitHub sync:', e); }
+    finally { ghAutoSyncing = false; }
+  }
+  setTimeout(() => ghAutoSync(true), 6000);
+  setInterval(() => ghAutoSync(false), 600000);
+  window.addEventListener('focus', () => setTimeout(() => ghAutoSync(false), 1500));
   window.GitHubAuto = { saved: ghAutoSaved };
 
   // the dialog: sign in (or paste a token) → choose or create a repository → save the design
@@ -2082,7 +2025,7 @@ const App = (() => {
     $('#ghAuto').onchange = e => {
       try { localStorage.setItem('cp.github.auto', e.target.checked ? '1' : ''); } catch (err) { }
       if (e.target.checked && !GitHub.getRepo()) $('#ghStatus').textContent = 'Choose a repository to turn auto-save on.';
-      else if (e.target.checked) ghAutoSaved();
+      else if (e.target.checked) { ghAutoSaved(); ghAutoSync(true); }
     };
     // back from github.com with a code: finish the sign-in, then open the dialog
     GitHub.finishSignIn().then(login => { if (login) { toast(`Signed in to GitHub as ${login}`, 6000); openGithub(); } }).catch(e => toast(e.message, 9000));

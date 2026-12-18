@@ -91,6 +91,7 @@ const svg = A.schematicSvg(A.ECG_DRAFT, { ink: '#111' });
 ok(/^<svg [^>]*viewBox="0 0 \d+ \d+"/.test(svg) && />M1<\/text>/.test(svg) && />CIN1<\/text>/.test(svg) && /class="p"[^>]*>inp<\/text>/.test(svg) && /class="n"[^>]*>tail<\/text>/.test(svg) && />vdd<\/text>/.test(svg) && !/NaN|undefined/.test(svg), 'the schematic as SVG: device names, pins in colour, net names, rails');
 ok(A.schematicSvg('') === '' && A.schematicSvg('.subckt a in out vdd vss\n.ends\n') === '' && /R1/.test(A.schematicSvg('.subckt a in out vdd vss\nR1 in out 1k\nC1 out vss 1p\n.ends\n')), 'nothing to draw gives nothing; plain R and C are drawn too');
 for (const [k, t] of Object.entries(A.TEMPLATES)) ok(!/NaN|undefined/.test(A.schematicSvg(t.netlist)) && A.schematic(t.netlist).devices.length >= 8, `template ${k} has a schematic`);
+ok(JSON.stringify(A.parseReply('TESTS: none\nNEXT: simulate').builtin) === '[]' && A.parseReply('TESTS: op, ac noise\nNEXT: simulate').builtin.join() === 'op,ac,noise' && A.parseReply('NEXT: simulate').builtin === null && A.parseReply('TESTS: bogus').builtin === null, 'the assistant chooses which built-in tests run');
 // the chart draws on anything canvas-like
 const calls = [], g = new Proxy({}, { get: (o, k) => k === 'measureText' ? () => ({ width: 50 }) : (...x) => { calls.push(k); }, set: () => true });
 const cv = { clientWidth: 500, clientHeight: 220, getContext: () => g };

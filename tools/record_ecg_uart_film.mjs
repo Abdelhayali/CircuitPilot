@@ -1,7 +1,7 @@
 // Records the ChipPilot film "ECG to UART": block diagram, schematic, simulation, block layouts, logic, full chip.
 // The page is the real one; simulations and block layouts run for real (the waiting is shown faster). The full-chip
 // build (some 40 minutes) is not run here: the film shows the result of a finished build in the data folder.
-//   node tools/record_ecg_uart_film.mjs <out folder> <data folder with the blocks and the build> <build id> [narration folder]
+//   node tools/record_ecg_uart_film.mjs <out folder> <data folder with the blocks and the build> <build id> [narration folder] [--part=a|b]
 //   → <out>/frames/*.jpg, <out>/frames.txt, <out>/scenes.json, <out>/film.mp4 (with the narration when given)
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
 const out = path.resolve(process.argv[2] || 'ecg-film'), data = path.resolve(process.argv[3] || 'data'), buildId = process.argv[4] || '', voice = process.argv[5] ? path.resolve(process.argv[5]) : '';
-const frames = path.join(out, 'frames');
+const frames = path.join(out, 'frames'), PART = (process.argv.find(a => a.startsWith('--part=')) || '').slice(7);     // a: up to the testbench, b: the finished chip, nothing: all
 fs.rmSync(frames, { recursive: true, force: true }); fs.mkdirSync(frames, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms)), kids = [];
 const port = 6400 + Math.floor(Math.random() * 100), dbg = 9800 + Math.floor(Math.random() * 100), url = 'http://127.0.0.1:' + port, W = 1280, H = 720;
@@ -50,8 +50,11 @@ const fast = async (sp, fn) => { setSpeed(sp); try { await fn(); } finally { set
 const A = (await import('node:module')).createRequire(import.meta.url)('../js/chipanalog.js'), C = (await import('node:module')).createRequire(import.meta.url)('../js/chippilot.js');
 const sized = Object.entries(A.SIZED).reduce((x, [k, v]) => A.setParam(x, k, v), A.ECG_DRAFT);
 const blk = (n, x, y, bw, bh) => ({ name: n, gds: `/blocks/${n}/${n}.gds`, lef: `/blocks/${n}/${n}.lef`, spice: `/blocks/${n}/${n}.cdl`, inst: 'u_' + n, x, y, rot: 'N', bw, bh });
-const chipCfg = last => ({ mode: 'digital', files: C.SAMPLES.ecg_uart.files, top: 'ecg_uart', clock: 'clk', period: 1000, kind: 'chip', pdk: 'ihp-sg13g2', drive: 16, util: 40, chat: [], last,
-  blocks: [blk('ecg_amp', 405, 405, 553.02, 464.88), blk('ramp_adc', 1020, 405, 174.62, 183.4)],
+const blocks = [blk('ecg_amp', 405, 405, 553.02, 464.88), blk('ramp_adc', 1020, 405, 174.62, 183.4)];
+// at the start nothing is designed; for the last part the finished design with its build
+const emptyCfg = () => ({ mode: 'analog', files: { 'design.v': '// Describe your chip in the chat above.\n' }, top: '', clock: '', period: 1000, kind: 'core', pdk: 'ihp-sg13g2', drive: 16, util: 40, chat: [], last: '', blocks: [],
+  analog: { name: 'design.sp', netlist: '* Describe the circuit in the chat above.\n', cond: { vdd: 1.2, vref: 0.45 }, targets: A.TARGETS, tests: Object.keys(A.TESTS), chat: [], own: '' } });
+const chipCfg = last => ({ mode: 'digital', files: C.SAMPLES.ecg_uart.files, top: 'ecg_uart', clock: 'clk', period: 1000, kind: 'chip', pdk: 'ihp-sg13g2', drive: 16, util: 40, chat: [], last, blocks,
   analog: { name: 'ecg_amp.sp', netlist: sized, cond: { vdd: 1.2, vref: 0.45 }, targets: A.TARGETS, tests: Object.keys(A.TESTS), chat: [], own: '' } });
 const openChip = async cfg => { await ev(`(() => { Pilots.close(); Model.mutate(() => { Model.S.pilots = { chip: ${JSON.stringify(cfg)} }; }); Pilots.open('chip'); })()`); await until(`!!document.querySelector('#cpCode')`, 'ChipPilot'); await sleep(1200); };
 
@@ -65,74 +68,126 @@ try {
   await ev(`Projects.create('ECG to UART chip')`); await sleep(800);
   const st = await ev(`fetch('/api/chip-tools/status', { method: 'POST', headers: { 'X-CircuitPilot-App': '1', 'Content-Type': 'application/json' }, body: '{}' }).then(r => r.json())`);
   if (!st.ready || !st.analog) throw new Error('the chip tools and the analog tools must be set up');
-  await openChip(chipCfg(''));
+  await openChip(PART === 'b' ? chipCfg('') : emptyCfg());
   await send('Page.startScreencast', { format: 'jpeg', quality: 88, maxWidth: W, maxHeight: H, everyNthFrame: 1 });
   await sleep(500);
 
-  // 1. the tool and the plan of the chip
-  await scene('s1', 'ChipPilot: a chip that reads a heart signal and sends it over a serial line');
-  await show('#cpTabs', 'start', 800); await sleep(2500);
-  await scene('s1b', 'The plan: ECG amplifier → ramp converter → counter → serial transmitter');
-  await click('#cpBlkBtn', 900); await show('#cpBlk', 'start', 700);
+  if (PART !== 'b') {
+  // The assistant's answers were prepared for this film (the recording browser has no AI key); everything the tool
+  // does with them is real: the simulations, the layouts with DRC and LVS, the Verilog simulation.
+  const script = (replies, gated) => ev(`(() => { window.__ai = 0; window.__go = []; window.__open = ${gated ? 0 : 99}; const replies = ${JSON.stringify(replies)}; AI.modelReady = () => true; AI.currentModel = () => ({ label: 'assistant' }); AI.complete = async () => { const n = window.__ai++; await new Promise(r => { window.__go[n] = r; if (window.__open > n) r(); }); await new Promise(r => setTimeout(r, 1300)); return replies[Math.min(n, replies.length - 1)]; }; window.__release = k => { window.__open = k; for (let i = 0; i < k; i++) if (window.__go[i]) window.__go[i](); }; })()`);
+  const type = async (sel, text) => { for (let k = 5; k <= text.length; k += 5) { await ev(`document.querySelector(${JSON.stringify(sel)}).value = ${JSON.stringify(text.slice(0, k))}`); await sleep(40); } await ev(`document.querySelector(${JSON.stringify(sel)}).value = ${JSON.stringify(text)}`); await sleep(600); };
+  const layoutDone = `/Clean|Not clean|failed/i.test(document.querySelector('#caLay').innerText) && !document.querySelector('#caLayBtn').disabled`;
+  const chatEnd = q => ev(`(() => { const c = document.querySelector(${JSON.stringify(q)}); c.scrollTop = c.scrollHeight; })()`);
 
-  // 2. analog: the amplifier, its schematic
-  await scene('s2', 'Analog block 1: the ECG amplifier, as a schematic drawn from its netlist');
-  await click('#cpSideD [data-cpmode="analog"]', 1200);
-  await click('#caView [data-v="sch"]', 700); await show('#caSch', 'start', 900); await sleep(2500);
-  await ev(`(() => { const b = document.querySelector('#caSch'); b.scrollTop = 150; })()`);
+  // 0. what ChipPilot is: a title card over the page
+  await ev(`(() => { const d = document.createElement('div'); d.id = 'filmIntro'; d.style.cssText = 'position:fixed;inset:0;z-index:9998;background:linear-gradient(135deg,#0f1424,#1c2550);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:system-ui,sans-serif;text-align:center';
+    d.innerHTML = '<div style="font-size:64px;font-weight:800;letter-spacing:-1px">▣ ChipPilot</div><div style="font-size:24px;opacity:.85;margin-top:10px">Design a chip by describing it</div>'
+      + '<div style="display:flex;gap:18px;margin-top:44px">' + ['Analog blocks<br><span>circuit · simulation · layout</span>', 'Digital logic<br><span>Verilog · simulation · layout</span>', 'Complete chip<br><span>pads · seal ring · DRC · LVS</span>'].map(t => '<div style="background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.22);border-radius:14px;padding:16px 22px;font-size:19px;font-weight:700;line-height:1.5">' + t.replace('<span>', '<span style="font-size:14px;font-weight:400;opacity:.8">') + '</div>').join('') + '</div>'
+      + '<div style="font-size:16px;opacity:.7;margin-top:40px">Part of CircuitPilot · free chip tools · runs on your own computer · pcbgo.site</div>';
+    document.body.appendChild(d); })()`);
+  await scene('s0', '');
+  await endScene();
+  await ev(`(() => { const d = document.querySelector('#filmIntro'); if (d) d.remove(); })()`);
+  // 1. the tool
+  await scene('s1', 'This film: a chip that reads a heart signal and sends it over a serial line');
+  await show('#caSetup', 'start', 500); await sleep(2000);
 
-  // 3. simulation with the foundry models
-  await scene('s3', 'Simulated with the foundry models of the IHP 130 nm process: every target passes');
+  // 2. block 1, stage 1: the request and the circuit
+  await scene('s2', 'Block 1 · stage 1, the circuit: ask the assistant  (its answers were prepared for this film)');
+  await script(['Here is a first design: a capacitively coupled amplifier. Two capacitors set the gain (40 pF over 0.4 pF = 40 dB), a thick-oxide PMOS pair is the input, and a resistor with a capacitor limits the band to 150 Hz. I simulate it now.\n=== FILE: ecg_amp.sp ===\n' + A.ECG_DRAFT + '=== END ===\nNEXT: simulate',
+    'The gain and the current are right, but the noise is too high, and it is flicker noise. Most of it comes from the NMOS mirror load, so I make those transistors much longer and larger.\n\nPARAM: l_ld = 100u\nPARAM: w_ld = 20u\nPARAM: l_o = 100u\nNEXT: simulate',
+    'Better. What is left comes from the input pair, so I give it four times the gate area.\n\nPARAM: w_in = 2400u\nPARAM: l_in = 3u\nNEXT: simulate',
+    'All targets pass now: 40 dB gain, 1.1 µVrms input noise from 0.5 to 150 Hz, 8 µA. The price is area: the input pair and the capacitors are large. I draw the layout now.\nNEXT: layout',
+    'The layout is clean: no design rule errors, and it matches the netlist. The block is ready for the chip.\nNEXT: ask'], true);
+  await type('#caAsk', 'Design an ECG amplifier: 40 dB gain, 0.5 to 150 Hz, noise below 1.5 µVrms, less than 10 µA, 1.2 V supply.');
+  await click('#caSend', 400); await ev(`window.__release(1)`);
+  await until(`/first design/.test(document.querySelector('#caChat').innerText)`, 'the first answer', 20000); await sleep(1500);
+  await click('#caView [data-v="sch"]', 700); await show('#caSch', 'start', 900); await sleep(3000);
+
+  // 3. stage 2: simulation with the foundry models; the first design fails on noise
+  await scene('s3', 'Block 1 · stage 2, simulation with the foundry models: the first design is too noisy');
   await click('#caView [data-v="net"]', 300); await show('#caResCard', 'start', 700);
-  await click('#caRun', 300);
-  await fast(2, () => until(`/targets pass/.test(document.querySelector('#caRes').innerText)`, 'the simulation', 240000));
-  await show('#caResCard', 'start', 500); await sleep(3500); await show('#caRes canvas', 'start', 1200); await sleep(2500);
+  await fast(2, () => until(`/targets pass/.test(document.querySelector('#caRes').innerText)`, 'the first simulation', 240000));
+  await show('#caResCard', 'start', 500); await sleep(4000);
 
-  // 4. the layout of the block
-  await scene('s4', 'Make the layout: drawn, wired and checked with the foundry rules  ·  the wait is shown faster');
-  await show('#caLayCard', 'start', 700); await click('#caLayBtn', 800);
-  await fast(40, () => until(`/Clean|Not clean|failed/i.test(document.querySelector('#caLay').innerText) && !document.querySelector('#caLayBtn').disabled`, 'the layout', 900000));
-  await caption('ECG amplifier layout: 0 design rule errors, layout matches the netlist'); await show('#caLayCard', 'start', 500); await sleep(3000); await show('#caLay img', 'start', 1200); await sleep(2500);
+  // 3b. stage 3: sizing rounds until every target passes
+  await scene('s3b', 'Block 1 · stage 3, sizing: larger load, then larger input pair, simulated again each time');
+  await ev(`window.__release(2)`); await show('#caChat', 'start', 600);
+  await fast(2, () => until(`window.__ai >= 3`, 'the second round', 240000)); await chatEnd('#caChat');
+  await sleep(1500); await ev(`window.__release(3)`);
+  await fast(2, () => until(`window.__ai >= 4`, 'the third round', 240000)); await chatEnd('#caChat');
+  await caption('Block 1 · stage 3, sizing: every target passes  ·  40 dB, 1.1 µVrms, 8 µA');
+  await show('#caResCard', 'start', 700); await sleep(3500); await show('#caRes canvas', 'start', 1200); await sleep(2500);
 
-  // 5. the second analog block
-  await scene('s5', 'Analog block 2: the ramp converter (8 bits with a counter)');
-  await ev(`(() => { const s = document.querySelector('#caSample'); s.value = 'ramp_adc'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(700);
-  await click('#caView [data-v="sch"]', 600); await show('#caSch', 'start', 800); await sleep(3000);
-  await click('#caView [data-v="net"]', 300); await show('#caResCard', 'start', 600); await click('#caRun', 300);
-  await fast(2, () => until(`/targets pass/.test(document.querySelector('#caRes').innerText)`, 'the simulation', 240000));
-  await sleep(2500); await show('#caLayCard', 'start', 600); await click('#caLayBtn', 800);
-  await fast(40, () => until(`/Clean|Not clean|failed/i.test(document.querySelector('#caLay').innerText) && !document.querySelector('#caLayBtn').disabled`, 'the layout', 900000));
-  await caption('Ramp converter layout: 0 design rule errors, layout matches the netlist'); await show('#caLay img', 'start', 1000); await sleep(2500);
-
-  // 6. to the digital side
-  await scene('s6', 'Use in the digital design: the blocks join the Verilog (counter and serial transmitter)');
+  // 4. stage 4: the assistant draws the layout
+  await scene('s4', 'Block 1 · stage 4, the layout: drawn, wired and checked with the foundry rules  ·  the wait is shown faster');
+  await ev(`window.__release(4)`); await show('#caLayCard', 'start', 700);
+  await fast(40, async () => { await until(`/Drawing the layout/.test(document.querySelector('#caLay').innerText)`, 'the layout to start', 60000); await until(layoutDone, 'the layout', 900000); });
+  await ev(`window.__release(5)`);
+  await caption('Block 1 · stage 4, the layout: 0 design rule errors, layout matches the netlist'); await show('#caLayCard', 'start', 500); await sleep(3000); await show('#caLay img', 'start', 1200); await sleep(2500);
+  await until(`document.querySelector('#caStop').classList.contains('hidden')`, 'the assistant to finish', 60000);
   await show('#caLayCard', 'end', 600); await click('#caUse', 1500);
-  await click('#cpTabs [data-f="ecg_uart.v"]', 600); await show('#cpTabs', 'start', 700); await sleep(2500);
-  await ev(`(() => { const a = document.querySelector('#cpCode'); a.scrollTop = 520; })()`);
+
+  // 5. block 2: the ramp converter, asked for in the same way
+  await scene('s5', 'Block 2 · the ramp converter: asked for, simulated and laid out in the same way');
+  await click('#cpSideD [data-cpmode="analog"]', 1000); await ev(`[...document.querySelectorAll('.pilot-main')].find(x => !x.classList.contains('hidden')).scrollTop = 0`);
+  const R = A.TEMPLATES.ramp_adc;
+  await script(['A ramp converter: a small current charges a capacitor, and a comparator switches when the ramp passes the input. A counter in the logic measures that time. It is not an amplifier, so I give it its own test: three inputs, and the count for each.\n=== FILE: ramp_adc.sp ===\n' + R.netlist + '=== END ===\nTESTS: none\n' + R.own + '\nTARGET: counts_per_volt min 220 max 280\nTARGET: lin_err_pct min -1 max 1\nTARGET: idd_ua max 10\nNEXT: simulate',
+    'It passes: 247 counts per volt, a linearity error of 0.2 percent, 6.5 µA. I draw the layout.\nNEXT: layout',
+    'The layout is clean. The block has two logic pins: rst from the counter, cmp to the counter.\nNEXT: ask'], false);
+  await type('#caAsk', 'Now a ramp ADC front end for it: 8 bits with a counter at 1 MHz, input 0 to 0.8 V, under 10 µA.');
+  await click('#caSend', 400);
+  await until(`/ramp converter/i.test(document.querySelector('#caChat').innerText)`, 'the answer', 20000); await chatEnd('#caChat'); await sleep(1200);
+  await click('#caView [data-v="sch"]', 600); await show('#caSch', 'start', 800); await sleep(2500);
+  await click('#caView [data-v="net"]', 300); await show('#caResCard', 'start', 600);
+  await fast(2, () => until(`/All targets pass/.test(document.querySelector('#caRes').innerText)`, 'the simulation', 240000));
+  await sleep(2500); await show('#caLayCard', 'start', 600);
+  await fast(40, async () => { await until(`/Drawing the layout/.test(document.querySelector('#caLay').innerText)`, 'the layout to start', 60000); await until(layoutDone, 'the layout', 900000); });
+  await caption('Block 2 · the ramp converter: simulated, and its layout is clean'); await show('#caLay img', 'start', 1000); await sleep(2500);
+  await until(`document.querySelector('#caStop').classList.contains('hidden')`, 'the assistant to finish', 60000);
+  await show('#caLayCard', 'end', 600); await click('#caUse', 1500);
+
+  // 6. the whole chip: one request on the digital side
+  await scene('s6', 'The whole chip: one request; the assistant writes the Verilog and a testbench');
+  const V = C.SAMPLES.ecg_uart.files;
+  await script(['The chip: the ECG amplifier feeds the ramp converter; a counter empties the ramp, counts until the comparator switches and hands the 8-bit sample to a UART transmitter (9600 baud). The testbench uses simple models of the two analog blocks and reads the bytes back from the serial line.\n=== FILE: ecg_uart.v ===\n' + V['ecg_uart.v'] + '=== END ===\n=== FILE: ecg_uart_tb.v ===\n' + V['ecg_uart_tb.v'] + '=== END ===\n=== DELETE: design.v ===\nTOP: ecg_uart\nCLOCK: clk\nPERIOD: 1000\nBUILD: chip\nNEXT: simulate',
+    'The testbench passes: four samples arrive over the serial line with the right codes. The full chip, with both analog blocks, pads and seal ring, takes about 40 minutes to build: press Build GDS.\nNEXT: ask'], false);
+  await ev(`[...document.querySelectorAll('.pilot-main')].find(x => !x.classList.contains('hidden')).scrollTop = 0`);
+  await type('#cpAsk', 'Make the chip: the ECG amplifier feeds the ramp ADC; count the ramp time (8 bits, 500 samples/s) and send each sample by UART.');
+  await click('#cpSend', 400);
+  await until(`/counter empties the ramp/.test(document.querySelector('#cpChat').innerText)`, 'the answer', 20000); await chatEnd('#cpChat'); await sleep(1500);
+  await click('#cpTabs [data-f="ecg_uart.v"]', 500); await show('#cpTabs', 'start', 700); await sleep(2000);
+  await scene('s6b', 'The plan of the chip, drawn from the Verilog: two analog blocks, two blocks of logic');
+  await click('#cpBlkBtn', 900); await show('#cpBlk', 'start', 700);
 
   // 7. the testbench
   await scene('s7', 'The testbench: samples arrive over the serial line with the right values');
-  await ev(`document.querySelector('.pilot-side:not(.hidden)').scrollTop = 0`);
-  await click('#cpSim', 500);
   await fast(2, () => until(`/PASS|FAIL|error/i.test((document.querySelector('#cpSimOut') || {}).innerText || '')`, 'the testbench', 120000));
-  await show('#cpSimOut', 'start', 800);
-
+  await show('#cpSimOut', 'start', 800); await sleep(2500);
+  await until(`document.querySelector('#cpStop').classList.contains('hidden')`, 'the assistant to finish', 60000); await show('#cpChatCard', 'start', 700); await chatEnd('#cpChat');
+  }
+  if (PART !== 'a') {
   // 8. the whole chip (the finished build)
-  await scene('s8', 'The whole chip: two analog blocks, the logic, pads, bond pads and seal ring  ·  built in 40 minutes');
+  await scene('s8', 'The whole chip, 1.76 mm: two analog blocks, the logic, 15 pads, bond pads and seal ring  ·  built in 47 minutes');
   await openChip(chipCfg(buildId));
   await until(`/ecg_uart|chip_top/i.test((document.querySelector('#cpOut') || {}).innerText || '')`, 'the build result', 60000);
   await show('#cpOut', 'start', 900); await sleep(1500);
   await ev(`(() => { const b = document.querySelector('#cpOut [data-gdsview]'); if (b) b.click(); })()`);
   await until(`!!document.querySelector('#cpView canvas') && /µm/.test((document.querySelector('#cpView .gv-info') || {}).innerText || '')`, 'the layout viewer', 240000).catch(() => { });
   await show('#cpView', 'start', 900);
-  await scene('s9', 'Checks of the finished chip: layout against netlist, antenna, density and timing are clean');
+  await scene('s9', 'Checks: layout against netlist, antenna, density, timing clean  ·  the only rule flags (12) are inside the foundry’s own pad cell');
   await show('#cpOut', 'start', 900); await sleep(4500); await show('#cpView', 'start', 900);
   await scene('s10', 'ChipPilot  ·  from an idea to a chip layout  ·  pcbgo.site');
   await ev(`(() => { const b = document.querySelector('#cpView .gv-fit'); if (b) b.click(); })()`);
+  }
   await endScene(); await sleep(800);
 
   await send('Page.stopScreencast'); await sleep(500);
-  const end = vnow();
+  // the film starts at its first picture
+  const t0 = list.length ? list[0].t : 0, end = vnow() - t0;
+  for (const f of list) f.t -= t0;
+  for (const sc of scenes) sc.start -= t0;
   // at most 30 frames a second
   const kept = []; let lastT = -1;
   for (let i = 0; i < list.length; i++) { if (list[i].t - lastT >= 1 / 30 || i === list.length - 1) { kept.push(list[i]); lastT = list[i].t; } }

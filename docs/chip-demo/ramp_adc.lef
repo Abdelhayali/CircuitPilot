@@ -1,0 +1,75 @@
+VERSION 5.8 ;
+BUSBITCHARS "[]" ;
+DIVIDERCHAR "/" ;
+
+MACRO ramp_adc
+  CLASS BLOCK ;
+  ORIGIN 0 0 ;
+  FOREIGN ramp_adc 0 0 ;
+  SIZE 174.620 BY 183.400 ;
+  SYMMETRY X Y ;
+  PIN cmp
+    DIRECTION OUTPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 8.910 0.000 9.210 1.000 ;
+    END
+  END cmp
+  PIN ibias
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 8.070 0.000 8.370 1.000 ;
+    END
+  END ibias
+  PIN rst
+    DIRECTION INPUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 4.710 0.000 5.010 1.000 ;
+    END
+  END rst
+  PIN vdd
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 3.870 0.000 4.170 1.000 ;
+    END
+  END vdd
+  PIN vin
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 3.030 0.000 3.330 1.000 ;
+    END
+  END vin
+  PIN vss
+    DIRECTION INOUT ;
+    USE SIGNAL ;
+    PORT
+      LAYER Metal3 ;
+        RECT 2.190 0.000 2.490 1.000 ;
+    END
+  END vss
+  OBS
+    LAYER Metal1 ;
+      RECT 0.000 0.000 174.620 183.400 ;
+    LAYER Metal2 ;
+      RECT 0.000 1.400 174.620 183.400 ;
+    LAYER Metal3 ;
+      RECT 0.000 1.400 174.620 183.400 ;
+    LAYER Metal4 ;
+      RECT 0.000 1.400 174.620 183.400 ;
+    LAYER Metal5 ;
+      RECT 0.000 0.000 174.620 183.400 ;
+    LAYER TopMetal1 ;
+      RECT 0.000 0.000 174.620 183.400 ;
+  END
+END ramp_adc
+
+END LIBRARY

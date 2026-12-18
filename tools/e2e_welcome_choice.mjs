@@ -44,7 +44,7 @@ try {
   ok((await ev(`document.querySelectorAll('#welProd button').length`)) === 2 && await ev(`document.querySelector('#welProd [data-p="board"]').classList.contains('on') && document.querySelector('#welChip').classList.contains('hidden') && !document.querySelector('#welBoard').classList.contains('hidden')`), 'the dialog offers CircuitPilot (chosen) and ChipPilot');
   await shot('welcome-1-board');
   await click('#welProd [data-p="chip"]', 900);
-  ok(await ev(`!document.querySelector('#welChip').classList.contains('hidden') && document.querySelector('#welBoard').classList.contains('hidden') && !document.querySelector('#welFilm').classList.contains('hidden') && /chippilot-demo\.mp4/.test(document.querySelector('#welFilm video').src)`), 'choosing ChipPilot shows its text and the film');
+  ok(await ev(`!document.querySelector('#welChip').classList.contains('hidden') && document.querySelector('#welBoard').classList.contains('hidden') && !document.querySelector('#welFilm').classList.contains('hidden') && /chippilot-ecg-uart\.mp4/.test(document.querySelector('#welFilm video').src)`), 'choosing ChipPilot shows its text and the film');
   ok(/ChipPilot/.test(await text('#welTitle')) && /Analog:/.test(await text('#welChip')), 'with the ChipPilot title and what it does');
   await sleep(1500); await shot('welcome-2-chip');
   await click('#welProd [data-p="board"]', 600);

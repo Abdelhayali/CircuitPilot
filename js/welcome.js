@@ -201,7 +201,7 @@ const Welcome = (() => {
             <li><b>Analog:</b> a SPICE netlist simulated with the foundry models of the IHP 130 nm process, sized by the assistant until your targets pass, then drawn as a block (GDS and LEF) and checked.</li>
             <li><b>Ready starting points:</b> ECG amplifier, receiver amplifier, envelope detector, comparator.</li>
             <li><b>Full chip:</b> your logic with the analog blocks inside, IO pads, bond pads and seal ring.</li>
-          </ul><div class="muted">The film on the left shows a chip made from one sentence. ChipPilot needs the CircuitPilot app on a Windows PC for simulating and building; one click installs the tools.</div></div>
+          </ul><div class="muted">The film on the left shows a complete chip, an ECG amplifier, a converter and a serial transmitter, made from three requests. ChipPilot needs the CircuitPilot app on a Windows PC for simulating and building; one click installs the tools.</div></div>
           <div class="row wel-act"><button id="welChipOpen" class="primary">▣ Open ChipPilot</button><button id="welChipSkip">Close</button></div>
         </div>
         <div id="welBoard">
@@ -222,8 +222,8 @@ const Welcome = (() => {
     $('#welT').oninput = e => { if (demo) { demo.manual = performance.now(); demo.t = +e.target.value / 100; } };
   }
   // the announcement of the newest tool: a short film, loaded from the website only when Play is pressed
-  const VIDEO = { src: 'https://pcbgo.site/docs/media/chippilot-demo.mp4', poster: 'https://pcbgo.site/docs/media/chippilot-demo.jpg',
-    title: 'New: ChipPilot, from a sentence to a chip layout', text: 'Asked for a 145 MHz ring oscillator, the assistant writes the Verilog and a testbench, simulates it, and the tool builds the full chip with IO pads, bond pads and seal ring, then checks it (DRC, LVS). The build is shown speeded up; in this film the assistant’s answers were prepared; the simulation, the build and the checks are real. 🧭 Tools → ChipPilot.' };
+  const VIDEO = { src: 'https://pcbgo.site/docs/media/chippilot-ecg-uart.mp4', poster: 'https://pcbgo.site/docs/media/chippilot-ecg-uart.jpg',
+    title: 'ChipPilot film: an ECG-to-UART chip from three requests', text: 'An ECG amplifier and a ramp converter are asked for, simulated with the foundry models, sized and laid out (DRC, LVS); then the whole chip: Verilog for a counter and a UART, the block diagram, the testbench, and the finished 1.76 mm chip with pads and seal ring. In this film the assistant’s answers were prepared and waiting is shown faster; the simulations, layouts, checks and the chip build are real. 🧭 Tools → ChipPilot.' };
   function videoHtml() {
     return `<div class="wel-ver cur" style="margin-bottom:10px"><b>${esc(VIDEO.title)}</b> <button class="small" onclick="Welcome.media && Welcome.media('chip')">▶ Watch the film</button><div class="small muted" style="margin-top:4px">${esc(VIDEO.text)}</div></div>`;
   }
@@ -246,7 +246,7 @@ const Welcome = (() => {
     if (chip) {
       if (!film.firstChild) film.innerHTML = `<video controls playsinline preload="metadata" poster="${esc(VIDEO.poster)}" src="${esc(VIDEO.src)}"></video>`;
       const v = film.querySelector('video'); try { const p = v.play(); if (p && p.catch) p.catch(() => { }); } catch (e) { }
-      $('#welCap').textContent = 'ChipPilot: asked for a 145 MHz ring oscillator, it writes the Verilog, simulates it and builds the full chip with IO pads and seal ring, DRC and LVS clean. The build is shown 60x faster. 🧭 Tools → ChipPilot.';
+      $('#welCap').textContent = 'ChipPilot: a chip that reads a heart signal and sends it over a serial line. Two analog blocks and the logic are asked for in plain words, simulated, laid out and built into a full chip with pads and seal ring. Waiting is shown faster. 🧭 Tools → ChipPilot.';
     } else {
       const v = film.querySelector('video'); if (v) v.pause();
       $('#welCap').textContent = CAP_PCB;

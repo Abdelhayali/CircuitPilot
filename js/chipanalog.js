@@ -206,6 +206,7 @@ XClp out vss cap_cmim w=30u l=30u m={m_clp}
   // the own tests of a design: '=== TEST: name ===' ... '=== END ===' blocks -> [{ name, text }]
   function ownTests(text) { const out = []; String(text || '').replace(/\r/g, '').replace(/^[ \t]*=== TEST: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, n, b) => { out.push({ name: n.trim(), text: b }); return ''; }); return out; }
   const ownText = list => list.map(t => `=== TEST: ${t.name} ===\n${String(t.text).replace(/\s+$/, '')}\n=== END ===`).join('\n\n');
+  const MEASURE_TEST = { idd_ua: 'op', power_uw: 'op', vout_dc: 'op', gain_db: 'ac', f_hp: 'ac', f_lp: 'ac', noise_uv: 'noise', nef: 'noise', cmrr_db: 'cmrr', psrr_db: 'psrr', ecg_gain_db: 'tran', ecg_out_mvpp: 'tran', ecg_out_avg: 'tran' };
   const fmtVal = (v, d) => v == null || !isFinite(v) ? '–' : Math.abs(v) >= 1e5 || (v !== 0 && Math.abs(v) < 1e-3) ? (+v).toExponential(2) : (+v).toFixed(d == null ? 2 : d);
   const targetText = r => r.min != null && r.max != null ? `${r.min} to ${r.max}` : r.min != null ? `at least ${r.min}` : r.max != null ? `at most ${r.max}` : '';
 
@@ -238,6 +239,7 @@ How you answer, every time:
 === END ===
 3. Optional test conditions, one per line: "SET: vdd = 1.5" (also vref, ibias_ua, temp, f1, f2, fmains, hum_mv, offset_mv, ecg_mv, mismatch_pct) and "CORNER: tt" (tt, ss, ff, sf, fs).
    A target: "TARGET: noise_uv max 1.5", "TARGET: gain_db min 38 max 42", "TARGET: delay_ns none" (removes it). Built-in measures: idd_ua, power_uw, gain_db, f_hp, f_lp, noise_uv, cmrr_db, psrr_db, ecg_gain_db.
+   Which built-in amplifier tests run: "TESTS: op, ac, noise" (from op, ac, noise, cmrr, psrr, tran) or "TESTS: none" for a circuit that is not an amplifier; the targets of tests that no longer run are dropped.
    For a circuit the built-in amplifier tests do not fit (a comparator, an envelope detector, an oscillator, a reference…) write own tests. The sub-circuit's pins may then have any names. A test is plain ngspice text; the tool adds the process models, your netlist and the temperature, and you add everything else: supplies, sources, loads, the block itself as X1, one or more analyses, and measurements:
 === TEST: delay ===
 Vdd vdd 0 1.2
@@ -261,10 +263,11 @@ The layout: the tool draws every device with the foundry's generators, places th
 
 Change a few parameters per round, by a factor you can justify, and read the results before the next change. Never claim a target is met unless the tool's result says so. When all targets pass, give the user the main figures and the cost (current, capacitor and transistor area) in three or four sentences and end with NEXT: ask. If a target cannot be met, say what it would cost and ask.`;
   function parseReply(text) {
-    const out = { say: '', netlist: null, name: '', params: {}, set: {}, rows: null, tests: [], dropTests: [], targets: {}, next: 'ask' };
+    const out = { say: '', netlist: null, name: '', params: {}, set: {}, rows: null, tests: [], dropTests: [], targets: {}, builtin: null, next: 'ask' };
     let t = String(text || '').replace(/\r/g, '');
     t = t.replace(/^[ \t]*=== TEST: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, name, body) => { out.tests.push({ name: name.trim(), text: body.replace(/^```\w*\n/, '').replace(/\n```\s*$/, '') }); return ''; });
     t = t.replace(/^[ \t]*=== DELETE TEST: *([^\n=]+?) *===[ \t]*$/gm, (m, name) => { out.dropTests.push(name.trim()); return ''; });
+    t = t.replace(/^[ \t]*TESTS:[ \t]*([a-z, \t]+?)[ \t`*.]*$/gim, (m, v) => { const w = v.toLowerCase().split(/[\s,]+/).filter(Boolean); if (w.join() === 'none') { out.builtin = []; return ''; } if (w.length && w.every(x => TESTS[x])) { out.builtin = w; return ''; } return m; });
     t = t.replace(/^[ \t]*TARGET:[ \t]*([A-Za-z_]\w*)((?:[ \t]+(?:min|max)[ \t]+-?[\d.]+(?:e-?\d+)?)+|[ \t]+none)[ \t`*]*$/gim, (m, k, rest) => { const g = {}; for (const x of rest.matchAll(/(min|max)[ \t]+(-?[\d.]+(?:e-?\d+)?)/gi)) g[x[1].toLowerCase()] = +x[2]; out.targets[k.toLowerCase()] = /none/i.test(rest) ? null : g; return ''; });
     t = t.replace(/^[ \t]*=== FILE: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, name, body) => { out.netlist = body.replace(/^```\w*\n/, '').replace(/\n```\s*$/, '').replace(/\s+$/, '') + '\n'; out.name = name.trim().replace(/[^\w.-]/g, '_'); return ''; });
     if (out.netlist == null) t = t.replace(/```(?:spice|sp|cir|ngspice)?[ \t]*\n([\s\S]*?\.subckt[\s\S]*?)\n```/i, (m, body) => { out.netlist = body.replace(/\s+$/, '') + '\n'; return ''; });
@@ -665,6 +668,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
           const prompt = chatContext(a, { ready }) + (res ? '\n\nLAST ' + resultText(res) : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
           const r = parseReply(await AI.complete(AI_SYSTEM, prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
           const notes = [];
+          if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.rows = null; drawRes(); drawLay(); }      // another block: its results and layout start empty
+          if (r.builtin) { a.tests = r.builtin; for (const k of Object.keys(a.targets || {})) if (MEASURE_TEST[k] && !r.builtin.includes(MEASURE_TEST[k])) delete a.targets[k]; notes.push('built-in tests: ' + (r.builtin.join(', ') || 'none')); }
           if (r.netlist != null) { a.netlist = r.netlist; if (r.name) a.name = /\.\w+$/.test(r.name) ? r.name : r.name + '.sp'; notes.push('wrote ' + a.name); }
           const known = params(a.netlist), changed = [], unknown = [];
           for (const [k, v] of Object.entries(r.params)) { if (k in known) { if (known[k] !== String(v).toLowerCase()) changed.push(`${k} ${known[k]} → ${v}`); a.netlist = setParam(a.netlist, k, v); } else unknown.push(k); }

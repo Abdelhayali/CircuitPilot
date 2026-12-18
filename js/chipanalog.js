@@ -49,6 +49,94 @@ XClp out vss cap_cmim w=30u l=30u m={m_clp}
 * starting voltages for the DC solution (x1 is the amplifier in every test)
 .nodeset v(x1.gn)=0.6 v(x1.gp)=0.6 v(x1.o2)=0.6 v(x1.m1)=0.6 v(x1.m2)=0.6 v(x1.o1)=0.6 v(x1.n1)=0.6 v(x1.tail)=1.2
 `;
+  // more starting points: each with its netlist, tests, targets and conditions (all simulated and drawn clean with the IHP rules)
+  const TEMPLATES = {
+   "comp": {
+    "label": "Comparator with hysteresis",
+    "name": "comp.sp",
+    "netlist": "* Comparator with hysteresis for IHP SG13G2 (130 nm), 1.2 V\n* out goes high when inp is above inn. The cross-coupled loads set the hysteresis (w_x against w_d).\n* The bias current (1 uA) is pulled out of ibias.\n.param w_in=8u l_in=0.5u\n.param w_d=2u w_x=2.6u l_ld=1u\n.param w_b=4u l_b=2u m_tail=4\n.subckt comp inp inn out vdd vss ibias\nXMB ibias ibias vdd vdd sg13_lv_pmos w={w_b} l={l_b} ng=1 m=1\nXM5 tail ibias vdd vdd sg13_lv_pmos w={w_b} l={l_b} ng=1 m={m_tail}\nXM1 a inp tail tail sg13_lv_pmos w={w_in} l={l_in} ng=2 m=1\nXM2 b inn tail tail sg13_lv_pmos w={w_in} l={l_in} ng=2 m=1\nXM3 a a vss vss sg13_lv_nmos w={w_d} l={l_ld} ng=1 m=1\nXM4 b b vss vss sg13_lv_nmos w={w_d} l={l_ld} ng=1 m=1\nXM3x a b vss vss sg13_lv_nmos w={w_x} l={l_ld} ng=1 m=1\nXM4x b a vss vss sg13_lv_nmos w={w_x} l={l_ld} ng=1 m=1\n* second stage: b pulls o1 down, a (mirrored) pulls it up\nXM6 o1 b vss vss sg13_lv_nmos w={w_d} l={l_ld} ng=1 m=1\nXM8 m a vss vss sg13_lv_nmos w={w_d} l={l_ld} ng=1 m=1\nXM9 m m vdd vdd sg13_lv_pmos w=4u l=1u ng=1 m=1\nXM10 o1 m vdd vdd sg13_lv_pmos w=4u l=1u ng=1 m=1\n* output inverter\nXM11 out o1 vss vss sg13_lv_nmos w=1u l=0.13u ng=1 m=1\nXM12 out o1 vdd vdd sg13_lv_pmos w=2u l=0.13u ng=1 m=1\n.ends\n",
+    "tests": [],
+    "own": "=== TEST: trip points ===\nVdd vdd 0 1.2\nIb ibias 0 1u\nVn inn 0 0.6\nVp inp 0 pwl(0 0.55 2m 0.65 4m 0.55)\nX1 inp inn out vdd 0 ibias comp\nCl out 0 20f\ntran 2u 4m\nmeas tran vth_up find v(inp) when v(out)=0.6 rise=1\nmeas tran vth_dn find v(inp) when v(out)=0.6 fall=1\nlet hyst_mv = (vth_up - vth_dn) * 1e3\nlet offset_mv = ((vth_up + vth_dn) / 2 - 0.6) * 1e3\nprint hyst_mv offset_mv\nplot v(out)\n=== END ===\n\n=== TEST: delay ===\nVdd vdd 0 1.2\nIb ibias 0 1u\nVn inn 0 0.6\nVp inp 0 pulse(0.55 0.65 2u 1n 1n 10u 20u)\nX1 inp inn out vdd 0 ibias comp\nCl out 0 20f\ntran 5n 22u\nmeas tran t_in when v(inp)=0.6 rise=1\nmeas tran t_out when v(out)=0.6 rise=1\nlet delay_ns = (t_out - t_in) * 1e9\nmeas tran i_avg avg i(Vdd) from=0 to=20u\nlet idd_ua = -i_avg * 1e6\nprint delay_ns idd_ua\nplot v(out)\n=== END ===\n",
+    "cond": {
+     "vdd": 1.2
+    },
+    "targets": {
+     "hyst_mv": {
+      "min": 5,
+      "max": 30
+     },
+     "offset_mv": {
+      "min": -5,
+      "max": 5
+     },
+     "delay_ns": {
+      "max": 50
+     },
+     "idd_ua": {
+      "max": 10
+     }
+    }
+   },
+   "env_det": {
+    "label": "Envelope detector (21 MHz carrier)",
+    "name": "env_det.sp",
+    "netlist": "* Envelope detector for IHP SG13G2 (130 nm), 1.2 V: a source follower that follows the peaks of the carrier\n* out carries the envelope, ref is the same stage without a signal (compare out with ref).\n* The bias current (1 uA) is pulled out of ibias.\n.param w_f=4u l_f=0.5u\n.param w_c=26u w_h=26u\n.param l_r=85u b_r=3\n.param w_b=4u l_b=2u w_s=2u l_s=4u\n.subckt env_det in out ref vdd vss ibias\n* bias: 1 uA mirrored into two 0.5 uA sinks\nXMB ibias ibias vdd vdd sg13_lv_pmos w={w_b} l={l_b} ng=1 m=2\nXMP nb ibias vdd vdd sg13_lv_pmos w={w_b} l={l_b} ng=1 m=2\nXMN0 nb nb vss vss sg13_lv_nmos w={w_s} l={l_s} ng=1 m=2\nXMN1 out nb vss vss sg13_lv_nmos w={w_s} l={l_s} ng=1 m=1\nXMN2 ref nb vss vss sg13_lv_nmos w={w_s} l={l_s} ng=1 m=1\n* followers: gates held at vdd through 1 Mohm, the carrier comes in through 1 pF\nXM1 vdd g1 out vss sg13_lv_nmos w={w_f} l={l_f} ng=1 m=1\nXM2 vdd g2 ref vss sg13_lv_nmos w={w_f} l={l_f} ng=1 m=1\nXR1 vdd g1 vss rhigh w=0.5u l={l_r} b={b_r} m=1\nXR2 vdd g2 vss rhigh w=0.5u l={l_r} b={b_r} m=1\nXCin in g1 cap_cmim w={w_c} l={w_c}\nXCd vss g2 cap_cmim w={w_c} l={w_c}\n* hold capacitors\nXCh1 vss out cap_cmim w={w_h} l={w_h}\nXCh2 vss ref cap_cmim w={w_h} l={w_h}\n.ends\n",
+    "tests": [],
+    "own": "=== TEST: on-off keyed carrier ===\n* 21 MHz carrier, 100 mV amplitude, on for 10 us and off for 10 us\nVdd vdd 0 1.2\nIb ibias 0 1u\nVc c 0 sin(0 0.1 21meg)\nVg gate 0 pulse(0 1 10u 50n 50n 10u 20u)\nBin in 0 v = v(c) * v(gate)\nX1 in out ref vdd 0 ibias env_det\ntran 4n 40u\nlet env = v(out) - v(ref)\nmeas tran env_on avg env from=15u to=19.5u\nmeas tran env_off avg env from=25u to=29.5u\nmeas tran rip pp env from=15u to=19.5u\nmeas tran i_avg avg i(Vdd) from=0 to=40u\nlet env_mv = (env_on - env_off) * 1e3\nlet ripple_mv = rip * 1e3\nlet idd_ua = -i_avg * 1e6\nmeas tran t_rise when env=env_mv*0.5e-3+env_off rise=1\nlet rise_us = (t_rise - 10u) * 1e6\nprint env_mv ripple_mv idd_ua rise_us\nplot env\n=== END ===\n",
+    "cond": {
+     "vdd": 1.2
+    },
+    "targets": {
+     "env_mv": {
+      "min": 25
+     },
+     "ripple_mv": {
+      "max": 25
+     },
+     "rise_us": {
+      "max": 1
+     },
+     "idd_ua": {
+      "max": 6
+     }
+    }
+   },
+   "rx_amp": {
+    "label": "Receiver amplifier (21 MHz)",
+    "name": "rx_amp.sp",
+    "netlist": "* Receiver amplifier for a 21 MHz body-channel carrier, IHP SG13G2 (130 nm), 1.2 V\n* two self-biased inverter stages, coupled with capacitors; each stage sets its own DC point through a resistor\n.param w_n=2u w_p=4u l_g=0.35u\n.param w_c=26u\n.param l_r=60u b_r=3\n.subckt rx_amp in out vdd vss\nXCin in g1 cap_cmim w={w_c} l={w_c}\nXMN1 o1 g1 vss vss sg13_lv_nmos w={w_n} l={l_g} ng=1 m=1\nXMP1 o1 g1 vdd vdd sg13_lv_pmos w={w_p} l={l_g} ng=1 m=1\nXR1 o1 g1 vss rhigh w=0.5u l={l_r} b={b_r} m=1\nXC2 o1 g2 cap_cmim w={w_c} l={w_c}\nXMN2 out g2 vss vss sg13_lv_nmos w={w_n} l={l_g} ng=1 m=1\nXMP2 out g2 vdd vdd sg13_lv_pmos w={w_p} l={l_g} ng=1 m=1\nXR2 out g2 vss rhigh w=0.5u l={l_r} b={b_r} m=1\n.ends\n",
+    "tests": [
+     "op",
+     "ac",
+     "noise"
+    ],
+    "own": "",
+    "cond": {
+     "vdd": 1.2,
+     "vref": 0.6,
+     "f1": 1000000.0,
+     "f2": 40000000.0,
+     "fmid": 21000000.0
+    },
+    "targets": {
+     "gain_db": {
+      "min": 40
+     },
+     "f_hp": {
+      "max": 5000000.0
+     },
+     "f_lp": {
+      "min": 40000000.0
+     },
+     "noise_uv": {
+      "max": 80
+     },
+     "idd_ua": {
+      "max": 150
+     }
+    }
+   }
+  };
   const SIZED = { w_in: '2400u', l_in: '3u', w_ld: '20u', l_ld: '100u', l_o: '100u' };
   const COND = { vdd: 1.5, vref: 0.6, ibias_ua: 0.5, corner: 'tt', temp: 27, f1: 0.5, f2: 150, fmid: 10, fmains: 50, offset_mv: 300, hum_mv: 100, ecg_mv: 1, mismatch_pct: 0.03 };
   const TARGETS = { gain_db: { min: 38, max: 42 }, f_hp: { max: 0.5 }, f_lp: { min: 100, max: 250 }, noise_uv: { max: 1.5 }, cmrr_db: { min: 80 }, psrr_db: { min: 70 }, idd_ua: { max: 10 }, ecg_gain_db: { min: 38, max: 42 } };
@@ -79,11 +167,12 @@ XClp out vss cap_cmim w=30u l=30u m={m_clp}
   }
   const PORTS = { inp: 1, 'in+': 1, vinp: 1, vip: 1, inn: 1, 'in-': 1, vinn: 1, vin: 1, in: 1, out: 1, vout: 1, outp: 1, voutp: 1, outn: 1, voutn: 1, vdd: 1, avdd: 1, vss: 1, avss: 1, gnd: 1, vref: 1, vcm: 1, ibias: 1 };
   // what stops a run, as the server will say it: [text]
-  function check(text) {
+  function check(text, free) {
     const p = [], ls = lines(text), subs = subckts(text), names = Object.keys(subs);
     for (const l of ls) { const w = l.split(/\s+/)[0]; if (w === '.control') p.push('Leave out .control blocks: the tests bring their own.'); if (['.include', '.inc', '.lib'].includes(w)) p.push('Leave out .include and .lib lines: the process models are added by the tests.'); if (['.tran', '.ac', '.dc', '.noise', '.op', '.end'].includes(w)) p.push(`Leave out the ${w} line: the tests add the analyses.`); }
     if (!names.length) return { top: '', ports: [], problems: p.concat(['The netlist needs a .subckt: the amplifier with its pins (inp inn out vdd vss …).']) };
     const top = names[names.length - 1], ports = subs[top];
+    if (free) return { top, ports, problems: [...new Set(p)] };
     for (const x of ports) if (!PORTS[x]) p.push(`Pin '${x}' of ${top} is not known to the tests. Use: inp inn (or in), out (or outp outn), vdd, vss, vref, ibias.`);
     const has = (...n) => n.some(x => ports.includes(x));
     if (!has('vdd', 'avdd')) p.push('The amplifier needs a vdd pin.');
@@ -91,6 +180,9 @@ XClp out vss cap_cmim w=30u l=30u m={m_clp}
     if (!(has('out', 'vout') || (has('outp', 'voutp') && has('outn', 'voutn')))) p.push('The amplifier needs an output: out (or outp and outn).');
     return { top, ports, problems: [...new Set(p)] };
   }
+  // the own tests of a design: '=== TEST: name ===' ... '=== END ===' blocks -> [{ name, text }]
+  function ownTests(text) { const out = []; String(text || '').replace(/\r/g, '').replace(/^[ \t]*=== TEST: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, n, b) => { out.push({ name: n.trim(), text: b }); return ''; }); return out; }
+  const ownText = list => list.map(t => `=== TEST: ${t.name} ===\n${String(t.text).replace(/\s+$/, '')}\n=== END ===`).join('\n\n');
   const fmtVal = (v, d) => v == null || !isFinite(v) ? '–' : Math.abs(v) >= 1e5 || (v !== 0 && Math.abs(v) < 1e-3) ? (+v).toExponential(2) : (+v).toFixed(d == null ? 2 : d);
   const targetText = r => r.min != null && r.max != null ? `${r.min} to ${r.max}` : r.min != null ? `at least ${r.min}` : r.max != null ? `at most ${r.max}` : '';
 
@@ -121,20 +213,42 @@ How you answer, every time:
 (the whole netlist)
 === END ===
 3. Optional test conditions, one per line: "SET: vdd = 1.5" (also vref, ibias_ua, temp, f1, f2, fmains, hum_mv, offset_mv, ecg_mv, mismatch_pct) and "CORNER: tt" (tt, ss, ff, sf, fs).
+   A target: "TARGET: noise_uv max 1.5", "TARGET: gain_db min 38 max 42", "TARGET: delay_ns none" (removes it). Built-in measures: idd_ua, power_uw, gain_db, f_hp, f_lp, noise_uv, cmrr_db, psrr_db, ecg_gain_db.
+   For a circuit the built-in amplifier tests do not fit (a comparator, an envelope detector, an oscillator, a reference…) write own tests. The sub-circuit's pins may then have any names. A test is plain ngspice text; the tool adds the process models, your netlist and the temperature, and you add everything else: supplies, sources, loads, the block itself as X1, one or more analyses, and measurements:
+=== TEST: delay ===
+Vdd vdd 0 1.2
+Vin inp 0 pulse(0.59 0.61 1u 1n 1n 5u 10u)
+Vref inn 0 0.6
+X1 inp inn out vdd 0 comp
+tran 5n 12u
+meas tran t_in when v(inp)=0.6 rise=1
+meas tran t_out when v(out)=0.6 rise=1
+let delay_ns = (t_out - t_in) * 1e9
+print delay_ns
+plot v(out)
+=== END ===
+   Allowed analysis lines: op, dc, ac, tran, noise, meas, let, print, alter, plot (plot adds a curve to the results). Every number printed by meas or print (name = value) becomes a measure with that name, which a TARGET can check. The characters < > | are not allowed. "=== DELETE TEST: name ===" removes a test.
 4. The last line, exactly one of:
 NEXT: simulate   (run the tests and show you the results)
+NEXT: layout     (draw the layout, GDS and LEF, and run DRC and LVS; only after the targets pass or when the user asks for it)
 NEXT: ask        (you need an answer from the user, or the work is done)
+
+The layout: the tool draws every device with the foundry's generators, places them in rows and wires them, then checks with the foundry's DRC and LVS decks. You can set the floor plan with one line per row, bottom row first, devices left to right by their instance names: "ROW: xm1 xm2" (devices you leave out are placed automatically; a transistor with m copies moves as one name). Keep matched devices in the same row next to each other. If the result lists DRC violations near a device, change that device (size, ng, m) or the floor plan and draw again; if LVS does not match, compare the extracted netlist with yours. Never say the layout is clean unless the tool's result says CLEAN.
 
 Change a few parameters per round, by a factor you can justify, and read the results before the next change. Never claim a target is met unless the tool's result says so. When all targets pass, give the user the main figures and the cost (current, capacitor and transistor area) in three or four sentences and end with NEXT: ask. If a target cannot be met, say what it would cost and ask.`;
   function parseReply(text) {
-    const out = { say: '', netlist: null, name: '', params: {}, set: {}, next: 'ask' };
+    const out = { say: '', netlist: null, name: '', params: {}, set: {}, rows: null, tests: [], dropTests: [], targets: {}, next: 'ask' };
     let t = String(text || '').replace(/\r/g, '');
+    t = t.replace(/^[ \t]*=== TEST: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, name, body) => { out.tests.push({ name: name.trim(), text: body.replace(/^```\w*\n/, '').replace(/\n```\s*$/, '') }); return ''; });
+    t = t.replace(/^[ \t]*=== DELETE TEST: *([^\n=]+?) *===[ \t]*$/gm, (m, name) => { out.dropTests.push(name.trim()); return ''; });
+    t = t.replace(/^[ \t]*TARGET:[ \t]*([A-Za-z_]\w*)((?:[ \t]+(?:min|max)[ \t]+-?[\d.]+(?:e-?\d+)?)+|[ \t]+none)[ \t`*]*$/gim, (m, k, rest) => { const g = {}; for (const x of rest.matchAll(/(min|max)[ \t]+(-?[\d.]+(?:e-?\d+)?)/gi)) g[x[1].toLowerCase()] = +x[2]; out.targets[k.toLowerCase()] = /none/i.test(rest) ? null : g; return ''; });
     t = t.replace(/^[ \t]*=== FILE: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, name, body) => { out.netlist = body.replace(/^```\w*\n/, '').replace(/\n```\s*$/, '').replace(/\s+$/, '') + '\n'; out.name = name.trim().replace(/[^\w.-]/g, '_'); return ''; });
     if (out.netlist == null) t = t.replace(/```(?:spice|sp|cir|ngspice)?[ \t]*\n([\s\S]*?\.subckt[\s\S]*?)\n```/i, (m, body) => { out.netlist = body.replace(/\s+$/, '') + '\n'; return ''; });
     t = t.replace(/^[ \t]*PARAM:[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*([^\s`*]+)[ \t`*]*$/gm, (m, k, v) => { out.params[k.toLowerCase()] = v.replace(/[.,;]+$/, ''); return ''; });
     t = t.replace(/^[ \t]*SET:[ \t]*([a-z_0-9]+)[ \t]*=[ \t]*(-?[\d.]+(?:e-?\d+)?)[ \t`*]*$/gim, (m, k, v) => { k = k.toLowerCase(); if (k in COND && k !== 'corner' && isFinite(+v)) { out.set[k] = +v; return ''; } return m; });
     t = t.replace(/^[ \t]*CORNER:[ \t]*(tt|ss|ff|sf|fs)\b[^\n]*$/gim, (m, v) => { out.set.corner = v.toLowerCase(); return ''; });
-    t = t.replace(/^[ \t]*NEXT:[ \t]*([^\n]*)$/gm, (m, v) => { const w = (/^[`*]*(simulate|ask)/i.exec(v.trim()) || [])[1]; if (w) { out.next = w.toLowerCase(); return ''; } return m; });
+    t = t.replace(/^[ \t]*ROW:[ \t]*([A-Za-z_][\w \t]*)$/gm, (m, v) => { (out.rows = out.rows || []).push(v.trim().toLowerCase().split(/\s+/)); return ''; });
+    t = t.replace(/^[ \t]*NEXT:[ \t]*([^\n]*)$/gm, (m, v) => { const w = (/^[`*]*(simulate|layout|ask)/i.exec(v.trim()) || [])[1]; if (w) { out.next = w.toLowerCase(); return ''; } return m; });
     out.say = t.replace(/\n{3,}/g, '\n\n').trim();
     return out;
   }
@@ -147,13 +261,26 @@ Change a few parameters per round, by a factor you can justify, and read the res
     return `SIMULATION RESULT (${r.seconds} s, corner ${(r.conditions || {}).corner || 'tt'}, ${(r.conditions || {}).temp ?? 27} °C, supply ${(r.conditions || {}).vdd} V): ${r.all_pass ? 'ALL TARGETS PASS' : 'NOT ALL TARGETS PASS'}\n${rows.concat(miss).join('\n')}${(r.warnings || []).length ? '\nWarnings:\n' + r.warnings.map(w => '- ' + w).join('\n') : ''}${failedLogs.length ? '\n' + failedLogs.join('\n') : ''}`;
   }
   function chatContext(a, extra = {}) {
-    const c = check(a.netlist), parts = [];
+    const c = check(a.netlist, !(a.tests || Object.keys(TESTS)).length), parts = [];
     parts.push('CURRENT NETLIST' + ((a.netlist || '').trim() ? `\n--- ${a.name || 'design.sp'} ---\n${String(a.netlist).slice(0, 60000)}` : ': none yet'));
+    if ((a.own || '').trim()) parts.push('OWN TESTS:\n' + String(a.own).slice(0, 20000));
+    parts.push('BUILT-IN TESTS SELECTED: ' + ((a.tests || []).join(', ') || 'none'));
     parts.push('TEST CONDITIONS: ' + Object.entries(Object.assign({}, COND, a.cond)).map(([k, v]) => `${k}=${v}`).join(', '));
-    parts.push('TARGETS:\n' + Object.entries(a.targets || TARGETS).filter(([, t]) => t && (t.min != null || t.max != null)).map(([k, t]) => `- ${(LABELS[k] || [k])[0]} (${(LABELS[k] || ['', ''])[1] || '-'}): ${targetText(t)}`).join('\n'));
+    parts.push('TARGETS:\n' + Object.entries(a.targets || TARGETS).filter(([, t]) => t && (t.min != null || t.max != null)).map(([k, t]) => `- ${k}${LABELS[k] ? ' = ' + LABELS[k][0] + (LABELS[k][1] ? ' (' + LABELS[k][1] + ')' : '') : ''}: ${targetText(t)}`).join('\n'));
     if (c.problems.length) parts.push('THE TOOL\'S FINDINGS BEFORE ANY RUN:\n' + c.problems.map(x => '- ' + x).join('\n'));
     parts.push('TOOLS: ' + (extra.ready ? 'the simulator is available' : 'the analog tools are NOT set up on this PC yet: you can write the netlist, but it cannot be simulated until the user presses the set-up button. Say so and end with NEXT: ask.'));
     return parts.join('\n\n');
+  }
+  // a layout result as text, for the assistant
+  function layoutText(r) {
+    if (!r) return 'No layout yet.';
+    if (!r.ok) return 'LAYOUT FAILED: ' + (r.error || 'unknown reason');
+    const drc = r.drc ? (r.drc.ran ? (r.drc.count ? `${r.drc.count} DRC violations` : 'DRC clean') : 'DRC did not run') : 'DRC not run';
+    const L = [`LAYOUT RESULT (${r.seconds} s): ${r.clean ? 'CLEAN' : 'NOT CLEAN'} · ${r.width} x ${r.height} um · ${r.devices} devices · ${drc} · LVS ${r.lvs.match ? 'matches' : 'DOES NOT MATCH'}`];
+    if (r.rows) L.push('Floor plan (bottom row first):', ...r.rows.map(x => 'ROW: ' + x.join(' ')));
+    for (const x of (r.drc && r.drc.rules) || []) L.push(`- ${x.rule} (${x.count}x): ${x.text}. At ${x.where.slice(0, 4).map(w => `(${w.x}, ${w.y}) near ${w.near}`).join('; ')}`);
+    if (!r.lvs.match) L.push('LVS: ' + (r.lvs.log || 'the extracted netlist differs'), '--- extracted from the layout ---', String(r.lvs.extracted || '').slice(0, 2500));
+    return L.join('\n');
   }
   const transcript = (chat, max = 14) => (chat || []).slice(-max).map(m => (m.role === 'user' ? 'USER' : m.role === 'tool' ? 'TOOL RESULT' : 'ASSISTANT') + ':\n' + String(m.text).slice(0, m.role === 'tool' ? 5000 : 3000)).join('\n\n');
   // a short report (Markdown) of the last run
@@ -218,7 +345,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
   function mount(host) {
     const { side, main, P, api } = host, esc = P.esc, a = host.a;
     Object.assign(a, Object.assign({ name: 'ecg_amp.sp', netlist: ECG_DRAFT, cond: {}, targets: JSON.parse(JSON.stringify(TARGETS)), tests: Object.keys(TESTS), chat: [], chatAuto: true, last: null }, JSON.parse(JSON.stringify(a))));
-    let res = a.last || null, busy = false, chatBusy = null, chatNote = '', typing = 0, closed = false, poll = 0;
+    let res = a.last || null, lay = a.lay || null, layBusy = false, busy = false, chatBusy = null, chatNote = '', typing = 0, closed = false, poll = 0;
     const $ = s => side.querySelector(s) || main.querySelector(s);
     const save = () => host.save();
     const cond = () => Object.assign({}, COND, a.cond);
@@ -226,7 +353,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
 
     side.innerHTML = `${host.modeHtml}
       <div class="card"><h3>Analog design</h3>
-        <div class="field"><label>Start from</label><select id="caSample"><option value="">an example…</option><option value="draft">ECG amplifier, first draft (too noisy)</option><option value="sized">ECG amplifier, sized</option><option value="empty">Empty netlist</option></select></div>
+        <div class="field"><label>Start from</label><select id="caSample"><option value="">an example…</option><option value="draft">ECG amplifier, first draft (too noisy)</option><option value="sized">ECG amplifier, sized</option>${Object.entries(TEMPLATES).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}<option value="empty">Empty netlist</option></select></div>
         <div class="note" id="caPins"></div>
         <div class="note">Process: IHP 130 nm (SG13G2). Simulated on this PC with ngspice and the foundry's own transistor, resistor and capacitor models.</div>
       </div>
@@ -238,7 +365,10 @@ Change a few parameters per round, by a factor you can justify, and read the res
       <div class="card"><h3>Targets</h3><div id="caTargets"></div><div class="note">Leave a box empty for no limit.</div></div>
       <div class="card"><h3>Run</h3>
         <div id="caTests" class="small"></div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button id="caRun" class="primary">Run the tests</button></div>
+        <details class="small" style="margin-top:6px"${(a.own || '').trim() ? ' open' : ''}><summary>Own tests</summary>
+          <textarea id="caOwn" spellcheck="false" placeholder="=== TEST: delay ===&#10;Vdd vdd 0 1.2&#10;X1 inp inn out vdd 0 comp&#10;tran 5n 12u&#10;meas tran t_out when v(out)=0.6 rise=1&#10;plot v(out)&#10;=== END ===" style="width:100%;height:150px;box-sizing:border-box;font:11px ui-monospace,Consolas,monospace;white-space:pre"></textarea>
+          <div class="note">For circuits the built-in amplifier tests do not fit. A test is ngspice text: supplies, sources, the block as <code>X1</code>, an analysis (op, dc, ac, tran, noise), <code>meas</code> / <code>print</code> for numbers and <code>plot</code> for curves. Every printed <code>name = value</code> becomes a measure you can give a target. The assistant writes these for you.</div></details>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button id="caRun" class="primary">Run the tests</button><button id="caLayBtn" title="Draws the block with the foundry's device generators and checks it with the foundry's DRC and LVS rules">Make the layout (GDS + LEF)</button></div>
         <div class="note" id="caRunNote">All six tests take about 20 seconds.</div>
       </div>`;
     main.innerHTML = `<div id="caSetup"></div>
@@ -248,6 +378,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         <label class="small muted" style="display:block;margin-top:4px"><input type="checkbox" id="caAuto"${a.chatAuto === false ? '' : ' checked'}> Let it simulate and change sizes by itself until the targets pass</label>
       </div>
       <div class="card" id="caResCard"><h3>Results</h3><div id="caRes"></div></div>
+      <div class="card" id="caLayCard"><h3>Layout</h3><div id="caLay"></div></div>
       <div class="card" style="padding-bottom:6px"><h3 id="caFileName"></h3>
         <textarea id="caCode" spellcheck="false" autocapitalize="off" autocomplete="off" style="width:100%;height:340px;box-sizing:border-box;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:4;resize:vertical"></textarea>
         <div class="note" id="caIssues"></div></div>`;
@@ -267,7 +398,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       if (st.setting_up && !poll) poll = setInterval(async () => { if (closed) return; await host.refresh(); drawSetup(); const s = host.status(); if (!s || !s.setting_up) { clearInterval(poll); poll = 0; } }, 2000);
     }
     function drawDesign() {
-      const c = check(a.netlist), p = params(a.netlist);
+      const c = check(a.netlist, !(a.tests || []).length), p = params(a.netlist);
       $('#caFileName').textContent = a.name || 'design.sp';
       $('#caPins').textContent = c.top ? `Amplifier: ${c.top} (${c.ports.join(', ')})` : '';
       $('#caIssues').innerHTML = c.problems.map(x => `<div class="warnbox" style="margin:4px 0">${esc(x)}</div>`).join('') || 'The tests add the process models, the supplies and the analyses around this netlist. Its amplifier is called x1 there.';
@@ -278,7 +409,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     function drawCond() {
       const c = cond(); $('#caCorner').value = c.corner;
       side.querySelectorAll('[data-cond]').forEach(i => { i.value = c[i.dataset.cond]; });
-      $('#caTargets').innerHTML = `<div style="display:grid;grid-template-columns:1fr 62px 62px;gap:4px 6px;align-items:center" class="small"><span></span><span class="muted">at least</span><span class="muted">at most</span>${Object.keys(LABELS).filter(k => k !== 'vout_dc' && k !== 'ecg_out_avg').map(k => { const t = (a.targets || {})[k] || {}; return `<span>${esc(LABELS[k][0])}${LABELS[k][1] ? ` <span class="muted">${esc(LABELS[k][1])}</span>` : ''}</span><input data-tmin="${k}" type="number" step="any" value="${t.min ?? ''}"><input data-tmax="${k}" type="number" step="any" value="${t.max ?? ''}">`; }).join('')}</div>`;
+      $('#caTargets').innerHTML = `<div style="display:grid;grid-template-columns:1fr 62px 62px;gap:4px 6px;align-items:center" class="small"><span></span><span class="muted">at least</span><span class="muted">at most</span>${[...new Set(Object.keys(LABELS).filter(k => k !== 'vout_dc' && k !== 'ecg_out_avg' && ((a.tests || []).length || (a.targets || {})[k])).concat(Object.keys(a.targets || {}), ((res && res.rows) || []).map(r => r.key)))].map(k => { const t = (a.targets || {})[k] || {}, lb = LABELS[k] || [k, '']; return `<span>${esc(lb[0])}${lb[1] ? ` <span class="muted">${esc(lb[1])}</span>` : ''}</span><input data-tmin="${k}" type="number" step="any" value="${t.min ?? ''}"><input data-tmax="${k}" type="number" step="any" value="${t.max ?? ''}">`; }).join('')}</div>`;
       $('#caTests').innerHTML = Object.entries(TESTS).map(([k, n]) => `<label style="display:block"><input type="checkbox" data-test="${k}"${(a.tests || []).includes(k) ? ' checked' : ''}> ${esc(n)}</label>`).join('');
     }
     let plots = [];
@@ -288,7 +419,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       if (!res) { box.innerHTML = '<div class="muted">Not simulated yet. Press Run the tests, or ask the assistant.</div>'; return; }
       const rows = (res.rows || []).map(r => `<tr style="border-top:1px solid var(--line)"><td style="padding:3px 0">${esc(r.label)}</td><td style="text-align:right;padding:3px 14px;white-space:nowrap"><b>${fmtVal(r.value, r.digits)}</b> <span class="muted">${esc(r.unit)}</span></td><td class="muted" style="padding:3px 14px;white-space:nowrap">${esc(targetText(r))}</td><td style="white-space:nowrap">${r.pass == null ? '' : r.pass ? '<span style="color:var(--good)">✓ pass</span>' : '<span style="color:var(--bad)">✗ fail</span>'}</td></tr>`).join('')
         + (res.missing || []).map(k => `<tr><td>${esc((LABELS[k] || [k])[0])}</td><td style="text-align:right" class="muted">not measured</td><td class="muted">${esc(targetText((a.targets || {})[k] || {}))}</td><td><span style="color:var(--bad)">✗ fail</span></td></tr>`).join('');
-      const ps = res.plots || {}, order = ['ac', 'noise', 'tranin', 'tran'].filter(k => ps[k] && (ps[k].x || []).length > 1);
+      const ps = res.plots || {}, order = ['ac', 'noise', 'tranin', 'tran'].concat(Object.keys(ps).filter(k => k.startsWith('own_'))).filter(k => ps[k] && (ps[k].x || []).length > 1);
       box.innerHTML = `<div style="margin-bottom:8px"><b style="color:var(${res.all_pass ? '--good' : '--bad'})">${res.all_pass ? '✓ All targets pass' : '✗ Not all targets pass'}</b> <span class="muted">· ${esc(res.when || '')}${res.seconds ? ' · ' + res.seconds + ' s' : ''} · corner ${esc((res.conditions || {}).corner || 'tt')}, ${esc((res.conditions || {}).temp ?? 27)} °C, ${esc((res.conditions || {}).vdd ?? '')} V</span></div>
         ${(res.warnings || []).map(w => `<div class="warnbox" style="margin:4px 0">${esc(w)}</div>`).join('')}
         <table class="small" style="width:100%;max-width:640px;border-collapse:collapse" id="caTable"><tbody>${rows}</tbody></table>
@@ -298,16 +429,45 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const c = res.conditions || cond();
       plots = order.map(k => { const cv = box.querySelector(`[data-plot="${k}"]`), p = Object.assign({}, ps[k], k === 'ac' || k === 'noise' ? { bands: [c.f1, c.f2] } : {}); drawPlot(cv, p); cv.onmousemove = e => drawPlot(cv, p, e.offsetX); cv.onmouseleave = () => drawPlot(cv, p); return [cv, p]; });
     }
+    function drawLay() {
+      const box = $('#caLay'); $('#caLayBtn').disabled = layBusy;
+      if (layBusy) { box.innerHTML = '<div class="muted">Drawing the layout and checking it with the foundry rules (about two minutes)…</div>'; return; }
+      if (!lay) { box.innerHTML = '<div class="muted">No layout yet. Make the layout draws every device of the netlist with the IHP generators, places and wires them, and checks the result with the IHP DRC and LVS rules. You get the GDS and the LEF of the block, ready for a chip.</div>'; return; }
+      if (!lay.ok) { box.innerHTML = `<div class="warnbox" style="border-color:var(--bad)">${esc(lay.error || 'The layout failed.')}</div>`; return; }
+      const drc = lay.drc || {}, good = t => `<span style="color:var(--good)">✓ ${t}</span>`, bad = t => `<span style="color:var(--bad)">✗ ${t}</span>`;
+      box.innerHTML = `<div style="margin-bottom:8px"><b style="color:var(${lay.clean ? '--good' : '--bad'})">${lay.clean ? '✓ Clean' : '✗ Not clean yet'}</b> <span class="muted">· ${esc(lay.name)} · ${lay.width} × ${lay.height} µm · ${lay.devices} devices · ${esc(lay.when || '')}${lay.seconds ? ' · ' + lay.seconds + ' s' : ''}</span></div>
+        <div class="small">${drc.ran ? (drc.count ? bad(drc.count + ' DRC violations') : good('DRC: 0 violations')) : bad('DRC did not run')} &nbsp; ${lay.lvs && lay.lvs.match ? good('LVS: layout matches the netlist') : bad('LVS: layout does not match the netlist')} <span class="muted">&nbsp; (density is checked with the whole chip)</span></div>
+        ${(drc.rules || []).map(r => `<div class="warnbox" style="margin:4px 0"><b>${esc(r.rule)}</b> × ${r.count}: ${esc(r.text)}<br><span class="muted">${esc(r.where.slice(0, 4).map(w => `(${w.x}, ${w.y}) near ${w.near}`).join(' · '))}</span></div>`).join('')}
+        ${lay.lvs && !lay.lvs.match ? `<details class="small" style="margin:4px 0"><summary>What the LVS extracted from the layout</summary><pre style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc((lay.lvs.log || '') + '\n' + (lay.lvs.extracted || ''))}</pre></details>` : ''}
+        ${lay.picture ? `<img src="${lay.picture}" alt="layout" style="max-width:100%;border:1px solid var(--line);border-radius:6px;margin-top:8px;background:#fff">` : '<div class="note">The picture is shown after a layout made in this session.</div>'}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button data-layfile="gds">Download GDS</button><button data-layfile="lef">Download LEF</button><button data-layfile="netlist">Download LVS netlist</button><button id="caUse" class="${lay.clean ? 'primary' : ''}">Use in the digital design</button></div>
+        <details class="small" style="margin-top:8px"><summary class="muted">Floor plan</summary><div class="note">One row per line, bottom row first, devices left to right. Change it and draw again.</div>
+          <textarea id="caRows" spellcheck="false" style="width:100%;height:110px;box-sizing:border-box;font:12px ui-monospace,Consolas,monospace">${esc((a.rows || lay.rows || []).map(r => r.join(' ')).join('\n'))}</textarea>
+          <div style="display:flex;gap:6px;margin-top:4px"><button id="caRowsGo">Draw again with this floor plan</button><button id="caRowsAuto">Automatic floor plan</button></div></details>`;
+    }
+    async function makeLayout() {
+      if (layBusy) return null;
+      a.netlist = $('#caCode').value; save();
+      layBusy = true; drawLay();
+      try {
+        const r = await api('layout', { netlist: a.netlist, rows: a.rows || undefined });
+        r.when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        lay = r; a.lay = Object.assign({}, r, { picture: undefined }); save();
+        P.toast(r.ok ? (r.clean ? 'Layout ready: DRC clean, LVS matches' : 'Layout drawn, but not clean yet') : 'The layout failed', 6000);
+        return r;
+      } catch (e) { P.toast(e.message, 8000); if (e.offline) await host.refresh(); drawSetup(); throw e; }
+      finally { layBusy = false; drawLay(); }
+    }
     const download = (name, text, type) => { const u = URL.createObjectURL(new Blob([text], { type: type || 'text/plain' })), l = document.createElement('a'); l.href = u; l.download = name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); };
     async function run() {
       if (busy) return null;
       a.netlist = $('#caCode').value; save();
-      const c = check(a.netlist); if (c.problems.length) { P.toast(c.problems[0], 6000); return null; }
+      const c = check(a.netlist, !(a.tests || []).length); if (c.problems.length) { P.toast(c.problems[0], 6000); return null; }
       busy = true; drawRes(); drawDesign(); $('#caRunNote').textContent = 'Simulating…';
       try {
-        const r = await api('analog', { netlist: a.netlist, conditions: cond(), targets: a.targets, tests: a.tests });
+        const r = await api('analog', { netlist: a.netlist, conditions: cond(), targets: a.targets, tests: a.tests, own: a.own || '' });
         r.when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        res = r; a.last = { rows: r.rows, missing: r.missing, warnings: r.warnings, all_pass: r.all_pass, seconds: r.seconds, when: r.when, conditions: r.conditions, failed: r.failed, mismatch_used: r.mismatch_used }; save();
+        res = r; drawCond(); a.last = { rows: r.rows, missing: r.missing, warnings: r.warnings, all_pass: r.all_pass, seconds: r.seconds, when: r.when, conditions: r.conditions, failed: r.failed, mismatch_used: r.mismatch_used }; save();
         $('#caRunNote').textContent = `Done in ${r.seconds} s.`;
         return r;
       } catch (e) { $('#caRunNote').textContent = e.message; P.toast(e.message, 7000); if (e.offline) await host.refresh(); drawSetup(); throw e; }
@@ -344,13 +504,23 @@ Change a few parameters per round, by a factor you can justify, and read the res
           const known = params(a.netlist), changed = [], unknown = [];
           for (const [k, v] of Object.entries(r.params)) { if (k in known) { if (known[k] !== String(v).toLowerCase()) changed.push(`${k} ${known[k]} → ${v}`); a.netlist = setParam(a.netlist, k, v); } else unknown.push(k); }
           if (changed.length) notes.push(changed.join(', '));
+          if (r.tests.length || r.dropTests.length) { const cur = ownTests(a.own).filter(t => !r.dropTests.includes(t.name) && !r.tests.some(n => n.name === t.name)).concat(r.tests); a.own = ownText(cur); $('#caOwn').value = a.own; notes.push('own tests: ' + (cur.map(t => t.name).join(', ') || 'none')); }
+          for (const [k, g] of Object.entries(r.targets)) { a.targets = a.targets || {}; if (g) a.targets[k] = g; else delete a.targets[k]; }
+          if (Object.keys(r.targets).length) notes.push('targets: ' + Object.keys(r.targets).join(', '));
+          if (r.rows) { a.rows = r.rows; notes.push('floor plan: ' + r.rows.length + ' rows'); }
           if (Object.keys(r.set).length) { a.cond = Object.assign({}, a.cond, r.set); notes.push('conditions: ' + Object.entries(r.set).map(([k, v]) => `${k}=${v}`).join(', ')); }
           $('#caCode').value = a.netlist; save(); drawDesign(); drawCond();
           say('assistant', r.say || (notes.length ? 'Done.' : '(no answer)'), notes.join(' · '));
           if (unknown.length) { say('tool', 'THE TOOL DID NOT CHANGE: ' + unknown.join(', ') + ' (no such .param in the netlist). Parameters: ' + Object.keys(known).join(', ')); }
           if (r.next === 'ask' || !$('#caAuto').checked) break;
           if (!ready) { say('tool', 'The analog tools are not set up on this PC yet. Press the set-up button above; then say "go on".'); break; }
-          const c = check(a.netlist); if (c.problems.length) { say('tool', 'THE TOOL REFUSED TO RUN: ' + c.problems.join(' ')); continue; }
+          const c = check(a.netlist, !(a.tests || []).length); if (c.problems.length) { say('tool', 'THE TOOL REFUSED TO RUN: ' + c.problems.join(' ')); continue; }
+          if (r.next === 'layout') {
+            chatNote = 'Drawing the layout and running DRC and LVS…'; drawChat();
+            let lr; try { lr = await makeLayout(); } catch (e) { say('tool', 'THE LAYOUT DID NOT RUN: ' + e.message); continue; }
+            if (lr) say('tool', layoutText(lr));
+            continue;
+          }
           chatNote = 'Simulating…'; drawChat();
           let out; try { out = await run(); } catch (e) { say('tool', 'THE SIMULATION DID NOT RUN: ' + e.message); continue; }
           if (out) say('tool', resultText(out));
@@ -360,14 +530,19 @@ Change a few parameters per round, by a factor you can justify, and read the res
     }
 
     // ---------- events ----------
-    $('#caCode').value = a.netlist;
+    $('#caCode').value = a.netlist; $('#caOwn').value = a.own || '';
+    $('#caOwn').addEventListener('input', () => { a.own = $('#caOwn').value; clearTimeout(typing); typing = setTimeout(save, 600); });
     $('#caCode').addEventListener('input', () => { a.netlist = $('#caCode').value; clearTimeout(typing); typing = setTimeout(() => { save(); drawDesign(); }, 600); });
     $('#caCode').addEventListener('keydown', e => { if (e.key === 'Tab') { e.preventDefault(); const t = e.target, s = t.selectionStart; t.setRangeText('  ', s, t.selectionEnd, 'end'); t.dispatchEvent(new Event('input')); } });
     $('#caSample').addEventListener('change', e => {
       const v = e.target.value; e.target.value = ''; if (!v) return;
       if ((a.netlist || '').trim() && a.netlist !== ECG_DRAFT && !confirm('Replace the netlist that is here now?')) return;
-      a.netlist = v === 'empty' ? '* my amplifier\n.param w_in=10u l_in=1u\n\n.subckt amp inp inn out vdd vss vref ibias\n\n.ends\n' : v === 'sized' ? Object.entries(SIZED).reduce((t, [k, x]) => setParam(t, k, x), ECG_DRAFT) : ECG_DRAFT;
-      a.name = v === 'empty' ? 'amp.sp' : 'ecg_amp.sp'; res = null; a.last = null; $('#caCode').value = a.netlist; save(); drawDesign(); drawRes();
+      const t = TEMPLATES[v];
+      a.netlist = t ? t.netlist : v === 'empty' ? '* my amplifier\n.param w_in=10u l_in=1u\n\n.subckt amp inp inn out vdd vss vref ibias\n\n.ends\n' : v === 'sized' ? Object.entries(SIZED).reduce((x, [k, y]) => setParam(x, k, y), ECG_DRAFT) : ECG_DRAFT;
+      a.name = t ? t.name : v === 'empty' ? 'amp.sp' : 'ecg_amp.sp';
+      a.tests = t ? t.tests.slice() : Object.keys(TESTS); a.own = t ? t.own : ''; a.cond = t ? Object.assign({}, t.cond) : {}; a.targets = JSON.parse(JSON.stringify(t ? t.targets : TARGETS));
+      res = null; a.last = null; lay = null; a.lay = null; a.rows = null; $('#caOwn').value = a.own; $('#caOwn').closest('details').open = !!a.own; drawLay(); drawCond();
+      $('#caCode').value = a.netlist; save(); drawDesign(); drawRes();
     });
     side.addEventListener('change', e => {
       const t = e.target;
@@ -375,15 +550,23 @@ Change a few parameters per round, by a factor you can justify, and read the res
       else if (t.dataset.cond) { if (t.value === '' || !isFinite(+t.value)) { delete a.cond[t.dataset.cond]; t.value = COND[t.dataset.cond]; } else a.cond[t.dataset.cond] = +t.value; save(); }
       else if (t.id === 'caCorner') { a.cond.corner = t.value; save(); }
       else if (t.dataset.tmin || t.dataset.tmax) { const k = t.dataset.tmin || t.dataset.tmax, w = t.dataset.tmin ? 'min' : 'max'; a.targets = a.targets || {}; a.targets[k] = a.targets[k] || {}; if (t.value === '' || !isFinite(+t.value)) delete a.targets[k][w]; else a.targets[k][w] = +t.value; save(); }
-      else if (t.dataset.test) { a.tests = [...side.querySelectorAll('[data-test]')].filter(i => i.checked).map(i => i.dataset.test); save(); }
+      else if (t.dataset.test) { a.tests = [...side.querySelectorAll('[data-test]')].filter(i => i.checked).map(i => i.dataset.test); save(); drawDesign(); drawCond(); }
     });
     $('#caRun').addEventListener('click', () => run().catch(() => { }));
+    $('#caLayBtn').addEventListener('click', () => makeLayout().catch(() => { }));
     main.addEventListener('click', async e => {
       const id = e.target.id;
       if (id === 'caSetupBtn') { try { await api('analog_setup'); } catch (er) { P.toast(er.message, 7000); } await host.refresh(); drawSetup(); }
       else if (id === 'caRecheck') { await host.refresh(); drawSetup(); }
       else if (id === 'caReport') download((a.name || 'design').replace(/\.\w+$/, '') + '-report.md', report(a, res), 'text/markdown');
       else if (id === 'caNetDl') download(a.name || 'design.sp', $('#caCode').value);
+      else if (e.target.dataset.layfile && lay && lay.name) {
+        try { const f = await api('layout_file', { name: lay.name, kind: e.target.dataset.layfile }), bin = atob(f.data), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          const u = URL.createObjectURL(new Blob([u8])), l = document.createElement('a'); l.href = u; l.download = f.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); } catch (er) { P.toast(er.message, 6000); }
+      }
+      else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ width: lay.width, height: lay.height }, lay.block), lay.pins || []); }
+      else if (id === 'caRowsGo') { const rows = $('#caRows').value.split('\n').map(l => l.trim().toLowerCase().split(/\s+/).filter(Boolean)).filter(r => r.length); a.rows = rows.length ? rows : null; save(); makeLayout().catch(() => { }); }
+      else if (id === 'caRowsAuto') { a.rows = null; save(); makeLayout().catch(() => { }); }
       else if (id === 'caSend') { const t = $('#caAsk').value; $('#caAsk').value = ''; chatSend(t); }
       else if (id === 'caStop' && chatBusy) chatBusy.abort();
     });
@@ -392,10 +575,10 @@ Change a few parameters per round, by a factor you can justify, and read the res
     const onResize = () => plots.forEach(([cv, p]) => drawPlot(cv, p));
     if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
 
-    drawSetup(); drawDesign(); drawCond(); drawRes(); drawChat();
+    drawSetup(); drawDesign(); drawCond(); drawRes(); drawLay(); drawChat();
     return { status: drawSetup, redraw: onResize, close() { closed = true; clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
   }
 
-  return { mount, lines, subckts, params, setParam, check, parseReply, chatContext, resultText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS };
+  return { mount, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES };
 })();
 if (typeof module !== 'undefined') module.exports = ChipAnalog;

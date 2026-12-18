@@ -135,5 +135,10 @@ const mb = C.macros([{ name: 'my_adc', gds: 'adc\\my_adc.gds', lef: './my_adc.le
 eq(mb, { macros: { my_adc: { gds: ['/user/adc/my_adc.gds'], lef: ['/user/my_adc.lef'], instances: { 'i_core.u_adc': { location: [400, 420.5], orientation: 'N' }, 'i_core.u_adc2': { location: [0, 0], orientation: 'E' } } } }, errors: [] }, 'own blocks become MACROS');
 eq(Object.keys(C.macros([{ name: 'ram', gds: 'pdk_dir::libs.ref/x.gds', lef: '/user/r.lef', inst: 'u_ram' }], false).macros.ram.instances), ['u_ram'], 'in a core block the instance is not inside i_core');
 ok(C.macros([{ name: 'bad name', gds: 'a', lef: 'b', inst: 'u' }]).errors.length === 1 && C.macros([{ name: 'a', gds: 'a', inst: 'u' }]).errors.length === 1 && C.macros([{ name: 'a', gds: 'a', lef: 'b', inst: '' }]).errors.length === 1, 'incomplete blocks are named');
+// rule flags inside the foundry's own pad cell are told apart from the design's
+{ const m = { klayout__drc_error__count: 12, design__lvs_error__count: 0, design__instance__count: 49 };
+  const s1 = C.summary(m, { drc_cells: { sg13g2_Clamp_P20N0D: 12 } }), s2 = C.summary(m, { drc_cells: { sg13g2_Clamp_P20N0D: 10, chip_top: 2 } }), s3 = C.summary(m, {});
+  ok(s1.clean && s1.foundryDrc && /foundry's own pad cell \(sg13g2_Clamp_P20N0D\)/.test(s1.notes[0]) && !s2.clean && !s2.foundryDrc && /12 layout rule errors \(KLayout\)/.test(s2.problems[0]) && !s3.clean, 'flags only inside the foundry pad cell are a note; flags in the design stay a problem');
+  ok(C.blockDie([]) === 0 && C.blockDie([{ bw: 553.02, bh: 464.88, x: 405, y: 405 }]) === 1530 && C.blockDie([{ name: 'x' }]) === 0, 'the die grows for an analog block: ' + C.blockDie([{ bw: 553.02, bh: 464.88, x: 405, y: 405 }])); }
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

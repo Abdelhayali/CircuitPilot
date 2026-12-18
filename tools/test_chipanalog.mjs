@@ -58,6 +58,29 @@ ok(/the simulator is available/.test(A.chatContext(a, { ready: true })) && /THE 
 ok(/USER:\nhi\n\nTOOL RESULT:\nres/.test(A.transcript([{ role: 'user', text: 'hi' }, { role: 'tool', text: 'res' }])), 'the conversation as text');
 ok(/sg13_hv_pmos/.test(A.AI_SYSTEM) && /NEXT: simulate/.test(A.AI_SYSTEM) && /PARAM: name = value/.test(A.AI_SYSTEM), 'the assistant knows the devices and the reply form');
 ok(A.fmtVal(0.01785, 3) === '0.018' && A.fmtVal(null) === '–' && A.fmtVal(1.2e-5) === '1.20e-5' && A.targetText({ min: 1 }) === 'at least 1' && A.targetText({}) === '', 'number and target formatting');
+// the layout step
+r = A.parseReply('The pair goes side by side.\nROW: XM1 xm2\nROW: xm3 xm4 xm6\nNEXT: layout');
+ok(JSON.stringify(r.rows) === '[["xm1","xm2"],["xm3","xm4","xm6"]]' && r.next === 'layout' && r.say === 'The pair goes side by side.', 'a floor plan and the layout step: ' + JSON.stringify(r.rows));
+ok(A.parseReply('NEXT: simulate').rows === null, 'no floor plan unless given');
+const lr = { ok: true, clean: false, seconds: 110, width: 553.02, height: 464.88, devices: 33, rows: [['xclp', 'xcin1'], ['xm1']], lvs: { match: false, log: 'ERROR : Netlists do not match', extracted: '.SUBCKT ecg_amp' },
+  drc: { ran: true, count: 2, rules: [{ rule: 'M1.b', text: 'Min. Metal1 space = 0.18', count: 2, where: [{ x: 127.1, y: 405.7, near: 'xm5_3' }] }] } };
+const lt = A.layoutText(lr);
+ok(/NOT CLEAN · 553\.02 x 464\.88 um · 33 devices · 2 DRC violations · LVS DOES NOT MATCH/.test(lt) && /ROW: xclp xcin1\nROW: xm1/.test(lt) && /M1\.b \(2x\): Min\. Metal1 space = 0\.18\. At \(127\.1, 405\.7\) near xm5_3/.test(lt) && /extracted from the layout/.test(lt), 'a layout result as text:\n' + lt);
+ok(/: CLEAN · .*DRC clean · LVS matches/.test(A.layoutText(Object.assign({}, lr, { clean: true, lvs: { match: true }, drc: { ran: true, count: 0, rules: [] } }))) && /LAYOUT FAILED: boom/.test(A.layoutText({ ok: false, error: 'boom' })) && A.layoutText(null) === 'No layout yet.', 'clean, failed and missing layouts');
+ok(/NEXT: layout/.test(A.AI_SYSTEM) && /ROW: xm1 xm2/.test(A.AI_SYSTEM) && /XCc o2 cz cap_cmim/.test(A.ECG_DRAFT) && !/^(Cc|Rz) /m.test(A.ECG_DRAFT), 'the assistant knows the layout step; the example uses process devices only');
+// own tests, targets and templates
+r = A.parseReply('A comparator needs its own tests.\n=== TEST: delay ===\nVdd vdd 0 1.2\nX1 inp inn out vdd 0 comp\ntran 5n 12u\nmeas tran t_out when v(out)=0.6 rise=1\nplot v(out)\n=== END ===\n=== DELETE TEST: old one ===\nTARGET: delay_ns max 50\nTARGET: hyst_mv min 5 max 30\nTARGET: gain_db none\nNEXT: simulate');
+ok(r.tests.length === 1 && r.tests[0].name === 'delay' && /^Vdd vdd 0 1\.2\nX1/.test(r.tests[0].text) && r.dropTests[0] === 'old one' && r.netlist === null, 'an own test in a reply is not taken for the netlist');
+ok(JSON.stringify(r.targets) === '{"delay_ns":{"max":50},"hyst_mv":{"min":5,"max":30},"gain_db":null}' && r.say === 'A comparator needs its own tests.' && r.next === 'simulate', 'targets in a reply: ' + JSON.stringify(r.targets));
+const two = A.ownText([{ name: 'a', text: 'op\n' }, { name: 'b c', text: 'tran 1n 1u' }]);
+ok(two === '=== TEST: a ===\nop\n=== END ===\n\n=== TEST: b c ===\ntran 1n 1u\n=== END ===' && A.ownTests(two).map(t => t.name).join() === 'a,b c' && A.ownTests('nothing').length === 0, 'own tests are split and joined');
+ok(A.check('.subckt comp a b y vdd vss clk\n.ends\n', true).problems.length === 0 && A.check('.subckt comp a b y vdd vss clk\n.ends\n').problems.length > 0, 'with own tests only, the pins may have any names');
+for (const [k, t] of Object.entries(A.TEMPLATES)) {
+  const c2 = A.check(t.netlist, !t.tests.length), own = A.ownTests(t.own);
+  ok(!c2.problems.length && t.label && /\.sp$/.test(t.name) && (t.tests.length || own.length) && Object.keys(t.targets).length >= 3 && !/^\s*[RC]\w* /m.test(t.netlist.replace(/^\*.*$/gm, '')), `template ${k}: ${c2.top} (${c2.ports.join(' ')}), ${t.tests.length} built-in and ${own.length} own tests`);
+  ok(own.every(o => new RegExp('X1 .* ' + c2.top + '\\b', 'i').test(o.text) && /^(tran|ac|dc|op|noise) /m.test(o.text)), `template ${k}: every own test holds the block and an analysis`);
+}
+ok(Object.keys(A.TEMPLATES).join() === 'comp,env_det,rx_amp' && /OWN TESTS:\n=== TEST: trip points/.test(A.chatContext({ netlist: A.TEMPLATES.comp.netlist, own: A.TEMPLATES.comp.own, tests: [], targets: A.TEMPLATES.comp.targets }, { ready: true })) && /=== TEST: delay ===/.test(A.AI_SYSTEM), 'three more templates; the assistant sees and can write own tests');
 // the chart draws on anything canvas-like
 const calls = [], g = new Proxy({}, { get: (o, k) => k === 'measureText' ? () => ({ width: 50 }) : (...x) => { calls.push(k); }, set: () => true });
 const cv = { clientWidth: 500, clientHeight: 220, getContext: () => g };

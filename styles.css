@@ -209,6 +209,10 @@ button.copy:hover { color: var(--fg, inherit); border-color: var(--muted); }
 .wel-film.hidden { display: none; }
 .wel-film video { width: 100%; max-height: 100%; border-radius: 8px; background: #0b0d12; }
 .wel-media { align-self: center; margin-top: 6px; }
+.wel-prod { display: flex; gap: 8px; margin-bottom: 10px; }
+.wel-prod button { flex: 1; text-align: left; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel2); display: flex; flex-direction: column; gap: 2px; }
+.wel-prod button span { font-size: 12px; color: var(--muted); }
+.wel-prod button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 @media (max-width: 760px) { .wel-film { min-height: 200px; } }
 .wel-side { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .wel-tabs { align-self: flex-start; margin-bottom: 8px; }

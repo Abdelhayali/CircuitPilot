@@ -824,6 +824,18 @@ def _find(jid, kind):
     return ""
 
 
+def _drc_cells(jid):
+    """in which cells the KLayout rule check found its violations: {cell: count} (a foundry pad cell, or the design itself)"""
+    import glob
+    out = {}
+    for f in glob.glob(os.path.join(_dir(jid), "runs", "run", "*-klayout-drc", "reports", "*.lyrdb"))[:1]:
+        if os.path.getsize(f) > 60_000_000:
+            break
+        for m in re.finditer(r"<item>.*?<cell>([^<:]*)[^<]*</cell>", _read(f, "") or "", re.S):
+            out[m.group(1)] = out.get(m.group(1), 0) + 1
+    return out
+
+
 def job(b):
     jid = str(b.get("id") or _state["job"] or "")
     d = _dir(jid)
@@ -843,6 +855,7 @@ def job(b):
         out["note"] = "Fetching the process files (once)…"
     if state != "running":
         out["cells"] = _cells(jid)
+        out["drc_cells"] = _drc_cells(jid)
         out["warnings"] = [l for l in (_read(os.path.join(d, "runs", "run", "warning.log"), "") or "").splitlines() if l.strip()][:40]
     return out
 
@@ -1191,8 +1204,8 @@ def _spice_num(v):
     return float(m.group(1)) * {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "mil": 25.4e-6, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18, None: 1}[m.group(2)]
 
 
-def analog_check(netlist, top=""):
-    """what stops a simulation: {top, ports, map {port: role}, problems [..]}"""
+def analog_check(netlist, top="", free=False):
+    """what stops a simulation: {top, ports, map {port: role}, problems [..]}. free: any pin names (own tests only)"""
     problems = []
     lines = spice_lines(netlist)
     for l in lines:
@@ -1211,11 +1224,15 @@ def analog_check(netlist, top=""):
         top = list(subs)[-1]
     ports, mp = subs[top], {}
     for p in ports:
-        if p not in A_PORTS:
+        if free:
+            mp[p] = A_PORTS.get(p, p)
+        elif p not in A_PORTS:
             problems.append(f"Pin '{p}' of {top} is not known to the tests. Use: inp inn (or in), out (or outp outn), vdd, vss, vref, ibias.")
         else:
             mp[p] = A_PORTS[p]
     roles = set(mp.values())
+    if free:
+        return {"top": top, "ports": ports, "map": mp, "problems": sorted(set(problems))}
     if "vdd" not in roles:
         problems.append("The amplifier needs a vdd pin.")
     if not ({"inp", "inn"} <= roles or "in" in roles):
@@ -1234,7 +1251,7 @@ def _cond(c):
         raise ValueError("the corner is one of tt, ss, ff, sf, fs")
     if not (0.5 <= c["vdd"] <= 3.6 and 0 <= c["vref"] <= c["vdd"] and 0 <= c["vcm"] <= c["vdd"]):
         raise ValueError("the supply is 0.5 to 3.6 V, with the reference and the input level inside it")
-    if not (0 < c["f1"] < c["f2"] <= 1e6 and c["f1"] < c["fmid"] < c["f2"]):
+    if not (0 < c["f1"] < c["f2"] <= 1e11 and c["f1"] < c["fmid"] < c["f2"]):
         raise ValueError("the noise band needs f1 < mid-band frequency < f2")
     if not (-55 <= c["temp"] <= 150 and 0 <= c["ibias_ua"] <= 1000 and abs(c["offset_mv"]) <= 1000 and 0 <= c["hum_mv"] <= 1000 and 0 < c["ecg_mv"] <= 100 and 0 <= c["mismatch_pct"] <= 10):
         raise ValueError("a test condition is out of range")
@@ -1288,6 +1305,55 @@ def analog_deck(test, chk, c, design="design.sp"):
               "wrdata tran.txt v(out_x)", "wrdata tranin.txt v(d)-v(dos)"]
     L += [".endc", ".end"]
     return "\n".join(L) + "\n"
+
+
+_CTL = ("op", "dc", "ac", "tran", "noise", "meas", "measure", "let", "print", "alter", "altermod", "plot", "setplot", "set", "unset", "fourier", "linearize")
+_ELEM = "vieghfrclkbxdmqstw"
+_CMD = {"shell", "source", "wrdata", "write", "save", "quit", "exit", "echo", "system", "run", "cd", "load", "listing", "edit", "codemodel", "hardcopy", "snload",
+        "snsave", "rusage", "setcs", "show", "showmod", "status", "reset", "resume", "stop", "step", "trace", "iplot", "gnuplot", "wrs2p", "remcirc", "sysinfo", "version"}
+
+
+def own_tests(text):
+    """the user's (or the assistant's) own tests: '=== TEST: name ===' ... '=== END ===' blocks -> [{name, key, circuit [..], control [..], plots [..]}], problems [..]
+    A test is ngspice text: element lines (sources, loads, X1 ... the block itself) and analysis lines (op, dc, ac, tran,
+    noise, meas, let, print, plot). The tool adds the process models, the design and the temperature."""
+    tests, problems = [], []
+    for m in re.finditer(r"(?im)^[ \t]*=== TEST: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$", str(text or "").replace("\r", "")):
+        name = m.group(1).strip()[:60]
+        key = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:30] or "test"
+        t = {"name": name, "key": key, "circuit": [], "control": [], "plots": []}
+        for l in spice_lines(m.group(2)):
+            w = l.split()[0]
+            if "<" in l or ">" in l or "`" in l or "|" in l:
+                problems.append(f"Test {name}: the characters < > | ` are not allowed (use gt(a,b), lt(a,b) to compare).")
+            elif w == "plot":
+                t["plots"].append(l[4:].strip())
+            elif w in _CTL:
+                t["control"].append(l)
+            elif w in (".param", ".options", ".option", ".ic", ".nodeset", ".temp", ".global", ".model"):
+                t["circuit"].append(l)
+            elif w.startswith(".") or w[0] not in _ELEM or w in _CMD or len(l.split()) < 3:
+                problems.append(f"Test {name}: the line '{l[:50]}' is not an element or one of: " + ", ".join(_CTL[:10]) + ", plot.")
+            else:
+                t["circuit"].append(l)
+        if not any(l.split()[0] in ("op", "dc", "ac", "tran", "noise") for l in t["control"]):
+            problems.append(f"Test {name} has no analysis line (op, dc, ac, tran or noise).")
+        if any(x["key"] == key for x in tests):
+            problems.append(f"Two tests are named {name}.")
+        tests.append(t)
+    return tests, sorted(set(problems))
+
+
+def own_deck(t, c, design="design.sp"):
+    res = {"tt": "typ", "ff": "bcs", "ss": "wcs"}.get(c["corner"], "typ")
+    L = [f"* CircuitPilot analog test: {t['name']}",
+         f".lib {IHP_MODELS}/cornerMOSlv.lib mos_{c['corner']}", f".lib {IHP_MODELS}/cornerMOShv.lib mos_{c['corner']}",
+         f".lib {IHP_MODELS}/cornerRES.lib res_{res}", f".lib {IHP_MODELS}/cornerCAP.lib cap_{res}",
+         f".lib {IHP_MODELS}/cornerHBT.lib hbt_{res}", f".lib {IHP_MODELS}/cornerDIO.lib dio_{c['corner'] if c['corner'] in ('tt', 'ss', 'ff') else 'tt'}",
+         f".include {design}", f".temp {c['temp']:g}", ".options gmin=1e-18 abstol=1e-16 reltol=1e-4"] + t["circuit"] + [".control"] + t["control"]
+    for i, p in enumerate(t["plots"]):
+        L.append(f"wrdata own_{t['key']}_{i}.txt {p}")
+    return "\n".join(L + [".endc", ".end"]) + "\n"
 
 
 def _xy(path, limit=1500):
@@ -1350,11 +1416,14 @@ def analog(b):
         raise ValueError("no netlist to simulate")
     if len(netlist) > MAX_NETLIST:
         raise ValueError("the netlist is too large for this tool")
-    chk = analog_check(netlist, b.get("top"))
-    if chk["problems"]:
-        raise ValueError(" ".join(chk["problems"]))
+    own, own_problems = own_tests(b.get("own"))
+    tests = [t for t in (b.get("tests") if isinstance(b.get("tests"), list) else A_TESTS) if t in A_TESTS]
+    if not tests and not own:
+        tests = list(A_TESTS)
+    chk = analog_check(netlist, b.get("top"), free=not tests)
+    if chk["problems"] or own_problems:
+        raise ValueError(" ".join(chk["problems"] + own_problems))
     c = _cond(b.get("conditions"))
-    tests = [t for t in (b.get("tests") or A_TESTS) if t in A_TESTS] or list(A_TESTS)
     targets = b.get("targets") if isinstance(b.get("targets"), dict) else A_TARGETS
     e = _engine(True)
     if not e["ready"]:
@@ -1378,6 +1447,9 @@ def analog(b):
         for t in tests:
             put(t + ".sp", analog_deck(t, chk, c, "design_mm.sp" if mm and t in ("cmrr", "tran") else "design.sp"))
         runs = list(tests)
+        for t in own:
+            put("own_" + t["key"] + ".sp", own_deck(t, c))
+            runs.append("own_" + t["key"])
         if mm and "cmrr" in tests:         # the other half larger: the worse of the two counts
             put("cmrr_n.sp", analog_deck("cmrr", chk, c, "design_mn.sp"))
             runs.append("cmrr_n")
@@ -1460,6 +1532,35 @@ def analog(b):
                 po, pi = _xy(os.path.join(d, "tran.txt")), _xy(os.path.join(d, "tranin.txt"))
                 plots["tran"] = dict(po, xlabel="Time (s)", ylabel="Output (V)", title="Output with the ECG signal")
                 plots["tranin"] = dict(x=pi["x"], y=[y * 1e3 for y in pi["y"]], xlabel="Time (s)", ylabel="Input (mV)", title="ECG signal at the input (without the offset)")
+        own_rows = []
+        for t in own:
+            k = "own_" + t["key"]
+            log = _plain(_read(os.path.join(d, k + ".log"), "") or "")
+            keep = [l for l in log.splitlines() if l.strip() and not re.match(r"\s*(Doing analysis|Using SPARSE|Reference value|No\. of Data Rows|Note: Compatibility|Note: Simulation executed|Warning: m=xx)", l)]
+            logs[k] = "\n".join(keep)[-6000:]
+            m = re.search(r"\[exit (\d+)\]\s*$", log)
+            rc = int(m.group(1)) if m else 1
+            if rc == 124 or re.search(r"(?i)simulation interrupted|unable to find definition|unknown subckt|could not find a valid modelname|singular matrix|timestep too small|fatal error|no such vector", log) or rc not in (0, 1):
+                why = "stopped after %d s" % limit if rc == 124 else next((l.strip() for l in keep if re.search(r"(?i)error|unable|unknown|singular|too small|fatal|no such", l)), "it did not run")
+                failed.append(k)
+                warnings.append(f"{t['name']}: {why[:240]}")
+                continue
+            if "Transient op started" in log:
+                warnings.append(f"{t['name']}: the DC operating point did not converge, so these numbers are not reliable. Add .nodeset or .ic lines.")
+            for name, v in _values(log).items():
+                if name in ("temp", "tnom") or not math.isfinite(v):
+                    continue
+                vals[name] = v
+                own_rows.append((name, t["name"], k))
+            for l in keep:                      # a measurement that found nothing
+                mm_ = re.match(r"\s*meas(?:ure)?\s+\w+\s+(\w+)\b.*failed", l, re.I)
+                if mm_ and mm_.group(1).lower() in (targets or {}):
+                    warnings.append(f"{t['name']}: {mm_.group(1)} could not be measured.")
+            for i, p in enumerate(t["plots"]):
+                xy = _xy(os.path.join(d, f"own_{t['key']}_{i}.txt"))
+                if len(xy["x"]) > 1:
+                    logx = xy["x"][0] > 0 and xy["x"][-1] / xy["x"][0] > 500
+                    plots[f"{k}_{i}"] = dict(xy, xlabel="Frequency (Hz)" if logx else "", ylabel=p[:40], logx=logx, title=f"{t['name']}: {p[:40]}")
         # noise efficiency factor: the input noise against a single bipolar transistor using the same current
         if vals.get("noise_uv") and vals.get("idd_ua") and vals.get("f_lp"):
             kt, ut = 1.380649e-23 * (c["temp"] + 273.15), 1.380649e-23 * (c["temp"] + 273.15) / 1.602176634e-19
@@ -1467,11 +1568,20 @@ def analog(b):
             vals["nef"] = vals["noise_uv"] * 1e-6 * math.sqrt(2 * vals["idd_ua"] * 1e-6 / (math.pi * ut * 4 * kt * bw))
         vals = {k: v for k, v in vals.items() if isinstance(v, (int, float)) and math.isfinite(v)}
         rows = analog_rows(vals, targets)
+        for name, tname, k in own_rows:          # measures of the own tests: the name they were printed with
+            if name in A_MEASURES or any(r["key"] == name for r in rows):
+                continue
+            tg = (targets or {}).get(name) or {}
+            lo, hi = (None if tg.get(x) in (None, "") else float(tg[x]) for x in ("min", "max"))
+            v = vals[name]
+            rows.append({"key": name, "label": name, "unit": "", "digits": 4, "test": k, "group": tname, "value": v, "min": lo, "max": hi,
+                         "pass": None if lo is None and hi is None else (lo is None or v >= lo) and (hi is None or v <= hi)})
         checked = [r for r in rows if r["pass"] is not None]
-        missing = [k for k in (targets or {}) if k in A_MEASURES and A_MEASURES[k][3] in tests and k not in vals]
+        missing = [k for k in (targets or {}) if (k in A_MEASURES and A_MEASURES[k][3] in tests and k not in vals) or
+                   (k not in A_MEASURES and own and k not in vals and ((targets[k] or {}).get("min") not in (None, "") or (targets[k] or {}).get("max") not in (None, "")))]
         return {"ok": not failed, "rows": rows, "values": vals, "plots": plots, "logs": logs, "warnings": warnings, "failed": failed, "missing": missing,
                 "all_pass": bool(checked) and all(r["pass"] for r in checked) and not failed and not missing,
-                "tests": tests, "conditions": c, "top": chk["top"], "seconds": round(time.time() - t0, 1), "mismatch_used": mm}
+                "tests": tests, "own_tests": [t["name"] for t in own], "conditions": c, "top": chk["top"], "seconds": round(time.time() - t0, 1), "mismatch_used": mm}
     finally:
         _analog_lock.release()
 
@@ -1513,7 +1623,7 @@ _RES = ("rhigh", "rppd", "rsil")
 
 def analog_flatten(netlist, top=""):
     """the devices of the amplifier with numbers for their sizes: {top, pins, devices [{name, kind, nets, w, l, ng, m, b}], problems}"""
-    chk = analog_check(netlist, top)
+    chk = analog_check(netlist, top, free=True)
     params, devs, problems, inside = spice_params(netlist), [], list(chk["problems"]), False
     for l in spice_lines(netlist):
         w = l.split()
@@ -1673,7 +1783,7 @@ def layout(b):
             lvs["extracted"] = "\n".join(l for l in (_read(os.path.join(d, name + "_extracted.cir"), "") or "").splitlines() if not l.startswith("*"))[:6000]
             lvs["log"] = "\n".join(l.split(" : ", 1)[-1] for l in lvs_log.splitlines() if re.search(r"ERROR|WARN|mismatch|not match", l))[-1500:]
         res = {"ok": True, "name": name, "width": round(info["box"][2], 2), "height": round(info["box"][3], 2), "devices": info["devices"], "nets": info["nets"],
-               "rows": info.get("row_names"), "pins": sorted(info["pins"]), "lvs": lvs, "seconds": 0,
+               "rows": info.get("row_names"), "pins": [p for p in f["pins"] if p in info["pins"]], "lvs": lvs, "seconds": 0,
                "files": {k: os.path.join(d, name + x) for k, x in (("gds", ".gds"), ("lef", ".lef"), ("netlist", ".cdl"), ("png", ".png")) if os.path.exists(os.path.join(d, name + x))},
                "block": {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef", "spice": f"/blocks/{name}/{name}.cdl"}}
         if drc:

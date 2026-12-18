@@ -46,6 +46,15 @@ try {
     ok(r.all_pass === true && row(r, 'cmrr_db').pass === true && row(r, 'psrr_db').pass === true && row(r, 'ecg_gain_db').pass === true, 'all six tests pass: ' + r.results.filter(x => x.pass != null).map(x => `${x.measure} ${x.value}`).join(', '));
     d = await call('chip_analog_get');
     ok(d.params.l_ld === '100u' && d.last_result && d.last_result.all_pass === true && d.last_result.rows.length >= 10, 'the sizes and the last result stay with the project');
+    // another kind of circuit: a template with its own tests, then its layout into the digital design
+    e = await call('chip_analog_set', { template: 'comp' });
+    ok(e.amplifier === 'comp' && e.tests.length === 0 && /=== TEST: delay ===/.test(e.own_tests) && e.targets.hyst_mv.max === 30 && e.findings.length === 0, 'the comparator template brings its own tests and targets');
+    r = await call('chip_analog_sim');
+    ok(r.all_pass === true && row(r, 'hyst_mv').pass === true && row(r, 'delay_ns').value < 50, 'the comparator passes: hysteresis ' + row(r, 'hyst_mv').value + ' mV, delay ' + row(r, 'delay_ns').value + ' ns' + (r.error ? ' ' + r.error : ''));
+    const l = await call('chip_analog_layout', { use_in_chip: true });
+    ok(l.clean === true && l.lvs === 'matches' && l.drc.violations === 0 && l.size_um[0] > 20 && /comp\.gds$/.test(l.files.gds) && fs.existsSync(l.files.gds) && fs.existsSync(l.files.lef), 'its layout is clean (DRC 0, LVS matches), ' + l.size_um.join(' x ') + ' um in ' + l.seconds + ' s' + (l.error ? ' ' + l.error : ''));
+    const dd = await call('chip_get_design');
+    ok(/\(\* blackbox \*\)\nmodule comp \(inout wire inp, inout wire inn, inout wire out/.test((dd.files || {})['comp_block.v'] || ''), 'and the block is in the digital design as a module');
   } else console.log('  (the analog tools are not set up: simulations skipped)');
 } catch (e) { failed++; console.log('  FAIL ' + e.message); }
 finally { for (const k of kids) { try { k.kill(); } catch (e) { } } await sleep(500); try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { } }

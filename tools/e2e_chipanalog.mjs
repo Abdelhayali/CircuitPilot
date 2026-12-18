@@ -102,6 +102,26 @@ try {
     const rep = await ev(`ChipAnalog.report(Model.S.pilots.chip.analog, Model.S.pilots.chip.analog.last)`).catch(e => 'ERR ' + e.message);
     ok(/All targets pass/.test(rep) && /Input noise in the band/.test(rep), 'the report is written from the saved result');
     if (shots) fs.writeFileSync(path.join(shots, 'ecg_amp-report.md'), rep);
+    if (process.argv.includes('--layout')) {
+      console.log('Layout (KLayout with the IHP generators, DRC and LVS decks)');
+      ok(/No layout yet/.test(await text('#caLay')), 'no layout at first');
+      await click('#caLayBtn', 800);
+      ok(/Drawing the layout/.test(await text('#caLay')) && await ev(`document.querySelector('#caLayBtn').disabled`), 'the page says it is drawing');
+      await until(`/Clean|Not clean|failed/i.test(document.querySelector('#caLay').innerText) && !document.querySelector('#caLayBtn').disabled`, 'the layout', 600000);
+      const lt = await text('#caLay');
+      ok(/✓ Clean/.test(lt) && /DRC: 0 violations/.test(lt) && /LVS: layout matches the netlist/.test(lt), 'the ECG amplifier layout is clean: ' + lt.split('\n').slice(0, 2).join(' | '));
+      ok(/ecg_amp · [\d.]+ × [\d.]+ µm · 33 devices/.test(lt) && await ev(`!!document.querySelector('#caLay img') && document.querySelector('#caLay img').naturalWidth > 500`), 'size, device count and the picture are shown');
+      ok(/xm1/.test(await ev(`document.querySelector('#caRows').value`)), 'the floor plan lists the devices');
+      const f = await ev(`fetch('/api/chip-tools/layout_file', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CircuitPilot-App': '1' }, body: JSON.stringify({ name: 'ecg_amp', kind: 'lef' }) }).then(r => r.json())`);
+      ok(/MACRO ecg_amp[\s\S]*PIN inp[\s\S]*LAYER Metal3/.test(Buffer.from(f.data || '', 'base64').toString()), 'the LEF can be downloaded');
+      await ev(`document.querySelector('#caLayCard').scrollIntoView()`); await sleep(700); await shot('analog-6-layout');
+      await click('#caUse', 1200);
+      ok(await ev(`!document.querySelector('#cpSideD').classList.contains('hidden')`) && /blackbox[\s\S]*module ecg_amp \(inout wire inp, inout wire inn, inout wire out/.test(await val('#cpCode')), 'Use in the digital design opens the digital side with the block module');
+      const blk = await ev(`Model.S.pilots.chip.blocks`);
+      ok(blk.length === 1 && blk[0].name === 'ecg_amp' && blk[0].gds === '/blocks/ecg_amp/ecg_amp.gds' && blk[0].inst === 'u_ecg_amp' && blk[0].bw > 500, 'the block is listed with its GDS, LEF and size');
+      ok((await val('#cpBlocks [data-bk="name"]')) === 'ecg_amp', 'and shown under Own blocks');
+      await shot('analog-7-in-digital');
+    }
   } else if (SIM) ok(false, 'a simulation was asked for but the analog tools are not set up');
   ok(errors.length === 0, 'no script errors' + (errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''));
 } catch (e) { failed++; console.log('  FAIL ' + e.message); }

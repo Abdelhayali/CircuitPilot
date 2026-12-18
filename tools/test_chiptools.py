@@ -307,6 +307,30 @@ ok(c.blocks() == {"blocks": []}, "no blocks yet")
 import chiplayout
 ok("create_cell" in chiplayout.GEN and "save_image" in chiplayout.RENDER, "the KLayout scripts are there")
 
+# ---------- own tests ----------
+OWN = """=== TEST: Step delay ===
+* a comment
+Vdd vdd 0 1.2
+X1 inp inn out vdd 0 comp
+.ic v(out)=0
+tran 5n 12u
+meas tran t_out when v(out)=0.6 rise=1
+let delay_ns = t_out * 1e9
+print delay_ns
+plot v(out)
+=== END ===
+"""
+ot, op = c.own_tests(OWN)
+ok(not op and len(ot) == 1 and ot[0]["key"] == "step_delay" and ot[0]["circuit"] == ["vdd vdd 0 1.2", "x1 inp inn out vdd 0 comp", ".ic v(out)=0"] and ot[0]["control"][0] == "tran 5n 12u" and ot[0]["plots"] == ["v(out)"], "an own test is split into circuit, analysis and curves")
+dk = c.own_deck(ot[0], c._cond({"temp": 50, "corner": "ff"}))
+ok("cornerMOSlv.lib mos_ff" in dk and ".include design.sp" in dk and ".temp 50" in dk and dk.index("x1 inp inn") < dk.index(".control") < dk.index("tran 5n 12u") < dk.index("wrdata own_step_delay_0.txt v(out)") < dk.index(".endc"), "its deck: models, design, circuit, then the analysis and the curve")
+for bad, word in (("shell rm -rf /", "not an element"), ("print v(out) > /mnt/c/x", "not allowed"), (".include /etc/passwd", "not an element"), ("source x.sp", "not an element"), ("wrdata /mnt/c/x v(out)", "not an element"), (".control", "not an element"), ("let a = `ls`", "not allowed")):
+    ok(any(word in p for p in c.own_tests("=== TEST: t ===\nVdd vdd 0 1\nop\n" + bad + "\n=== END ===")[1]), "an own test may not contain: " + bad)
+ok(any("no analysis" in p for p in c.own_tests("=== TEST: t ===\nVdd vdd 0 1\n=== END ===")[1]) and any("Two tests" in p for p in c.own_tests(OWN + OWN)[1]) and c.own_tests("")[0] == [], "a test needs an analysis and its own name")
+ok(not c.analog_check(".subckt comp a b y vdd vss clk\n.ends\n", free=True)["problems"] and c.analog_check(".subckt comp a b y vdd vss clk\n.ends\n")["problems"], "pins are free with own tests only")
+refuses(lambda: c.analog({"netlist": ".subckt comp a y vdd vss\n.ends\n", "tests": [], "own": "=== TEST: t ===\nshell ls\nop\n=== END ==="}), "not an element", "a bad own test is refused before anything runs")
+ok(c._cond({"f1": 1e6, "f2": 4e7, "fmid": 21e6})["f2"] == 4e7, "radio-frequency bands are allowed")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

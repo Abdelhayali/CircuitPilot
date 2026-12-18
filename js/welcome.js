@@ -9,9 +9,12 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.12.18.5', date: '2026-12-18', items: [
-      '▣ ChipPilot, Analog mode (experimental): switch from Digital to Analog at the top of ChipPilot to simulate and size an analog circuit on the IHP 130 nm process. You write (or ask for) a SPICE netlist; the tool adds the foundry’s own transistor, resistor and capacitor models and runs ready-made tests with ngspice on your PC: supply current and power, gain and bandwidth, input noise over your band, CMRR and PSRR at the mains frequency, and an ECG signal with mains hum and electrode offset. Every result is shown against your targets with pass or fail, with curves and a report to download. One click (Add the analog tools, about 550 MB) installs what is needed; nothing of your design leaves the PC.',
-      '▣ ChipPilot, analog sizing with the AI assistant: ask it to meet the targets and it changes transistor and capacitor sizes, runs the tests again, reads the results and explains the trade-offs, round after round until the targets pass. Every size is a .param of the netlist that you can also change yourself in the Sizes list. AI clients can do the same through the MCP server: chip_analog_get, chip_analog_set and chip_analog_sim.',
-      '▣ ChipPilot, first analog example: an ECG readout amplifier (capacitively coupled, 40 dB, 0.02 to 150 Hz) built only from IHP devices. Sized, it simulates at 1.1 µVrms input noise from 0.5 to 150 Hz, 84 dB CMRR with unequal input capacitors and 8 µA from 1.5 V. This step is simulation only: the layout of analog circuits comes later.',
+      '▣ ChipPilot, Analog mode (experimental): switch from Digital to Analog at the top of ChipPilot to design analog blocks on the IHP 130 nm process. You write (or ask for) a SPICE netlist; the tool adds the foundry’s own transistor, resistor and capacitor models and simulates with ngspice on your PC. Results are shown against your targets with pass or fail, with curves and a report. One click (Add the analog tools, about 550 MB) installs what is needed; nothing of your design leaves the PC.',
+      '▣ ChipPilot, analog layout: Make the layout draws the block from its netlist (every device from the foundry’s generators, placed in rows and wired) and checks it with the foundry’s DRC and LVS rules, in about two minutes. You get the GDS and the LEF of the block, a picture, and every violation with the device next to it. You can set the floor plan (which devices sit in which row) and draw again.',
+      '▣ ChipPilot, analog blocks in a chip: Use in the digital design hands a finished block to the Verilog side as a ready-made block; your top module connects to its pins, and a full-chip build places it, wires it and gives its pins analog pads, inside the pad ring and seal ring. Tested with an ECG amplifier and a small counter on a 1.53 mm chip: LVS, antenna, density and timing clean; the only rule flags are inside the foundry’s own analog pad cell.',
+      '▣ ChipPilot, AI assistant for analog: ask it to meet the targets and it changes transistor and capacitor sizes, simulates again and explains the trade-offs, round after round. It can write its own tests for any kind of circuit (not only amplifiers), draw the layout, read the DRC and LVS errors and change the floor plan. AI clients do the same through the MCP server: chip_analog_get, chip_analog_set, chip_analog_sim, chip_analog_layout.',
+      '▣ ChipPilot, starting points for analog blocks, each simulated with the foundry models and drawn clean (DRC 0, LVS match): an ECG amplifier (40 dB, 0.02 to 150 Hz, 1.1 µVrms, 8 µA), a receiver amplifier (48 dB at 21 MHz), an envelope detector and a comparator with hysteresis. An ADC is not included yet.',
+      '👋 The welcome page starts with a choice: CircuitPilot to design a circuit board, or ChipPilot to design a chip. Choosing ChipPilot shows its film and opens the tool.',
     ]},
     { v: '2026.12.18.4', date: '2026-12-18', items: [
       '▣ ChipPilot (experimental), chip design: write Verilog, simulate it and get a GDS layout. Run testbench simulates the design with Icarus Verilog and shows PASS or FAIL with the waveforms; Add a testbench writes a first one for your module. Build GDS runs the free LibreLane flow (Yosys, OpenROAD, Magic, KLayout) on an open process (SkyWater 130 nm, GF 180 nm or IHP 130 nm) and shows the cell count, die size, fastest clock, power, the rule checks and the layout, which you can pan, zoom and switch layer by layer. Check only stops after synthesis. It all runs on your PC. One click on Set up installs everything: the Windows app downloads the chip tools itself (1.5 GB, 5.5 GB on disk, plus 1 to 2 GB per process); no Docker and no other program is needed (on Mac and Linux, python server.py uses Docker). The layout viewer also opens any GDS file, on the website and the phone too. How to use: 🧭 Tools → ChipPilot → pick an example or paste your Verilog → Run testbench → Build GDS',
@@ -189,18 +192,33 @@ const Welcome = (() => {
         <div class="wel-cap muted small" id="welCap">A chest ECG node made in CircuitPilot (XIAO nRF52840, ECG front end, gold skin electrodes): schematic → PCB → enclosure, all in one project. Drag to turn it.</div>
         <div class="seg wel-media" id="welMedia"><button data-m="pcb" class="on" title="The 3D model of a board made in CircuitPilot">PCB design</button><button data-m="chip" title="A short film: a chip from one sentence, with ChipPilot">▶ Chip design</button></div></div>
       <div class="wel-side">
+        <div class="wel-prod" id="welProd"><button data-p="board" class="on"><b>▦ CircuitPilot</b><span>Design a circuit board</span></button><button data-p="chip"><b>▣ ChipPilot</b><span>Design a chip</span></button></div>
         <div class="row-h"><h2 id="welTitle">Welcome to CircuitPilot</h2><button id="welClose" title="Close">✕</button></div>
+        <div id="welChip" class="hidden">
+          <p class="small" style="margin:4px 0 8px">Describe a chip and the assistant writes it, simulates it and builds the layout on this PC with free chip tools. Experimental.</p>
+          <div class="wel-body small"><ul style="margin:0 0 8px;padding-left:18px;line-height:1.6">
+            <li><b>Digital:</b> Verilog to a GDS layout, with simulation, timing, power and the layout checks (DRC, LVS).</li>
+            <li><b>Analog:</b> a SPICE netlist simulated with the foundry models of the IHP 130 nm process, sized by the assistant until your targets pass, then drawn as a block (GDS and LEF) and checked.</li>
+            <li><b>Ready starting points:</b> ECG amplifier, receiver amplifier, envelope detector, comparator.</li>
+            <li><b>Full chip:</b> your logic with the analog blocks inside, IO pads, bond pads and seal ring.</li>
+          </ul><div class="muted">The film on the left shows a chip made from one sentence. ChipPilot needs the CircuitPilot app on a Windows PC for simulating and building; one click installs the tools.</div></div>
+          <div class="row wel-act"><button id="welChipOpen" class="primary">▣ Open ChipPilot</button><button id="welChipSkip">Close</button></div>
+        </div>
+        <div id="welBoard">
         <p class="small" style="margin:4px 0 8px">Describe a circuit and the AI copilot picks real parts, draws the schematic, lays out and routes the PCB, designs the enclosure and orders it from JLCPCB — you can edit everything by hand.</p>
         <div class="seg wel-tabs"><button data-t="start" class="on">Get started</button><button data-t="why">Why CircuitPilot</button><button data-t="new">What's new <span class="badge basic">v${VERSION}</span></button></div>
         <div id="welBody" class="wel-body"></div>
         <div class="row wel-act"><button id="welTour" class="primary">▶ Take the tour (1 min)</button><button id="welSkip">Skip</button><button id="welFb" title="Ideas, bugs, questions">💬 Feedback</button><a class="wel-gh" href="https://github.com/Abdelhayali/CircuitPilot" target="_blank" rel="noopener" title="Source code, releases, Windows app and issues on GitHub"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg> GitHub</a></div>
-      </div></div>`;
+      </div></div></div>`;
     document.body.appendChild(el);
     el.querySelector('.wel-tabs').onclick = e => { const b = e.target.closest('button[data-t]'); if (b) tab(b.dataset.t); };
     $('#welClose').onclick = $('#welSkip').onclick = () => close();
     $('#welTour').onclick = () => { close(true); tour(); };
     $('#welFb').onclick = () => { feedback(); };
     $('#welMedia').onclick = e => { const b = e.target.closest('button[data-m]'); if (b) media(b.dataset.m); };
+    $('#welProd').onclick = e => { const b = e.target.closest('button[data-p]'); if (b) product(b.dataset.p); };
+    $('#welChipSkip').onclick = () => close();
+    $('#welChipOpen').onclick = () => { close(); if (typeof Pilots !== 'undefined') { try { Pilots.open('chip'); } catch (e) { } } };
     $('#welT').oninput = e => { if (demo) { demo.manual = performance.now(); demo.t = +e.target.value / 100; } };
   }
   // the announcement of the newest tool: a short film, loaded from the website only when Play is pressed
@@ -211,6 +229,15 @@ const Welcome = (() => {
   }
   // the left side: the 3D model of a board (default) or the film of a chip being made
   const CAP_PCB = 'A chest ECG node made in CircuitPilot (XIAO nRF52840, ECG front end, gold skin electrodes): schematic → PCB → enclosure, all in one project. Drag to turn it.';
+  // the two products: the board designer (default) or the chip designer, which shows its film
+  function product(p) {
+    if (!el) return;
+    const chip = p === 'chip';
+    el.querySelectorAll('#welProd button').forEach(b => b.classList.toggle('on', b.dataset.p === p));
+    $('#welChip').classList.toggle('hidden', !chip); $('#welBoard').classList.toggle('hidden', chip);
+    $('#welTitle').textContent = chip ? 'ChipPilot: from a sentence to a chip' : 'Welcome to CircuitPilot';
+    media(chip ? 'chip' : 'pcb');
+  }
   function media(m) {
     if (!el) return;
     const chip = m === 'chip', film = $('#welFilm');
@@ -269,6 +296,7 @@ const Welcome = (() => {
   function open(t = 'start', title) {
     if (!el) build();
     $('#welTitle').textContent = title || (t === 'new' ? 'What\'s new in CircuitPilot' : 'Welcome to CircuitPilot');
+    product('board'); $('#welTitle').textContent = title || (t === 'new' ? 'What\'s new in CircuitPilot' : 'Welcome to CircuitPilot');
     tab(t); el.classList.remove('hidden'); startDemo();
   }
   function close(toTour) {
@@ -473,6 +501,6 @@ const Welcome = (() => {
     const fb = $('#btnFeedback'); if (fb) fb.onclick = feedback;
     const nw = $('#btnNews'); if (nw) nw.onclick = () => open('start');
   }
-  return { init, start, open, close, media, tour, feedback, busy, after: fn => { afterClose.push(fn); }, VERSION, CHANGELOG };
+  return { init, start, open, close, media, product, tour, feedback, busy, after: fn => { afterClose.push(fn); }, VERSION, CHANGELOG };
 })();
 if (typeof window !== 'undefined') window.Welcome = Welcome;

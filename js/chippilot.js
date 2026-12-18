@@ -300,6 +300,11 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
 
   // The user's own blocks (an analog block drawn elsewhere, a memory...): [{ name, gds, lef, inst, x, y, rot }] → LibreLane's MACROS.
   // gds and lef are file names in "My files folder" (seen by the flow as /user). In a full chip the design sits in i_core.
+  // the die a full chip needs for its own blocks (those that carry their size): the block, room to wire it and room for the logic
+  function blockDie(list) {
+    const big = (list || []).filter(b => b && +b.bw > 0 && +b.bh > 0);
+    return big.length ? Math.ceil((2 * 365 + Math.max(...big.map(b => Math.max(+b.bw + (+b.x > 365 ? +b.x - 365 : 40), +b.bh + (+b.y > 365 ? +b.y - 365 : 40)))) + 200) / 10) * 10 : 0;
+  }
   function macros(list, chip) {
     const out = {}, errors = [];
     for (const b of list || []) {
@@ -341,6 +346,10 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
     if (o.clocked && setup != null && setup < 0) o.problems.push(`Too slow for the clock: the slowest path misses by ${(-setup).toFixed(2)} ns. Use a longer clock period${o.fmax ? ' (it reaches about ' + o.fmax.toFixed(1) + ' MHz)' : ''} or shorten the logic between flip-flops.`);
     if (o.clocked && hold != null && hold < 0) o.problems.push(`Hold time is missed by ${(-hold).toFixed(2)} ns on at least one path.`);
     for (const [v, what] of [[o.drc, 'layout rule errors (Magic)'], [o.kdrc, 'layout rule errors (KLayout)'], [o.routeDrc, 'routing errors'], [o.lvs, 'differences between layout and netlist (LVS)'], [o.antenna, 'nets with an antenna violation'], [o.kantenna, 'antenna errors (KLayout)'], [o.density, 'metal density errors'], [o.xor, 'differences between the two GDS writers']]) if (v) o.problems.push(`${v} ${what}.`);
+    // rule flags that all sit inside the foundry's own pad cells (the open rule deck flags the ESD clamp of the IHP analog pad) are not the design's
+    const dc = (job && job.drc_cells) || {}, fc = Object.keys(dc).filter(c => /^sg13g2_(Clamp|IOPad|DCNDiode|DCPDiode|RCClamp|SecondaryProtection|LevelUp|GateDecode|Corner|Filler)/.test(c));
+    o.foundryDrc = o.kdrc > 0 && Object.keys(dc).length > 0 && fc.length === Object.keys(dc).length ? fc : null;
+    if (o.foundryDrc) { const i = o.problems.findIndex(p => /layout rule errors \(KLayout\)/.test(p)); const note = `${o.kdrc} rule flags (KLayout), all inside the foundry's own pad cell (${fc.join(', ')}): the open rule deck flags that cell itself. None are in your design or its wiring.`; if (i >= 0) o.problems.splice(i, 1); o.notes = [note]; }
     if (o.slew) o.problems.push(`${o.slew} pins switch too slowly (slew limit).`);
     o.clean = !o.problems.length;
     return o;
@@ -481,6 +490,7 @@ Do not claim that something passed unless the tool's result says so. If a result
   function resultText(kind, r, job) {
     if (kind === 'sim') { const v = verdict(r); return `SIMULATION RESULT: ${v.text}\n--- output ---\n${String(r.output || '(nothing printed)').slice(-6000)}`; }
     const s = summary(job.metrics, job), cells = Object.entries(job.cells || {}).sort((a, b) => b[1] - a[1]).slice(0, 12).map(c => c[0] + ' x' + c[1]).join(', ');
+    if (job.state === 'failed' && s.foundryDrc && s.clean) return `FULL CHIP BUILD FINISHED in ${job.seconds} s. The GDS is written. ${s.notes[0]} All other checks are clean (LVS, antenna, density, timing).`;
     if (job.state !== 'done') return `${job.to ? 'CHECK' : 'BUILD'} FAILED (${job.state}) after ${job.seconds} s at step ${job.step || '?'}.\n--- errors ---\n${String(job.error || '').slice(-3500) || '(no error text)'}\n--- last log lines ---\n${String(job.log || '').slice(-1500)}`;
     const f = [`cells ${s.cells}`, s.cellArea != null ? `cell area ${s.cellArea.toFixed(0)} um2` : '', s.w ? `die ${s.w.toFixed(0)} x ${s.h.toFixed(0)} um` : '', job.pads ? `${job.pads} pads` : '', s.fmax ? `fastest clock ${s.fmax.toFixed(1)} MHz` : '', s.setup != null ? `setup slack ${s.setup.toFixed(2)} ns` : '', s.hold != null ? `hold slack ${s.hold.toFixed(2)} ns` : '', s.power != null ? `power ${(s.power * 1e6).toFixed(1)} uW` : ''].filter(Boolean).join(', ');
     const chk = [['Magic DRC', s.drc], ['KLayout DRC', s.kdrc], ['LVS', s.lvs], ['antenna', s.antenna], ['KLayout antenna', s.kantenna], ['density', s.density], ['routing', s.routeDrc]].filter(c => c[1] != null).map(c => `${c[0]} ${c[1]}`).join(', ');
@@ -571,7 +581,14 @@ Do not claim that something passed unless the tool's result says so. If a result
       cfg.mode = m === 'analog' && typeof ChipAnalog !== 'undefined' ? 'analog' : 'digital'; save();
       const an = cfg.mode === 'analog';
       $('#cpSideD').classList.toggle('hidden', an); $('#cpMainD').classList.toggle('hidden', an); $('#cpSideA').classList.toggle('hidden', !an); $('#cpMainA').classList.toggle('hidden', !an);
-      if (an && !analogUi) analogUi = ChipAnalog.mount({ side: $('#cpSideA'), main: $('#cpMainA'), P, api, status: () => st, refresh: async () => { try { st = await api('status'); } catch (e) { st = { offline: true, message: e.message }; } drawSetup(); }, modeHtml: modeHtml('analog'), a: cfg.analog, save });
+      if (an && !analogUi) analogUi = ChipAnalog.mount({ side: $('#cpSideA'), main: $('#cpMainA'), P, api, status: () => st, refresh: async () => { try { st = await api('status'); } catch (e) { st = { offline: true, message: e.message }; } drawSetup(); }, modeHtml: modeHtml('analog'), a: cfg.analog, save,
+        useBlock: (blk, pins) => {      // an analog block made here becomes an own block of the digital design
+          cfg.blocks = (cfg.blocks || []).filter(b => b.name !== blk.name).concat([{ name: blk.name, gds: blk.gds, lef: blk.lef, spice: blk.spice, inst: 'u_' + blk.name, x: 405, y: 405, rot: 'N', bw: blk.width, bh: blk.height }]);
+          const f = blk.name + '_block.v';
+          cfg.files[f] = `// ${blk.name}: analog block made in ChipPilot (Analog mode). Its layout comes from the block's GDS and LEF.\n// Use it in your top module:  ${blk.name} u_${blk.name} (${pins.map(p => '.' + p + '(' + p + ')').join(', ')});\n// Connect its pins to inout ports of the top module: each becomes an analog pad in a full chip.\n(* blackbox *)\nmodule ${blk.name} (${pins.map(p => 'inout wire ' + p).join(', ')});\nendmodule\n`;
+          save(); setMode('digital'); cur = f; drawTabs(); drawDesign(); drawBlocks(); const dt = root.querySelector('details.card'); if (dt) dt.open = true;
+          P.toast(`${blk.name} is now a block of the digital design: see ${f} and "Own blocks".`, 8000);
+        } });
       else if (an) { analogUi.status(); analogUi.redraw(); }
     }
     root.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-cpmode]'); if (b) setMode(b.dataset.cpmode); });
@@ -659,14 +676,14 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (viewer && box.contains(document.querySelector('#cpView canvas'))) { viewer.destroy(); viewer = null; }
       if (!job || job.state === 'running') { box.innerHTML = ''; return; }
       const m = job.metrics || {}, s = summary(m, job), has = k => (job.files || []).includes(k);
-      const what = job.full ? 'Chip GDS' : 'GDS', head = job.state === 'done' ? (job.to ? 'Check finished' : s.clean ? what + ' ready, all checks clean' : what + ' ready, with findings') : job.state === 'cancelled' ? 'Cancelled' : job.state === 'stopped' ? 'Stopped (the app was closed)' : 'The build failed';
+      const what = job.full ? 'Chip GDS' : 'GDS', padOnly = job.state === 'failed' && !!s.foundryDrc && s.clean && has('gds'), head = padOnly ? what + ' ready; the only rule flags are inside the foundry\'s pad cell' : job.state === 'done' ? (job.to ? 'Check finished' : s.clean ? what + ' ready, all checks clean' : what + ' ready, with findings') : job.state === 'cancelled' ? 'Cancelled' : job.state === 'stopped' ? 'Stopped (the app was closed)' : 'The build failed';
       const kpi = (v, label) => v == null || v === '–' ? '' : `<div class="kpi"><b>${v}</b><span>${label}</span></div>`;
       const size = s.w ? `${s.w.toFixed(0)} x ${s.h.toFixed(0)} µm` : s.dieArea ? `${Math.sqrt(s.dieArea).toFixed(0)} µm square` : null;
       const cellRows = Object.entries(job.cells || {}).sort((x, y) => y[1] - x[1]);
       const checks = [['Layout rules (Magic)', s.drc], ['Layout rules (KLayout)', s.kdrc], ['Routing', s.routeDrc], ['Layout matches netlist (LVS)', s.lvs], ['Antenna', s.antenna], ['Antenna (KLayout)', s.kantenna], ['Metal density', s.density], ['The two GDS writers agree (XOR)', s.xor], ['Setup timing paths', s.setupViol], ['Hold timing paths', s.holdViol]].filter(c => c[1] != null);
-      box.innerHTML = `<div class="card${job.state === 'failed' ? ' bad' : ''}"><h3>${esc(head)} · ${esc(job.top || '')} · ${esc(PDK_NAMES[job.pdk] || job.pdk || '')} · ${Math.floor(job.seconds / 60)} min ${job.seconds % 60} s</h3>
-        ${job.error ? `<div class="warnbox" style="border-color:var(--bad);white-space:pre-wrap">${esc(job.error)}</div>` : ''}
-        ${s.problems.map(p => `<div class="warnbox">${esc(p)}</div>`).join('')}
+      box.innerHTML = `<div class="card${job.state === 'failed' && !padOnly ? ' bad' : ''}"><h3>${esc(head)} · ${esc(job.top || '')} · ${esc(PDK_NAMES[job.pdk] || job.pdk || '')} · ${Math.floor(job.seconds / 60)} min ${job.seconds % 60} s</h3>
+        ${job.error && !padOnly ? `<div class="warnbox" style="border-color:var(--bad);white-space:pre-wrap">${esc(job.error)}</div>` : ''}
+        ${s.problems.map(p => `<div class="warnbox">${esc(p)}</div>`).join('')}${(s.notes || []).map(p => `<div class="note" style="margin:6px 0">${esc(p)}</div>`).join('')}
         <div class="kpis">${kpi(job.pads || null, 'pads')}${kpi(s.cells, 'cells')}${kpi(s.cellArea != null ? s.cellArea.toFixed(0) + ' µm²' : null, 'cell area')}${kpi(size, 'die')}${kpi(s.util != null ? (s.util * (s.util <= 1 ? 100 : 1)).toFixed(0) + ' %' : null, 'core filled')}
           ${kpi(s.fmax ? s.fmax.toFixed(s.fmax >= 100 ? 0 : 1) + ' MHz' : null, 'fastest clock')}${kpi(s.setup != null ? fmt(s.setup) + ' ns' : null, 'setup slack')}${kpi(s.hold != null ? fmt(s.hold) + ' ns' : null, 'hold slack')}
           ${kpi(s.power != null ? P.eng(s.power, 'W') : null, 'power')}${kpi(s.wire != null ? P.eng(s.wire * 1e-6, 'm') : null, 'wire length')}</div>
@@ -726,7 +743,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       const die = /^\s*([\d.]+)\s*[x×,* ]\s*([\d.]+)\s*$/i.exec(cfg.die || '');
       try {
         const mod = modules(designOnly(cfg.files)).find(m => m.name === cfg.top), full = cfg.kind === 'chip' && !to;
-        const chip = full && mod ? makeChip(mod, { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive }) : null;
+        const chip = full && mod ? makeChip(mod, { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive, minDie: blockDie(cfg.blocks) }) : null;
         let extra = {}; try { extra = (cfg.extra || '').trim() ? JSON.parse(cfg.extra) : {}; } catch (e) { }
         const mac = macros(cfg.blocks, !!chip); if (Object.keys(mac.macros).length) extra = Object.assign({ MACROS: mac.macros }, extra);
         const r = await api('build', { files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk === 'own' ? cfg.ownPdk : cfg.pdk, util: +cfg.util || 40, die: die && cfg.kind === 'core' ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top,
@@ -886,7 +903,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
-  return { open, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES };
+  return { open, blockDie, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS, analog SPICE (experimental)',
   long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks. Analog: simulate and size a SPICE netlist with the foundry models of the IHP 130 nm process.', open: ChipPilot.open });

@@ -47,7 +47,9 @@ def shapes_of(cell, name):
         s = it.shape()
         if not s.is_text():
             b = s.dbbox().transformed(pya.DCplxTrans(it.trans()))
-            out.append((b.left, b.bottom, b.right, b.top))
+            q = (round(b.left, 3), round(b.bottom, 3), round(b.right, 3), round(b.top, 3))
+            if q not in out:            # some generators draw a shape twice
+                out.append(q)
         it.next()
     return out
 
@@ -103,7 +105,7 @@ def mos(d):
         for (y0, y1) in bars:
             box("Activ", tx0, y0, tx1, y1)
             box("Metal1", tx0, y0 - 0.01, tx1, y1 + 0.01)
-            n = int((tx1 - tx0 - 0.3) / 0.5)
+            n = int((tx1 - tx0 - 0.5) / 0.5)
             for k in range(n + 1):
                 cx = tx0 + 0.2 + k * 0.5
                 box("Cont", cx - 0.08, (y0 + y1) / 2 - 0.08, cx + 0.08, (y0 + y1) / 2 + 0.08)

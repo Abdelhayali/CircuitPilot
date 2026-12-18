@@ -150,7 +150,7 @@ try {
   await ev(`(() => { const b = document.querySelector('#cpOut [data-gdsview]'); if (b) b.click(); })()`);
   await until(`!!document.querySelector('#cpView canvas') && /µm/.test((document.querySelector('#cpView .gv-info') || {}).innerText || '')`, 'the layout viewer', 240000).catch(() => { });
   await show('#cpView', 'start', 900);
-  await scene('h8', 'Checks: layout against netlist, antenna, density, timing clean  ·  the only rule flags (12) are inside the foundry’s own pad cell');
+  await scene('h8', 'Checks: layout against netlist, density, timing clean  ·  still open: 18 antenna flags in two analog blocks, 12 flags in the foundry’s pad cell');
   await show('#cpOut', 'start', 900); await sleep(4500); await show('#cpView', 'start', 900);
   await scene('h9', 'HBC ECG chip  ·  made with ChipPilot');
   await ev(`(() => { const b = document.querySelector('#cpView .gv-fit'); if (b) b.click(); })()`);

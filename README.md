@@ -2,6 +2,8 @@
 
 CircuitPilot is an AI-assisted schematic and PCB editor. Describe a circuit in plain language or design it by hand, choose real components, check the schematic, lay out and route the board, and export files for fabrication. The same project can include a fitted 3D-printable enclosure and a product datasheet.
 
+**New: [ChipPilot (beta)](#chippilot-beta)**: design chips too. Analog blocks and Verilog logic from a prompt, simulated, laid out and checked, up to a full chip GDS with pad ring and seal ring. [ChipPilot guide](docs/CHIPPILOT.md) · [Watch the film](docs/media/chippilot-ecg-uart.mp4)
+
 [![Animated CircuitPilot demo showing an ESP32 design from prompt through schematic, PCB routing, and a 3D enclosure](docs/media/demo-esp32-board.gif)](docs/media/demo-esp32-board.mp4)
 
 *An ESP32 board from a prompt to a routed PCB and fitted enclosure.* [Watch the full video](docs/media/demo-esp32-board.mp4) · [See a wearable sensor board and its datasheet](docs/media/demo-esp32-imu-ecg.mp4)
@@ -26,7 +28,26 @@ Five tools work on the design that is open (press **Tools** in the app). Each ke
 - **PowerPilot**: battery life from the parts and the share of time asleep, sampling and transmitting, with the changes that would help most. It can also read a USB current meter.
 - **CostPilot**: cost per unit at 10, 100 and 1000 pieces across parts, board, assembly, case and battery, and which lines drive the cost. Board and assembly figures are estimates.
 - **AppPilot**: a phone or web app for your device under your own name, with live plots, recording and firmware update over BLE.
-- **ChipPilot** (experimental): chip design. Write Verilog, run a testbench (Icarus Verilog, with waveforms) and build a GDS layout with cell count, fastest clock, power and the layout checks; a layout viewer shows the result layer by layer. *Full chip* adds the pad ring, bond pads, power ring, metal fill and seal ring on the IHP 130 nm process and runs the sign-off checks (DRC with the foundry's KLayout deck, LVS, antenna, density; Magic DRC optional). You can build with your own process folder, bring your own cells, IO cells and seal ring script, and place your own analog blocks (GDS and LEF). An AI assistant in the tool writes the Verilog and testbench, simulates, fixes and builds; MCP clients drive it with the `chip_*` tools. Simulation and build run on your PC with LibreLane (Yosys, OpenROAD, Magic, KLayout). **Set up** is one click: on Windows the app downloads the tools itself into a private WSL instance (1.5 GB, 5.5 GB on disk; no Docker needed); on Mac and Linux it uses Docker. *Analog mode* simulates and sizes a SPICE netlist on the IHP 130 nm process with ngspice and the foundry's own device models: ready-made tests (gain, bandwidth, noise, CMRR, PSRR, an ECG signal with mains hum and electrode offset, power), targets with pass or fail, curves and a report; the assistant or an MCP client (`chip_analog_sim`) changes sizes until the targets pass. *Make the layout* then draws the block from its netlist with the foundry's device generators and checks it with the foundry's DRC and LVS rules: you get the GDS and LEF of the block, which *Use in the digital design* hands to the Verilog side, so a full chip holds your logic and your analog blocks inside one pad ring. Starting points: ECG amplifier, receiver amplifier, envelope detector, comparator.
+- **ChipPilot** (beta): chip design, analog and digital. See [ChipPilot](#chippilot-beta) below and the [ChipPilot guide](docs/CHIPPILOT.md).
+
+## ChipPilot (beta)
+
+ChipPilot designs chips: analog blocks and digital logic, up to a full chip layout (GDS) ready for a foundry, on the IHP SG13G2 130 nm open process or a process of your own. Open it with **Tools → ChipPilot**, or choose **ChipPilot (beta)** in the first dialog on [pcbgo.site](https://pcbgo.site/).
+
+[![ChipPilot: an ECG-to-UART chip from prompts to a full chip layout](docs/media/chippilot-ecg-uart.jpg)](docs/media/chippilot-ecg-uart.mp4)
+
+*An ECG-to-UART chip: an ECG amplifier and an ADC designed in Analog mode, the logic that sends the samples over a UART in Verilog, and the full chip.* [Watch the film](docs/media/chippilot-ecg-uart.mp4)
+
+| Step | What ChipPilot does |
+| --- | --- |
+| Analog blocks | Simulates and sizes a SPICE netlist with ngspice and the foundry's device models: gain, bandwidth, noise, CMRR, PSRR, an ECG signal with hum and offset, supply current, all corners. Targets with pass or fail, a readable schematic, your own tests. Templates: ECG amplifier, receiver amplifier, envelope detector, comparator, ramp ADC. |
+| Block layout | Draws the block from its netlist and runs DRC and LVS, then gives you its GDS and LEF to use in the Verilog design. |
+| Digital logic | Verilog editor, testbench simulation with waveforms (Icarus Verilog), synthesis, placement and routing with LibreLane (Yosys, OpenROAD, Magic, KLayout). |
+| Full chip | Analog blocks and logic inside one pad ring with bond pads, power ring, metal fill and seal ring; DRC, LVS, antenna, density and timing checks. |
+| AI assistant | Writes the netlist, Verilog and tests from a prompt, sizes the circuit until the targets pass, and fixes layout errors. Drive it from the chat or from MCP clients with the `chip_*` tools. Use a local model for a process under NDA. |
+| Your own process | Private process profiles on your PC (models, device names, layout rules, KLayout or Calibre checks), never uploaded: [Process profiles](docs/PROCESS_PROFILE.md). |
+
+Set up is one click: on Windows the app installs the tools into a private WSL instance (no Docker needed); on Mac and Linux it uses Docker. Everything runs on your PC. ChipPilot is in beta: see what is and is not checked yet in the [ChipPilot guide](docs/CHIPPILOT.md#what-is-checked-and-what-is-not).
 
 ## Saving and sync
 
@@ -104,6 +125,7 @@ PCB Bench scores the design left by the model on 14 tasks: eight new designs and
 | Resource | What it covers |
 | --- | --- |
 | [User guide](docs/USER_GUIDE.md) | AI setup, parts, editing, manufacturing, file formats, project storage, and automation |
+| [ChipPilot guide](docs/CHIPPILOT.md) · [Process profiles](docs/PROCESS_PROFILE.md) | Chip design: analog blocks, Verilog, full chip layout, AI assistant, MCP tools, your own process |
 | [Illustrated tutorial (PDF)](docs/CircuitPilot-Tutorial.pdf) | Screenshot walkthroughs of the editors and common workflows |
 | [CNC milling guide](docs/CNC_MILLING.md) | Single-sided design rules, isolation routing, preview, and G-code |
 | [PCB editor and 3D board preview](docs/media/pcb-3d.png) | Board inspection and component models |

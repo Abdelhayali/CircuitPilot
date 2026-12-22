@@ -77,10 +77,20 @@ ok(two === '=== TEST: a ===\nop\n=== END ===\n\n=== TEST: b c ===\ntran 1n 1u\n=
 ok(A.check('.subckt comp a b y vdd vss clk\n.ends\n', true).problems.length === 0 && A.check('.subckt comp a b y vdd vss clk\n.ends\n').problems.length > 0, 'with own tests only, the pins may have any names');
 for (const [k, t] of Object.entries(A.TEMPLATES)) {
   const c2 = A.check(t.netlist, !t.tests.length), own = A.ownTests(t.own);
-  ok(!c2.problems.length && t.label && /\.sp$/.test(t.name) && (t.tests.length || own.length) && Object.keys(t.targets).length >= 3 && !/^\s*[RC]\w* /m.test(t.netlist.replace(/^\*.*$/gm, '')), `template ${k}: ${c2.top} (${c2.ports.join(' ')}), ${t.tests.length} built-in and ${own.length} own tests`);
+  ok(!c2.problems.length && t.label && /\.sp$/.test(t.name) && (t.tests.length || own.length) && Object.keys(t.targets).length >= 2 && !/^\s*[RC]\w* /m.test(t.netlist.replace(/^\*.*$/gm, '')), `template ${k}: ${c2.top} (${c2.ports.join(' ')}), ${t.tests.length} built-in and ${own.length} own tests`);
   ok(own.every(o => new RegExp('X1 .* ' + c2.top + '\\b', 'i').test(o.text) && /^(tran|ac|dc|op|noise) /m.test(o.text)), `template ${k}: every own test holds the block and an analysis`);
 }
-ok(Object.keys(A.TEMPLATES).join() === 'comp,env_det,rx_amp,ramp_adc' && /OWN TESTS:\n=== TEST: trip points/.test(A.chatContext({ netlist: A.TEMPLATES.comp.netlist, own: A.TEMPLATES.comp.own, tests: [], targets: A.TEMPLATES.comp.targets }, { ready: true })) && /=== TEST: delay ===/.test(A.AI_SYSTEM), 'four more templates; the assistant sees and can write own tests');
+ok(Object.keys(A.TEMPLATES).slice(0, 4).join() === 'comp,env_det,rx_amp,ramp_adc' && Object.keys(A.TEMPLATES).length >= 50 && Object.values(A.TEMPLATES).every(t => A.FAMILIES.includes(t.family)) && /OWN TESTS:\n=== TEST: trip points/.test(A.chatContext({ netlist: A.TEMPLATES.comp.netlist, own: A.TEMPLATES.comp.own, tests: [], targets: A.TEMPLATES.comp.targets }, { ready: true })) && /=== TEST: delay ===/.test(A.AI_SYSTEM), 'four more templates; the assistant sees and can write own tests');
+{ // the library: sizing ranges, the assistant's commands, the logic of a block for co-simulation
+  const bad = Object.entries(A.TEMPLATES).filter(([, t]) => { const p = A.params(t.netlist), r = A.tuneRanges(t.netlist, t.tune); return !Object.keys(r).length || Object.keys(r).some(k => !(k in p)); }).map(([k]) => k);
+  ok(!bad.length, 'every template has sizes that Auto-size may change ' + bad.join());
+  const gen = A.tuneRanges('.param w_a=4u l_b=0.2u m_c=3 mismatch=0\n');
+  ok(gen.w_a.join() === '1u,16u' && gen.l_b[0] === '0.13u' && gen.m_c.join() === '1,12' && !gen.mismatch, 'ranges for a circuit of your own: ' + JSON.stringify(gen));
+  const r = A.parseReply('Take the SAR.\nTEMPLATE: sar6\nNEXT: tune'); ok(r.template === 'sar6' && r.next === 'tune' && r.say === 'Take the SAR.', 'the assistant loads a template and starts the sizing');
+  ok(!A.AI_SYSTEM.includes('%%') && /comp_strongarm/.test(A.AI_SYSTEM), 'the assistant knows the library');
+  const d = A.digitalOf({ template: 'sar6' }, { 'x.v': 'module x; endmodule' }), e = A.digitalOf({ template: 'sar6' }, { 'mine.v': 'module sar6_logic (input a); endmodule' });
+  ok(Object.keys(d.files).join() === 'x.v,sar6_logic.v' && Object.keys(e.files).join() === 'mine.v' && !A.digitalOf({}, {}), "co-simulation: a template's own logic joins, unless the project has its own version");
+}
 // the schematic drawn from the netlist
 const sm = A.schematic(A.ECG_DRAFT), byName = Object.fromEntries(sm.devices.map(x => [x.name, x]));
 ok(sm.devices.length === 20 && byName.xm5.band === 0 && byName.xm1.band === 1 && byName.xcin1.band === 2 && byName.xm3.band === 4 && byName.xm1.hv && !byName.xm3.hv, 'devices in bands: supply PMOS on top, passives between, NMOS at the bottom');
@@ -90,7 +100,7 @@ ok(sm.groups.length === 7 && sm.groups[3].title.startsWith('first stage') && sm.
 const svg = A.schematicSvg(A.ECG_DRAFT, { ink: '#111' });
 ok(/^<svg [^>]*viewBox="0 0 \d+ \d+"/.test(svg) && />M1<\/text>/.test(svg) && />CIN1<\/text>/.test(svg) && /class="p"[^>]*>inp<\/text>/.test(svg) && /class="n"[^>]*>tail<\/text>/.test(svg) && />vdd<\/text>/.test(svg) && !/NaN|undefined/.test(svg), 'the schematic as SVG: device names, pins in colour, net names, rails');
 ok(A.schematicSvg('') === '' && A.schematicSvg('.subckt a in out vdd vss\n.ends\n') === '' && /R1/.test(A.schematicSvg('.subckt a in out vdd vss\nR1 in out 1k\nC1 out vss 1p\n.ends\n')), 'nothing to draw gives nothing; plain R and C are drawn too');
-for (const [k, t] of Object.entries(A.TEMPLATES)) ok(!/NaN|undefined/.test(A.schematicSvg(t.netlist)) && A.schematic(t.netlist).devices.length >= 8, `template ${k} has a schematic`);
+for (const [k, t] of Object.entries(A.TEMPLATES)) ok(!/NaN|undefined/.test(A.schematicSvg(t.netlist)) && A.schematic(t.netlist).devices.length >= 3, `template ${k} has a schematic`);
 ok(JSON.stringify(A.parseReply('TESTS: none\nNEXT: simulate').builtin) === '[]' && A.parseReply('TESTS: op, ac noise\nNEXT: simulate').builtin.join() === 'op,ac,noise' && A.parseReply('NEXT: simulate').builtin === null && A.parseReply('TESTS: bogus').builtin === null, 'the assistant chooses which built-in tests run');
 // a process is a profile: device names and the assistant's device list come from it
 { const demo = { id: 'demo65', name: 'Demo 65', layout: false, devices: [{ name: 'nch', type: 'nmos', prefix: 'M', pins: ['d', 'g', 's', 'b'], params: { w: 'w', l: 'l', fingers: 'nf', mult: 'm' }, use: 'core NMOS' }, { name: 'pch_25', type: 'pmos', thick: true, prefix: 'M', pins: ['d', 'g', 's', 'b'], params: { w: 'w', l: 'l', fingers: 'nf', mult: 'm' }, use: 'IO PMOS' }] };

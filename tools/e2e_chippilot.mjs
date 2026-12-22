@@ -195,6 +195,19 @@ try {
     await ev(`document.querySelector('#cpOut').scrollIntoView()`); await sleep(500); await shot('chip-5-figures');
     ok(/counter/.test(await text('#cpRuns')), 'the build is listed under Earlier builds');
   } else if (BUILD) ok(false, 'a build was asked for but Docker or the image is not ready');
+  await ev(`(() => { const s = document.querySelector('#cpSample'); s.value = 'lib:uart'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(400);
+  await ev(`(() => { const s = document.querySelector('#cpAddBlock'); s.value = 'fifo'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(400);
+  ok(await ev(`document.querySelector('#cpTop').value === 'uart' && ['uart.v', 'uart_tb.v', 'fifo.v'].every(n => n in Model.S.pilots.chip.files) && !('fifo_tb.v' in Model.S.pilots.chip.files)`), 'the library: a block as the design, and one more block added to it');
+  // from the chip to a board, and its datasheet
+  await ev(`(() => { const s = document.querySelector('#cpSample'); s.value = 'ecg_uart'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(500);
+  ok(/QFN-\d+-EP/.test(await ev(`document.querySelector('#cpBoard').innerText`)), 'the chip has a package: ' + (await ev(`document.querySelector('#cpBoard').innerText`)).split('\n')[1]);
+  fs.writeFileSync(path.join(tmp, 'sheet.html'), await ev(`ChipBoard.datasheet(Model.S.pilots.chip, null, {})`)); if (shots) fs.copyFileSync(path.join(tmp, 'sheet.html'), path.join(shots, 'datasheet.html'));
+  ok(/Pin description/.test(fs.readFileSync(path.join(tmp, 'sheet.html'), 'utf8')) && /electrode \+/.test(fs.readFileSync(path.join(tmp, 'sheet.html'), 'utf8')), 'the datasheet describes the pins with the comments of the Verilog');
+  await ev(`document.querySelector('#cpToPcb').click()`); await sleep(9000);
+  const bd = await ev(`(() => { const S = Model.S, u = S.pilots.chip.board; return JSON.stringify({ u, n: S.components.length, refs: S.components.map(c => c.ref + ' ' + c.value), nets: Object.keys(S.nets || {}).length }); })()`);
+  ok(/"ref":"U1"/.test(bd) && JSON.parse(bd).n >= 16, 'the chip and its parts are in the schematic: ' + bd.slice(0, 700));
+  console.log('       ERC', JSON.stringify(await ev(`Engine.exec('run_erc', {}, 'agent')`)).slice(0, 900));
+  await shot('board');
   ok(errors.length === 0, 'no script errors' + (errors.length ? ': ' + errors.slice(0, 3).join(' | ') : ''));
 } catch (e) { failed++; console.log('  FAIL ' + e.message); }
 finally { try { ws.close(); } catch (e) { } for (const k of kids) { try { k.kill(); } catch (e) { } } await sleep(500); try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { } }

@@ -324,6 +324,10 @@ ot, op = c.own_tests(OWN)
 ok(not op and len(ot) == 1 and ot[0]["key"] == "step_delay" and ot[0]["circuit"] == ["vdd vdd 0 1.2", "x1 inp inn out vdd 0 comp", ".ic v(out)=0"] and ot[0]["control"][0] == "tran 5n 12u" and ot[0]["plots"] == ["v(out)"], "an own test is split into circuit, analysis and curves")
 dk = c.own_deck(ot[0], c._cond({"temp": 50, "corner": "ff"}))
 ok("cornerMOSlv.lib mos_ff" in dk and ".include design.sp" in dk and ".temp 50" in dk and dk.index("x1 inp inn") < dk.index(".control") < dk.index("tran 5n 12u") < dk.index("wrdata own_step_delay_0.txt v(out)") < dk.index(".endc"), "its deck: models, design, circuit, then the analysis and the curve")
+gr = c.analog_flatten(".subckt g d g s vss\nXM1 d g s vss sg13_lv_nmos w=32.05u l=1.26u ng=4\nXM2 d g s vss sg13_lv_nmos w=0.35u l=0.13u ng=1\n.ends")["devices"]
+ok(abs(gr[0]["w"] - 32.04e-6) < 1e-12 and abs(gr[1]["w"] - 0.35e-6) < 1e-12, "the finger width goes to the drawing grid, for the layout and its netlist")
+dl = c.own_deck(dict(ot[0], include=["logic_x.sp"]), c._cond({}))
+ok(dl.rindex("abstol") == dl.index("abstol=1e-10") and dl.count("abstol") == dk.count("abstol") + 1 and ".include logic_x.sp" in dl, "a test with logic gets the current tolerance it needs to converge")
 for bad, word in (("shell rm -rf /", "not an element"), ("print v(out) > /mnt/c/x", "not allowed"), (".include /etc/passwd", "not an element"), ("source x.sp", "not an element"), ("wrdata /mnt/c/x v(out)", "not an element"), (".control", "not an element"), ("let a = `ls`", "not allowed")):
     ok(any(word in p for p in c.own_tests("=== TEST: t ===\nVdd vdd 0 1\nop\n" + bad + "\n=== END ===")[1]), "an own test may not contain: " + bad)
 ok(any("no analysis" in p for p in c.own_tests("=== TEST: t ===\nVdd vdd 0 1\n=== END ===")[1]) and any("Two tests" in p for p in c.own_tests(OWN + OWN)[1]) and c.own_tests("")[0] == [], "a test needs an analysis and its own name")
@@ -418,6 +422,27 @@ ok(set(rr) == {"M1.S.1", "PO.S.2"} and "Metal1 space" in rr["M1.S.1"]["text"] an
 ok(P.read_calibre_lvs("   #   CORRECT   #\n") == {"match": True, "detail": ""} and P.read_calibre_lvs("  #  INCORRECT  #\nError: Different numbers of nets\n")["match"] is False and "Different numbers" in P.read_calibre_lvs("# INCORRECT #\nError: Different numbers of nets")["detail"] and P.read_calibre_lvs("no licence")["match"] is None, "the LVS report: correct, incorrect, or no verdict")
 refuses(lambda: c.check_layout({"process": "ihp-sg13g2", "gds": "x.gds", "top": "a"}), "no Calibre checks", "checking with Calibre needs a profile that names it")
 refuses(lambda: c.check_layout({"process": "demo65", "gds": os.path.join(tmp, "none.gds"), "top": "a"}), "layout file", "the layout file must exist")
+
+# ---------- Verilog in an analog simulation, and automatic sizing ----------
+import chipcosim as K
+B = lambda d, *b: {"direction": d, "bits": list(b)}
+DATA_T = {"modules": {"Top": {"ports": {"clk": B("input", 2), "rst_n": B("input", 3), "d": B("output", 5, 6), "pad": B("inout", 9)}, "cells": {
+    "f": {"type": "$_DFF_PP0_", "connections": {"D": [7], "C": [2], "R": [8], "Q": [5]}}, "i": {"type": "$_NOT_", "connections": {"A": [3], "Y": [8]}},
+    "g": {"type": "$_NAND_", "connections": {"A": [5], "B": [10], "Y": [7]}}, "h": {"type": "$_BUF_", "connections": {"A": ["1"], "Y": [6]}},
+    "u": {"type": "cmp1", "connections": {"inp": [9], "q": [10], "en": [5], "vdd": [11]}}}}}}
+r = K.to_spice(DATA_T, "Top", 1.2, {"cmp1": ["inp", "q", "en", "vdd", "vss"]}, {"cmp1": {"q": "out", "en": "in"}})
+tx = r["text"]
+ok(".subckt top clk rst_n d1 d0 pad\n" in tx and r["gates"] == 3 and r["flops"] == 1, "the pins are the ports in order, a bus from its highest bit")
+ok("[n5 n10] n7 m_nand" in tx and "n7 n2 null n8 n5 null m_ff" in tx and "c1 n6 m_buf" in tx, "gates and flip-flops become event-driven elements")
+ok("XU1 pad u1_q u1_en a11 0 cmp1" in tx and "[u1_q] [n10] m_in" in tx and "[n5] [u1_en] m_out" in tx, "an analog block in the Verilog keeps its transistors, with bridges at its logic pins")
+refuses(lambda: K.to_spice(DATA_T, "Top", 1.2, {}, {}), "no .subckt", "an analog block that is missing is named")
+bad = json.loads(json.dumps(DATA_T)); bad["modules"]["Top"]["cells"]["i"]["connections"]["A"] = [9]
+refuses(lambda: K.to_spice(bad, "Top", 1.2, {"cmp1": ["inp", "q", "en", "vdd", "vss"]}, {"cmp1": {"q": "out", "en": "in"}}), "analog wire", "a gate on an analog wire is refused")
+ok(K.modules({"a.v": "(* blackbox *)\nmodule amp (inout a); endmodule\n// module no\nmodule logic1 (input a); endmodule"}) == ["logic1"], "only modules with logic are offered to the tests")
+ok(K.used([{"key": "t", "circuit": ["xd clk a b logic1", "x1 a b amp"]}], ["logic1"]) == {"logic1": ["t"]}, "a test uses a module by an X line")
+ok(c.tune_score({"a": 5, "b": 1}, {"a": {"min": 4}, "b": {"max": 2}}) == 0 and c.tune_score({"a": 3}, {"a": {"min": 4}}) > 0.2 and c.tune_score({}, {"a": {"min": 4}}) >= 4, "the distance to the targets: zero when all pass, large when a value is missing")
+ok(c._tune_text("m", 3.4) == "3" and c._tune_text("w", 1.234e-6) == "1.23u" and c._tune_text("l", 1e-8) == "0.13u", "sizes are written on a grid, multipliers whole")
+refuses(lambda: c.analog_tune({"netlist": ".subckt a b vdd vss\n.ends", "own": "", "tests": [], "tune": {}}), "sizes that may change", "sizing needs to know what may change")
 
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)

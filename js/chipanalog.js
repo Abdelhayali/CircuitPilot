@@ -214,6 +214,34 @@ XClp out vss cap_cmim w=30u l=30u m={m_clp}
   const targetText = r => r.min != null && r.max != null ? `${r.min} to ${r.max}` : r.min != null ? `at least ${r.min}` : r.max != null ? `at most ${r.max}` : '';
 
   // ---------- the assistant ----------
+  // the library of analog blocks (js/analogtemplates.js) joins the examples above
+  const LIB = typeof AnalogTemplates !== 'undefined' ? AnalogTemplates : typeof require === 'function' ? require('./analogtemplates.js') : null;
+  for (const [k, f, tune] of [['comp', 'Comparators', { w_in: ['1u', '40u'] }], ['env_det', 'Detectors', {}], ['rx_amp', 'Amplifiers', {}], ['ramp_adc', 'ADC and DAC', {}]]) if (TEMPLATES[k]) Object.assign(TEMPLATES[k], { family: f, tune: TEMPLATES[k].tune || tune });
+  if (LIB) for (const [k, t] of Object.entries(LIB.TEMPLATES)) if (!TEMPLATES[k]) TEMPLATES[k] = t;
+  const FAMILIES = LIB ? LIB.FAMILIES : [...new Set(Object.values(TEMPLATES).map(t => t.family))];
+  const templateOptions = esc => FAMILIES.map(f => `<optgroup label="${esc(f)}">${f === 'Amplifiers' ? '<option value="draft">ECG amplifier, first draft (too noisy)</option><option value="sized">ECG amplifier, sized</option>' : ''}${Object.entries(TEMPLATES).filter(([, t]) => t.family === f).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}</optgroup>`).join('');
+  // a template as a design: { name, netlist, tests, own, cond, targets, tune, template }
+  const fromTemplate = k => { const t = TEMPLATES[k]; return t && JSON.parse(JSON.stringify({ name: t.name, netlist: t.netlist, tests: t.tests || [], own: t.own || '', cond: t.cond || {}, targets: t.targets || {}, tune: t.tune || {}, template: k })); };
+  // the Verilog an own test may use as a block (co-simulation): the logic that comes with the template, and the files of the Digital page
+  function digitalOf(a, files) {
+    const out = Object.assign({}, files), l = (TEMPLATES[a.template] || {}).logic, name = t => (/\bmodule\s+(\w+)/.exec(t || '') || [])[1];
+    if (l && !Object.values(out).some(t => new RegExp('\\bmodule\\s+' + name(l.text) + '\\b').test(t))) out[l.name] = l.text;
+    return Object.keys(out).length ? { files: out } : undefined;
+  }
+  // which sizes Auto-size may change, and how far: the template's own ranges where it has them, else a quarter to four times the present size
+  const num = v => { const m = /^([\d.]+)([a-z]*)$/i.exec(String(v || '').trim()); return m ? +m[1] * ({ '': 1, u: 1e-6, n: 1e-9, m: 1e-3, p: 1e-12, f: 1e-15, k: 1e3, meg: 1e6 }[m[2].toLowerCase()] ?? NaN) : NaN; };
+  function tuneRanges(netlist, own = {}) {
+    const p = params(netlist), out = {};
+    for (const [k, r] of Object.entries(own)) if (k in p) out[k] = r;
+    if (Object.keys(out).length) return out;
+    for (const [k, v] of Object.entries(p)) {
+      const x = num(v); if (!(x > 0) || k === 'mismatch') continue;
+      if (x >= 0.5) out[k] = [1, Math.max(4, Math.round(x * 4))];
+      else out[k] = [Math.max(/^l/.test(k) ? 0.13 : 0.3, +(x * 1e6 / 4).toPrecision(3)) + 'u', +(x * 1e6 * 4).toPrecision(3) + 'u'];
+    }
+    return out;
+  }
+
   const AI_TEXT = `You are the analog design assistant inside ChipPilot. You write and size analog circuits as SPICE netlists for the %%PROCESS%% process; the tool simulates them with ngspice and the process' own device models and gives you measured results against the user's targets. You change sizes and re-simulate until every target passes, and you explain the trade-offs in plain words.
 
 The netlist (one file):
@@ -250,9 +278,12 @@ let delay_ns = (t_out - t_in) * 1e9
 print delay_ns
 plot v(out)
 === END ===
-   Allowed analysis lines: op, dc, ac, tran, noise, meas, let, print, alter, plot (plot adds a curve to the results). Every number printed by meas or print (name = value) becomes a measure with that name, which a TARGET can check. The characters < > | are not allowed. "=== DELETE TEST: name ===" removes a test.
+   Allowed analysis lines: op, dc, ac, tran, noise, meas, let, print, alter, plot (plot adds a curve to the results). Every number printed by meas or print (name = value) becomes a measure with that name, which a TARGET can check. Analog and digital together (co-simulation): a test may use a Verilog module of the project, or the logic that comes with a template, as an X element: the ports in the order of the module, a bus as one pin per bit from the highest bit down, then the module name, for example "XD clk rst_n cmp d3 d2 d1 d0 my_logic". The tool synthesizes it to gates and simulates them with the transistors; a register without a reset starts as unknown (half the supply). A top module that contains analog blocks as blackboxes works too: those become the real sub-circuits.
+   The characters < > | are not allowed. "=== DELETE TEST: name ===" removes a test.
+   To start from a ready, simulated block of the library, instead of writing one: "TEMPLATE: id" loads its netlist, tests and targets (PARAM, TARGET and FILE lines of the same answer are applied after it). Prefer this whenever a block fits. The library: %%LIBRARY%%.
 4. The last line, exactly one of:
 NEXT: simulate   (run the tests and show you the results)
+NEXT: tune       (automatic sizing: the tool tries a few hundred variants of the sizes against the targets, one to five minutes; good after the circuit or a target changed)
 NEXT: layout     (draw the layout, GDS and LEF, and run DRC and LVS; only after the targets pass or when the user asks for it)
 NEXT: ask        (you need an answer from the user, or the work is done)
 
@@ -265,11 +296,11 @@ Change a few parameters per round, by a factor you can justify, and read the res
     const line = d => `  ${d.prefix === 'X' ? 'X…' : d.prefix + '…'} ${d.pins.join(' ')} ${d.name}  ${Object.values(d.params || {}).map(k => k + '=').join(' ')}${d.use ? '   (' + d.use + ')' : ''}${d.drawn || !p.layout ? '' : '   [simulated only: no layout yet]'}`;
     const devs = `- Devices of this process, each on a line of its own (name the line with the letter shown; ${x ? 'X lines are sub-circuits' : 'M lines are transistor models'}${x && m ? ', the others are models' : ''}):\n` + p.devices.map(line).join('\n')
       + '\n  Plain R, C and controlled sources simulate, but they cannot be drawn: for a block that will get a layout use only the devices above, with whole numbers for the multiplier and the fingers.\n';
-    return AI_TEXT.replace('%%PROCESS%%', p.name).replace('%%DEVICES%%\n', devs);
+    return AI_TEXT.replace('%%LIBRARY%%', () => FAMILIES.map(f => f + ': ' + Object.entries(TEMPLATES).filter(([, t]) => t.family === f).map(([k, t]) => `${k} (${t.label})`).join(', ')).join('; ')).replace('%%PROCESS%%', p.name).replace('%%DEVICES%%\n', devs);
   }
   const AI_SYSTEM = aiSystem(PROC_IHP);
   function parseReply(text) {
-    const out = { say: '', netlist: null, name: '', params: {}, set: {}, rows: null, tests: [], dropTests: [], targets: {}, builtin: null, next: 'ask' };
+    const out = { say: '', netlist: null, name: '', params: {}, set: {}, rows: null, tests: [], dropTests: [], targets: {}, builtin: null, template: null, next: 'ask' };
     let t = String(text || '').replace(/\r/g, '');
     t = t.replace(/^[ \t]*=== TEST: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, name, body) => { out.tests.push({ name: name.trim(), text: body.replace(/^```\w*\n/, '').replace(/\n```\s*$/, '') }); return ''; });
     t = t.replace(/^[ \t]*=== DELETE TEST: *([^\n=]+?) *===[ \t]*$/gm, (m, name) => { out.dropTests.push(name.trim()); return ''; });
@@ -281,7 +312,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
     t = t.replace(/^[ \t]*SET:[ \t]*([a-z_0-9]+)[ \t]*=[ \t]*(-?[\d.]+(?:e-?\d+)?)[ \t`*]*$/gim, (m, k, v) => { k = k.toLowerCase(); if (k in COND && k !== 'corner' && isFinite(+v)) { out.set[k] = +v; return ''; } return m; });
     t = t.replace(/^[ \t]*CORNER:[ \t]*(tt|ss|ff|sf|fs)\b[^\n]*$/gim, (m, v) => { out.set.corner = v.toLowerCase(); return ''; });
     t = t.replace(/^[ \t]*ROW:[ \t]*([A-Za-z_][\w \t]*)$/gm, (m, v) => { (out.rows = out.rows || []).push(v.trim().toLowerCase().split(/\s+/)); return ''; });
-    t = t.replace(/^[ \t]*NEXT:[ \t]*([^\n]*)$/gm, (m, v) => { const w = (/^[`*]*(simulate|layout|ask)/i.exec(v.trim()) || [])[1]; if (w) { out.next = w.toLowerCase(); return ''; } return m; });
+    t = t.replace(/^[ \t]*TEMPLATE:[ \t]*[`*]*([a-z_]\w*)[ \t`*.]*$/gim, (m, v) => { out.template = v.toLowerCase(); return ''; });
+    t = t.replace(/^[ \t]*NEXT:[ \t]*([^\n]*)$/gm, (m, v) => { const w = (/^[`*]*(simulate|tune|layout|ask)/i.exec(v.trim()) || [])[1]; if (w) { out.next = w.toLowerCase(); return ''; } return m; });
     out.say = t.replace(/\n{3,}/g, '\n\n').trim();
     return out;
   }
@@ -297,6 +329,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     const c = check(a.netlist, !(a.tests || Object.keys(TESTS)).length), parts = [];
     parts.push('CURRENT NETLIST' + ((a.netlist || '').trim() ? `\n--- ${a.name || 'design.sp'} ---\n${String(a.netlist).slice(0, 60000)}` : ': none yet'));
     if ((a.own || '').trim()) parts.push('OWN TESTS:\n' + String(a.own).slice(0, 20000));
+    if (extra.verilog && Object.keys(extra.verilog).length) parts.push('VERILOG MODULES THE TESTS CAN USE:\n' + [...Object.values(extra.verilog).join('\n').matchAll(/\bmodule\s+\w+[\s\S]*?;/g)].map(m => m[0].replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ')).join('\n').slice(0, 5000));
     if (extra.proc) parts.push('PROCESS: ' + extra.proc.name + (extra.proc.layout ? '' : ' (simulation only: no layout generator in its profile yet)'));
     parts.push('BUILT-IN TESTS SELECTED: ' + ((a.tests || []).join(', ') || 'none'));
     parts.push('TEST CONDITIONS: ' + Object.entries(Object.assign({}, COND, a.cond)).map(([k, v]) => `${k}=${v}`).join(', '));
@@ -523,7 +556,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
 
     side.innerHTML = `${host.modeHtml}
       <div class="card"><h3>Analog design</h3>
-        <div class="field"><label>Start from</label><select id="caSample"><option value="">an example…</option><option value="draft">ECG amplifier, first draft (too noisy)</option><option value="sized">ECG amplifier, sized</option>${Object.entries(TEMPLATES).map(([k, t]) => `<option value="${k}">${esc(t.label)}</option>`).join('')}<option value="empty">Empty netlist</option></select></div>
+        <div class="field"><label>Start from</label><select id="caSample"><option value="">an example…</option>${templateOptions(esc)}<option value="empty">Empty netlist</option></select></div>
+        <div class="note" id="caAbout"></div>
         <div class="field"><label>Process</label><select id="caProc"></select></div>
         <div class="note" id="caPins"></div>
         <div class="note" id="caProcNote"></div>
@@ -539,8 +573,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
         <div id="caTests" class="small"></div>
         <details class="small" style="margin-top:6px"${(a.own || '').trim() ? ' open' : ''}><summary>Own tests</summary>
           <textarea id="caOwn" spellcheck="false" placeholder="=== TEST: delay ===&#10;Vdd vdd 0 1.2&#10;X1 inp inn out vdd 0 comp&#10;tran 5n 12u&#10;meas tran t_out when v(out)=0.6 rise=1&#10;plot v(out)&#10;=== END ===" style="width:100%;height:150px;box-sizing:border-box;font:11px ui-monospace,Consolas,monospace;white-space:pre"></textarea>
-          <div class="note">For circuits the built-in amplifier tests do not fit. A test is ngspice text: supplies, sources, the block as <code>X1</code>, an analysis (op, dc, ac, tran, noise), <code>meas</code> / <code>print</code> for numbers and <code>plot</code> for curves. Every printed <code>name = value</code> becomes a measure you can give a target. The assistant writes these for you.</div></details>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button id="caRun" class="primary">Run the tests</button><button id="caLayBtn" title="Draws the block with the foundry's device generators and checks it with the foundry's DRC and LVS rules">Make the layout (GDS + LEF)</button></div>
+          <div class="note">For circuits the built-in amplifier tests do not fit. A test is ngspice text: supplies, sources, the block as <code>X1</code>, an analysis (op, dc, ac, tran, noise), <code>meas</code> / <code>print</code> for numbers and <code>plot</code> for curves. Every printed <code>name = value</code> becomes a measure you can give a target. The assistant writes these for you.<br><b>Analog and digital together:</b> a test can use a Verilog module of the Digital page like any other block, for example <code>XD clk rst_n cmp d3 d2 d1 d0 my_logic</code> (the ports in order, a bus from its highest bit down). The tool turns the Verilog into gates and simulates them together with the transistors.</div></details>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button id="caRun" class="primary">Run the tests</button><button id="caTune" title="Changes the sizes by itself, a dozen variants per round, until every target passes">Auto-size</button><button id="caLayBtn" title="Draws the block with the foundry's device generators and checks it with the foundry's DRC and LVS rules">Make the layout (GDS + LEF)</button></div>
         <div class="note" id="caRunNote">All six tests take about 20 seconds.</div>
       </div>`;
     main.innerHTML = `<div id="caSetup"></div>
@@ -585,8 +619,9 @@ Change a few parameters per round, by a factor you can justify, and read the res
     function drawDesign() {
       const c = check(a.netlist, !(a.tests || []).length), p = params(a.netlist);
       $('#caFileName').textContent = a.name || 'design.sp';
-      $('#caPins').textContent = c.top ? `Amplifier: ${c.top} (${c.ports.join(', ')})` : '';
+      $('#caPins').textContent = c.top ? `${(a.tests || []).length ? "Amplifier" : "Block"}: ${c.top} (${c.ports.join(', ')})` : '';
       $('#caIssues').innerHTML = c.problems.map(x => `<div class="warnbox" style="margin:4px 0">${esc(x)}</div>`).join('') || 'The tests add the process models, the supplies and the analyses around this netlist. Its amplifier is called x1 there.';
+      const tp = TEMPLATES[a.template]; $('#caAbout').innerHTML = tp && tp.about && a.name === tp.name ? esc(tp.about) + (tp.logic ? ` <a href="#" id="caLogic">Put its logic (${esc(tp.logic.name)}) in the digital design</a>` : '') : '';
       const keys = Object.keys(p);
       $('#caParams').innerHTML = keys.length ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px">${keys.map(k => `<label class="small" style="display:flex;align-items:center;gap:6px;justify-content:space-between"><code>${esc(k)}</code><input data-param="${esc(k)}" value="${esc(p[k])}" spellcheck="false" style="width:86px"></label>`).join('')}</div>` : '<div class="note">No .param lines yet.</div>';
       $('#caRun').disabled = busy || !!c.problems.length; drawSch();
@@ -658,13 +693,34 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const c = check(a.netlist, !(a.tests || []).length); if (c.problems.length) { P.toast(c.problems[0], 6000); return null; }
       busy = true; drawRes(); drawDesign(); $('#caRunNote').textContent = 'Simulating…';
       try {
-        const r = await api('analog', { netlist: a.netlist, conditions: cond(), targets: a.targets, tests: a.tests, own: a.own || '', process: proc().id });
+        const r = await api('analog', { netlist: a.netlist, conditions: cond(), targets: a.targets, tests: a.tests, own: a.own || '', process: proc().id, digital: digitalOf(a, host.verilog && host.verilog()) });
         r.when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         res = r; drawCond(); a.last = { rows: r.rows, missing: r.missing, warnings: r.warnings, all_pass: r.all_pass, seconds: r.seconds, when: r.when, conditions: r.conditions, failed: r.failed, mismatch_used: r.mismatch_used }; save();
         $('#caRunNote').textContent = `Done in ${r.seconds} s.`;
         return r;
       } catch (e) { $('#caRunNote').textContent = e.message; P.toast(e.message, 7000); if (e.offline) await host.refresh(); drawSetup(); throw e; }
       finally { busy = false; drawRes(); drawDesign(); }
+    }
+
+    // ---------- automatic sizing: the tool on this PC tries variants of the sizes until every target passes ----------
+    let tuning = false;
+    async function autosize() {
+      if (busy || tuning) return null;
+      a.netlist = $('#caCode').value; save();
+      const c = check(a.netlist, !(a.tests || []).length); if (c.problems.length) { P.toast(c.problems[0], 6000); return null; }
+      const note = t => { $('#caRunNote').textContent = t; if (chatBusy) { chatNote = t; drawChat(); } };
+      tuning = true; busy = true; $('#caTune').textContent = 'Stop sizing'; drawDesign(); note('Automatic sizing…');
+      try {
+        await api('analog_tune', { action: 'start', netlist: a.netlist, own: a.own || '', tests: a.tests, targets: a.targets, conditions: cond(), process: proc().id, digital: digitalOf(a, host.verilog && host.verilog()), tune: tuneRanges(a.netlist, a.tune || {}) });
+        let s; for (;;) { await new Promise(r => setTimeout(r, 1500)); if (closed) return null; s = await api('analog_tune', { action: 'state' }); if (s.state !== 'running') break; note(`Automatic sizing: round ${s.round} of ${s.rounds}, ${s.runs} variants${s.score != null ? s.score === 0 ? ', all targets pass' : `, distance to the targets ${s.score}` : ''}…`); }
+        if (s.state === 'failed') throw new Error(s.error || 'The sizing stopped.');
+        const before = params(a.netlist); a.netlist = s.netlist; $('#caCode').value = a.netlist; lay = null; a.lay = null; save(); drawLay();
+        const after = params(a.netlist), changed = Object.keys(after).filter(k => before[k] !== after[k]).map(k => `${k} ${before[k]} → ${after[k]}`);
+        busy = false; const r = await run();
+        note(`${s.ok ? 'All targets pass' : 'Not every target passes; these are the best sizes found'} after ${s.runs} variants (${Math.round(s.seconds)} s). ${changed.length ? 'Changed: ' + changed.join(', ') + '.' : 'No size had to change.'}`);
+        return { r, changed, state: s };
+      } catch (e) { note(e.message); P.toast(e.message, 7000); throw e; }
+      finally { tuning = false; busy = false; $('#caTune').textContent = 'Auto-size'; drawRes(); drawDesign(); }
     }
 
     function drawChat() {
@@ -690,10 +746,11 @@ Change a few parameters per round, by a factor you can justify, and read the res
           if (ctl.signal.aborted) break;
           chatNote = 'Thinking…'; drawChat();
           const st = host.status(), ready = !!(st && st.ready && st.analog);
-          const prompt = chatContext(a, { ready, proc: proc() }) + (res ? '\n\nLAST ' + resultText(res) : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
+          const prompt = chatContext(a, { ready, proc: proc(), verilog: (digitalOf(a, host.verilog && host.verilog()) || {}).files }) + (res ? '\n\nLAST ' + resultText(res) : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
           const r = parseReply(await AI.complete(aiSystem(proc()), prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
           const notes = [];
           if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.rows = null; a.own = ''; for (const k of Object.keys(a.targets || {})) if (!MEASURE_TEST[k]) delete a.targets[k]; drawRes(); drawLay(); }      // another block: results, layout, own tests and their targets start empty
+          if (r.template) { const t = fromTemplate(r.template); if (t) { Object.assign(a, t); $('#caOwn').value = a.own; res = null; a.last = null; lay = null; a.lay = null; a.rows = null; drawLay(); notes.push('template: ' + TEMPLATES[r.template].label); } else notes.push('no template called ' + r.template); }
           if (r.builtin) { a.tests = r.builtin; for (const k of Object.keys(a.targets || {})) if (MEASURE_TEST[k] && !r.builtin.includes(MEASURE_TEST[k])) delete a.targets[k]; notes.push('built-in tests: ' + (r.builtin.join(', ') || 'none')); }
           if (r.netlist != null) { a.netlist = r.netlist; if (r.name) a.name = /\.\w+$/.test(r.name) ? r.name : r.name + '.sp'; notes.push('wrote ' + a.name); }
           const known = params(a.netlist), changed = [], unknown = [];
@@ -709,6 +766,11 @@ Change a few parameters per round, by a factor you can justify, and read the res
           if (unknown.length) { say('tool', 'THE TOOL DID NOT CHANGE: ' + unknown.join(', ') + ' (no such .param in the netlist). Parameters: ' + Object.keys(known).join(', ')); }
           if (r.next === 'ask' || !$('#caAuto').checked) break;
           if (!ready) { say('tool', 'The analog tools are not set up on this PC yet. Press the set-up button above; then say "go on".'); break; }
+          if (r.next === 'tune') {
+            let z; try { z = await autosize(); } catch (e) { say('tool', 'THE AUTOMATIC SIZING DID NOT RUN: ' + e.message); continue; }
+            if (z) say('tool', `AUTOMATIC SIZING: ${z.state.runs} variants, ${z.state.ok ? 'all targets pass' : 'not every target could be met'}. Changed: ${z.changed.join(', ') || 'nothing'}\n` + (z.r ? resultText(z.r) : ''));
+            continue;
+          }
           const c = check(a.netlist, !(a.tests || []).length); if (c.problems.length) { say('tool', 'THE TOOL REFUSED TO RUN: ' + c.problems.join(' ')); continue; }
           if (r.next === 'layout') {
             chatNote = 'Drawing the layout and running DRC and LVS…'; drawChat();
@@ -732,7 +794,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     $('#caSample').addEventListener('change', e => {
       const v = e.target.value; e.target.value = ''; if (!v) return;
       if ((a.netlist || '').trim() && a.netlist !== ECG_DRAFT && !confirm('Replace the netlist that is here now?')) return;
-      const t = TEMPLATES[v];
+      const t = TEMPLATES[v]; a.template = t ? v : null; a.tune = t ? JSON.parse(JSON.stringify(t.tune || {})) : {};
       a.netlist = t ? t.netlist : v === 'empty' ? '* my amplifier\n.param w_in=10u l_in=1u\n\n.subckt amp inp inn out vdd vss vref ibias\n\n.ends\n' : v === 'sized' ? Object.entries(SIZED).reduce((x, [k, y]) => setParam(x, k, y), ECG_DRAFT) : ECG_DRAFT;
       a.name = t ? t.name : v === 'empty' ? 'amp.sp' : 'ecg_amp.sp';
       a.tests = t ? t.tests.slice() : Object.keys(TESTS); a.own = t ? t.own : ''; a.cond = t ? Object.assign({}, t.cond) : {}; a.targets = JSON.parse(JSON.stringify(t ? t.targets : TARGETS));
@@ -755,6 +817,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
       catch (er) { P.toast(er.message, 7000); }
     });
     $('#caRun').addEventListener('click', () => run().catch(() => { }));
+    $('#caTune').addEventListener('click', () => { if (tuning) { api('analog_tune', { action: 'stop' }).catch(() => { }); $('#caRunNote').textContent = 'Stopping after this round…'; } else autosize().catch(() => { }); });
+    side.addEventListener('click', e => { if (e.target.id !== 'caLogic') return; e.preventDefault(); const l = (TEMPLATES[a.template] || {}).logic; if (l && host.addVerilog) { host.addVerilog(l.name, l.text); P.toast(`${l.name} is now among the Verilog files of the Digital page.`, 5000); } });
     $('#caLayBtn').addEventListener('click', () => makeLayout().catch(() => { }));
     main.addEventListener('click', async e => {
       const id = e.target.id;
@@ -783,6 +847,6 @@ Change a few parameters per round, by a factor you can justify, and read the res
     return { status: () => { drawSetup(); drawProc(); }, redraw: onResize, close() { closed = true; clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
   }
 
-  return { mount, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES };
+  return { mount, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES, FAMILIES, fromTemplate, digitalOf, tuneRanges };
 })();
 if (typeof module !== 'undefined') module.exports = ChipAnalog;

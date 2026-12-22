@@ -18,7 +18,11 @@ to a foundry.
 - [Set up](#set-up)
 - [Digital mode](#digital-mode)
 - [Analog mode](#analog-mode)
+- [The library](#the-library)
+- [Analog and digital together](#analog-and-digital-together)
 - [From analog block to full chip](#from-analog-block-to-full-chip)
+- [From the chip to a circuit board](#from-the-chip-to-a-circuit-board)
+- [The datasheet](#the-datasheet)
 - [The AI assistant](#the-ai-assistant)
 - [MCP tools](#mcp-tools)
 - [Processes](#processes)
@@ -77,11 +81,13 @@ CircuitPilot server on your PC.
 - **Ready-made tests:** operating point and supply current, gain and bandwidth (AC), input noise, CMRR (worse of the
   two mismatch directions), PSRR, and a transient ECG signal with mains hum and electrode offset.
 - **Your own tests:** any ngspice analysis you write, with the measures it prints.
+- **Auto-size:** press the button and the tool tries variants of the sizes, a dozen at a time, until every target passes.
+  Use it after you change the circuit, the process or a target.
 - **Targets** with pass or fail for every measure, curves, and a report you can save.
 - **Corners:** typical, slow, fast, and temperature.
 - **Floor plan:** which devices go in which row of the layout.
 
-### Templates
+### First templates
 
 | Template | What it is |
 |---|---|
@@ -91,7 +97,36 @@ CircuitPilot server on your PC.
 | Comparator | With hysteresis, about 11 ns |
 | Ramp ADC | Ramp and comparator; the logic counts the ramp time |
 
-Each template passes its targets and lays out with DRC 0 and LVS match on IHP SG13G2.
+Each of these passes its targets and lays out with DRC 0 and LVS match on IHP SG13G2.
+
+## The library
+
+Under **Start from** in each mode. The full list with figures is in [CHIP_LIBRARY.md](CHIP_LIBRARY.md).
+
+- **Analog:** op-amps, amplifiers, comparators, detectors, ADCs and DACs, references, oscillators, filters, and an on-off
+  keying transmitter and receiver, with several architectures of each. Every one has tests, targets and sizing ranges.
+- **Digital:** a RISC-V processor and microcontroller, UART, SPI, I2C, memories, neural network accelerators, signal
+  processing, encryption, buses and the logic for the analog blocks. **Add a block to this design** puts one next to the
+  Verilog you have.
+
+## Analog and digital together
+
+A test in Analog mode can use Verilog. Write the module as an X element, with its ports in order and each bus from the
+highest bit down:
+
+```
+XD clk rst_n start q smp cck b5 b4 b3 b2 b1 b0 d5 d4 d3 d2 d1 d0 done sar6_logic
+X1 vin vref smp cck b5 b4 b3 b2 b1 b0 q vdd 0 sar6
+```
+
+The tool turns the Verilog into gates (Yosys) and ngspice simulates them, event by event, with the transistors. The Verilog
+can come from the Digital page or from the template. A top module that contains analog blocks also works: those keep their
+transistors. A register without a reset starts as unknown.
+
+Try it with `sar6` (a complete ADC), `flash3`, `sdm1`, or `dco_ring`, where the frequency-locked loop `fll` brings a ring
+oscillator to 140 MHz.
+
+Only synthesizable Verilog can be used, and the gate delays are a fixed typical value.
 
 ## From analog block to full chip
 
@@ -104,6 +139,37 @@ Each template passes its targets and lays out with DRC 0 and LVS match on IHP SG
 - **Use in the digital design** stores the block's GDS and LEF and adds a Verilog stub. Lines such as
   `* digital: rst in, cmp out` in the netlist mark the pins that talk to the logic.
 - The chip build sizes the die from the blocks, places them as macros and runs the full-chip checks.
+
+## From the chip to a circuit board
+
+After a full chip, press **Put it on a circuit board**. ChipPilot adds the chip to the schematic of the project:
+
+- a QFN package that can hold the die, with its symbol and footprint. The pins follow the pads, so the bond wires do not cross,
+- a capacitor at every supply pin and a 1.2 V regulator for the core,
+- a bias resistor or a reference divider for the analog pins that need one, with the values from the comments behind the
+  ports in the Verilog, for example `inout wire ib_amp, // bias current (0.5 uA to ground)`,
+- a reset circuit and a pin header with every signal.
+
+Then place and route the board in CircuitPilot. After you change the chip, press the button again and the part gets the
+new pins.
+
+The package is a plan: a packaging house has to confirm the bonding diagram.
+
+## The datasheet
+
+**Open the datasheet** writes a page with the description, block diagram, pin-out, pin table, operating conditions,
+simulated figures, typical application, package, die picture and the results of the checks. Print it to PDF.
+
+It ends with the schematics of everything:
+
+- the application circuit, with every part around the chip,
+- each analog block with its transistors,
+- each Verilog module with its registers, multiplexers and operators. These need the chip tools on your PC.
+
+A large design gives many pages: the RISC-V microcontroller has about 300 small drawings.
+
+The texts come from your comments: the lines above the top module and the comment behind each port. The datasheet is marked
+preliminary until the chip has been measured.
 
 ## The AI assistant
 
@@ -124,6 +190,7 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 
 | Tool | What it does |
 |---|---|
+| `chip_library`, `chip_add_block` | List the ready blocks, or put a digital one into the design |
 | `chip_status` | Engine, set-up state, processes and analog defaults |
 | `chip_setup` | Install the chip tools |
 | `chip_get_design`, `chip_set_design` | Read or write the Verilog files, top module and clock |
@@ -133,7 +200,10 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 | `chip_analog_setup` | Install ngspice and the device models |
 | `chip_analog_get`, `chip_analog_set` | Read or write the netlist, sizes, conditions, targets, tests, process and template |
 | `chip_analog_sim` | Simulate the block and return measures with pass or fail |
+| `chip_analog_tune` | Size the block automatically until its targets pass |
 | `chip_analog_layout` | Make the block layout with DRC and LVS |
+| `chip_to_board` | Put the finished chip into the schematic with the parts around it |
+| `chip_datasheet` | Write the datasheet of the chip |
 
 ## Processes
 
@@ -172,7 +242,8 @@ Checked:
 Not yet:
 
 - No simulation after layout (no parasitic extraction).
-- Analog blocks are black boxes in the chip-level LVS, and the analog and Verilog parts are not simulated together.
+- Analog blocks are black boxes in the chip-level LVS.
+- Analog and Verilog simulated together use typical gate delays, not the delays of the finished layout.
 - Analog blocks take their supply through signal wires from analog pads; a proper analog supply network is still to
   come.
 - Gates that connect only to capacitors can raise antenna flags inside some blocks; protection diodes are not yet

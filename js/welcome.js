@@ -9,6 +9,10 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.12.22', date: '2026-12-22', items: [
+      '▣ ChipPilot, a library of ready blocks: 50 analog circuits (op-amps, comparators, ADCs and DACs, references, oscillators, on-off keying transmitter and receiver) and 40 digital blocks (RISC-V microcontroller, UART, SPI, I2C, memories, neural network accelerators, AES, frequency-locked loop). How to use: 🧭 Tools → ChipPilot → Start from. In Digital, “Add a block to this design” puts one next to your Verilog.',
+      '▣ ChipPilot, Auto-size: change an analog circuit or a target, press Auto-size, and the tool finds new transistor sizes until every target passes. Then Make the layout draws it.',
+      '▣ ChipPilot, analog and digital together: a test in Analog mode can use your Verilog, so the logic runs with the real transistors. Try it: Start from → SAR ADC, 6 bits → Run the tests.',
+      '▣ ChipPilot, from chip to circuit board: “Put it on a circuit board” adds the finished chip to the schematic in a QFN package, with its capacitors, regulator, bias resistors and a pin header. “Open the datasheet” writes the datasheet of your chip, with the schematics of everything: application circuit, transistors of the analog blocks, registers and operators of the logic.',
       '▦ BreadPilot, a new tool: your schematic on a breadboard, in 3D. It places the parts, adds the wires and checks the result against the schematic. How to use: 🧭 Tools → BreadPilot, press Start, put in the part or wire that is shown, press Done, next. The holes light up in green with their names (for example c15), and it remembers the step where you stopped.',
       '▦ BreadPilot, before you build: Parts to buy lists what you need, with the through-hole part or adapter board for small chips. Check lists the holes that must beep on a multimeter. Save the build guide makes one page to print, with a picture for every step.',
     ]},

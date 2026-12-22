@@ -664,10 +664,15 @@ NEXT: build      (build the layout; only after the simulation passed)
 NEXT: ask        (you need an answer from the user, or the work is done)
 
 Do not claim that something passed unless the tool's result says so. If a result shows an error, find the cause in the Verilog and send the corrected file. When the build is finished, tell the user the main figures (cells, die size, fastest clock, any check that failed) in two or three sentences and end with NEXT: ask.`;
+  // the library of digital blocks (js/digitaltemplates.js, made from chiplib/)
+  const DLIB = typeof DigitalTemplates !== 'undefined' ? DigitalTemplates : typeof require === 'function' ? require('./digitaltemplates.js') : null;
+  const libBlock = id => { const b = DLIB && DLIB.get(id); if (!b) return null; const m = modules(b.files).find(x => x.name === b.top); return Object.assign(b, { name: b.top, clock: m ? guessClock(m.ports) || 'clk' : 'clk' }); };
+  const libText = () => DLIB ? '\n\nThe library of ready, simulated blocks: "BLOCK: id" on its own line puts the Verilog of a block into the design (without its testbench); then connect it in your top module. Prefer these to writing the same thing again. The ports are listed in the design you get back. ' + DLIB.FAMILIES.map(f => f + ': ' + DLIB.BLOCKS.filter(b => b.family === f).map(b => `${b.id} (${b.label})`).join(', ')).join('; ') + '.' : '';
   // what the assistant answered: { say, files: { name: text }, remove: [names], set: { top, clock, period, kind, pdk }, next }
   function parseReply(text) {
     const out = { say: '', files: {}, remove: [], set: {}, extra: {}, next: 'ask' };
     let t = String(text || '').replace(/\r/g, '');
+    t = t.replace(/^[ \t]*BLOCK:[ \t]*[`*]*([a-z]\w*)[ \t`*.]*$/gim, (m, id) => { const b = libBlock(id.toLowerCase()); if (!b) return m; for (const [n, x] of Object.entries(b.files)) if (!isTb(n)) out.files[n] = x; return ''; });
     t = t.replace(/^[ \t]*=== FILE: *([^\n=]+?) *===[ \t]*\n([\s\S]*?)\n?[ \t]*=== END ===[ \t]*$/gm, (m, name, body) => {
       const n = name.trim().replace(/[^\w.-]/g, '_'); body = body.replace(/^```\w*\n/, '').replace(/\n```\s*$/, '');
       if (n) out.files[/\.(v|sv|vh|svh)$/i.test(n) ? n : n + '.v'] = body.replace(/\s+$/, '') + '\n'; return '';
@@ -743,7 +748,9 @@ Do not claim that something passed unless the tool's result says so. If a result
     let analogUi = null;
     root.innerHTML = `<div class="pilot-side" id="cpSideD">${modeHtml('digital')}
       <div class="card"><h3>Design</h3>
-        <div class="field"><label>Start from</label><select id="cpSample"><option value="">an example…</option>${Object.entries(SAMPLES).map(([k, s]) => `<option value="${k}">${esc(s.label || s.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Start from</label><select id="cpSample"><option value="">an example…</option><optgroup label="Complete examples">${Object.entries(SAMPLES).map(([k, s]) => `<option value="${k}">${esc(s.label || s.name)}</option>`).join('')}</optgroup>${DLIB ? DLIB.FAMILIES.map(f => `<optgroup label="${esc(f)}">${DLIB.BLOCKS.filter(b => b.family === f).map(b => `<option value="lib:${b.id}">${esc(b.label)}</option>`).join('')}</optgroup>`).join('') : ''}</select></div>
+        <div class="field"><label>Add a block to this design</label><select id="cpAddBlock"><option value="">from the library…</option>${DLIB ? DLIB.FAMILIES.map(f => `<optgroup label="${esc(f)}">${DLIB.BLOCKS.filter(b => b.family === f).map(b => `<option value="${b.id}">${esc(b.label)}</option>`).join('')}</optgroup>`).join('') : ''}</select></div>
+        <div class="note" id="cpAbout">${esc(cfg.about || '')}</div>
         <div class="field"><label>Top module</label><select id="cpTop"></select></div>
         <div class="field"><label>Clock input</label><select id="cpClock"></select></div>
         <div class="field"><label>Clock period (ns)</label><input id="cpPeriod" type="number" min="0.5" step="0.5" value="${esc(cfg.period)}"></div>
@@ -794,13 +801,14 @@ Do not claim that something passed unless the tool's result says so. If a result
       <div id="cpRun"></div>
       <div id="cpAny"></div>
       <div id="cpOut"></div>
+      <div class="card" id="cpBoard"></div>
     </div>
     <div class="pilot-side hidden" id="cpSideA"></div><div class="pilot-main hidden" id="cpMainA"></div>`;
     function setMode(m) {
       cfg.mode = m === 'analog' && typeof ChipAnalog !== 'undefined' ? 'analog' : 'digital'; save();
       const an = cfg.mode === 'analog';
       $('#cpSideD').classList.toggle('hidden', an); $('#cpMainD').classList.toggle('hidden', an); $('#cpSideA').classList.toggle('hidden', !an); $('#cpMainA').classList.toggle('hidden', !an);
-      if (an && !analogUi) analogUi = ChipAnalog.mount({ side: $('#cpSideA'), main: $('#cpMainA'), P, api, status: () => st, refresh: async () => { try { st = await api('status'); } catch (e) { st = { offline: true, message: e.message }; } drawSetup(); }, modeHtml: modeHtml('analog'), a: cfg.analog, save,
+      if (an && !analogUi) analogUi = ChipAnalog.mount({ side: $('#cpSideA'), main: $('#cpMainA'), P, api, status: () => st, refresh: async () => { try { st = await api('status'); } catch (e) { st = { offline: true, message: e.message }; } drawSetup(); }, modeHtml: modeHtml('analog'), a: cfg.analog, save, verilog: () => cfg.files, addVerilog: (n, x) => { cfg.files[n] = x; save(); drawTabs(); drawDesign(); },
         useBlock: (blk, pins) => {      // an analog block made here becomes an own block of the digital design
           cfg.blocks = (cfg.blocks || []).filter(b => b.name !== blk.name).concat([{ name: blk.name, gds: blk.gds, lef: blk.lef, spice: blk.spice, inst: 'u_' + blk.name, x: 405, y: 405, rot: 'N', bw: blk.width, bh: blk.height }]);
           const f = blk.name + '_block.v';
@@ -824,6 +832,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       box.innerHTML = svg || '<div class="muted small">The block diagram shows the blocks that the top module is built from. This top module uses no other modules.</div>';
     }
     function drawDesign() {
+      drawBoard();
       const mods = modules(designOnly(cfg.files));
       if (!mods.some(m => m.name === cfg.top)) cfg.top = (mods.find(m => m.top) || mods[0] || { name: '' }).name;
       $('#cpTop').innerHTML = mods.map(m => `<option${m.name === cfg.top ? ' selected' : ''}>${esc(m.name)}</option>`).join('') || '<option value="">(no module)</option>';
@@ -896,6 +905,33 @@ Do not claim that something passed unless the tool's result says so. If a result
           <pre class="small" style="max-height:150px;overflow:auto;white-space:pre-wrap;margin:8px 0 0">${esc((job.log || '').split('\n').slice(-9).join('\n'))}</pre></div>`;
         const pre = box.querySelector('pre'); pre.scrollTop = pre.scrollHeight;
       } else box.innerHTML = '';
+    }
+    // from the chip to a circuit board, and the datasheet
+    const filesKey = () => { let h = 5381; for (const ch of JSON.stringify(cfg.files)) h = (h * 33 ^ ch.charCodeAt(0)) >>> 0; return h; };
+    const onBoard = (ref, key) => { const c = Model.comp && Model.comp(ref); return !!c && c.dbfp === key; };
+    function drawBoard() {
+      const box = $('#cpBoard'); if (!box) return;
+      if (typeof ChipBoard === 'undefined' || cfg.kind === 'mine') { box.classList.add('hidden'); return; } box.classList.remove('hidden');
+      const pin = ChipBoard.pinout(cfg), there = cfg.board && onBoard(cfg.board.ref, cfg.board.key);
+      box.innerHTML = `<h3>After the chip: circuit board and datasheet</h3>${pin.error ? `<div class="note">${esc(pin.error)}</div>` : `<div>The chip goes into a <b>${esc(pin.package)}</b> package (${pin.body} × ${pin.body} mm, ${pin.pins.filter(p => p.kind !== 'nc').length - 1} pins used).${there ? ` It is on the board of this project as <b>${esc(cfg.board.ref)}</b>.` : ''}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0"><button class="primary" id="cpToPcb">${there ? 'Update the chip on the board' : 'Put it on a circuit board'}</button><button id="cpSheet">Open the datasheet</button><button id="cpSheetDl">Download the datasheet</button></div>
+        <details><summary class="small muted">Package and pins</summary><div style="max-width:460px;margin-top:6px">${ChipBoard.pinSvg(pin, {})}</div></details>
+        <div class="note">On the board: the chip with its symbol and footprint, a capacitor at every supply pin, a 1.2 V regulator, bias and reference parts for the analog pins, and a pin header. Then place and route the board in CircuitPilot as usual.</div>`}`;
+    }
+    const sheetHtml = async () => {
+      const o = { sim: cfg.simPass === filesKey(), analog: cfg.analog, netlists: {} };
+      try { if (job && (job.files || []).includes('png')) o.png = 'data:image/png;base64,' + (await api('file', { id: job.id, kind: 'png' })).b64; } catch (e) { }
+      try { for (const b of (await api('blocks', { netlists: ChipBoard.analogParts(cfg, o).map(x => x.name) })).blocks) if (b.netlist) o.netlists[b.name] = b.netlist; } catch (e) { }
+      try { o.rtl = await api('rtl', { files: designOnly(cfg.files), top: cfg.top }); } catch (e) { o.rtlError = e.message; }
+      return ChipBoard.datasheet(cfg, job && (job.top === cfg.top || job.full) ? job : null, o);
+    };
+    async function toBoard(btn) {
+      btn.disabled = true;
+      try {
+        const r = await ChipBoard.place(cfg, (n, i) => Engine.exec(n, i, 'agent'), onBoard); save();
+        P.toast(r.updated ? `${r.ref} on the board has the new pins of the chip.` : `${r.ref} is in the schematic with ${Object.keys(r.parts).length} parts around it. Next: place and route the board. ${r.notes.join(' ')}`, 10000);
+        if (!r.updated) { document.querySelectorAll('dialog[open]').forEach(d => d.close()); Pilots.close(); } else drawBoard();
+      } catch (e) { P.toast(e.message, 9000); btn.disabled = false; }
     }
     function drawOut() {
       const box = $('#cpOut');
@@ -1013,7 +1049,7 @@ Do not claim that something passed unless the tool's result says so. If a result
           if (ctl.signal.aborted) break;
           chatNote = 'Thinking…'; drawChat();
           const prompt = chatContext(cfg, { ready: !!(st && st.ready) }) + '\n\nCONVERSATION SO FAR:\n' + transcript(cfg.chat) + '\n\nAnswer now in the required form.';
-          const r = parseReply(await AI.complete(AI_SYSTEM, prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
+          const r = parseReply(await AI.complete(AI_SYSTEM + libText(), prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
           // the files and settings it sent
           const wrote = Object.keys(r.files);
           for (const [n, t] of Object.entries(r.files)) cfg.files[n] = t;
@@ -1048,7 +1084,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       chatBusy = null; chatNote = ''; drawChat();
     }
     function showSim(tb, r) {
-      const box = $('#cpSimOut'), v = verdict(r);
+      const box = $('#cpSimOut'), v = verdict(r); if (v.pass && cfg.simPass !== filesKey()) { cfg.simPass = filesKey(); save(); }
       box.innerHTML = `<div class="card${v.bad ? ' bad' : ''}"><h3>Simulation · ${esc(tb.top)} · ${r.seconds} s</h3><div style="margin-bottom:6px"><b style="color:var(${v.bad ? '--bad' : v.pass ? '--ok, #3ecf8e' : '--text'})">${esc(v.text)}</b></div>
         <pre class="small" style="max-height:220px;overflow:auto;white-space:pre-wrap;margin:0 0 8px">${esc(r.output || '(the testbench printed nothing)')}</pre>
         ${r.waves && r.waves.signals.length ? `<canvas id="cpWave" style="width:100%;display:block;border:1px solid var(--line);border-radius:6px"></canvas><div class="note">${r.waves.signals.length} signals over ${(t => +(r.waves.end * t.k).toPrecision(4) + ' ' + t.unit)(timeUnit(r.waves.timescale, r.waves.end))}. Buses are shown in hex.</div>` : '<div class="note">No waveforms: add $dumpfile("waves.vcd"); $dumpvars(0, ' + esc(tb.top) + '); to the testbench.</div>'}</div>`;
@@ -1099,9 +1135,17 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (t.dataset.run) { e.preventDefault(); try { job = await api('job', { id: t.dataset.run, metrics: 1, tail: 6000 }); cfg.last = job.id; drawRun(); drawOut(); drawDesign(); if (job.state === 'running' && !timer) timer = setInterval(tick, 1500); } catch (er) { P.toast(er.message); } return; }
       if (t.dataset.rm) { e.preventDefault(); if (!confirm('Delete this build and its files from this PC?')) return; try { await api('remove', { id: t.dataset.rm }); if (job && job.id === t.dataset.rm) { job = null; drawRun(); drawOut(); } runsList = (await api('runs')).runs || []; drawRuns(); } catch (er) { P.toast(er.message); } }
     });
+    root.addEventListener('click', async e => {
+      const t = e.target;
+      if (t.id === 'cpToPcb') toBoard(t);
+      else if (t.id === 'cpSheet' || t.id === 'cpSheetDl') {
+        try { const w = t.id === 'cpSheet' ? window.open('', '_blank') : null, html = await sheetHtml(); if (w) { w.document.write(html); w.document.close(); } else P.download((cfg.top || 'chip') + '-datasheet.html', html, 'text/html'); } catch (er) { P.toast(er.message, 7000); }
+      }
+    });
     root.addEventListener('change', e => {
       const t = e.target;
-      if (t.id === 'cpSample') { const s = SAMPLES[t.value]; t.value = ''; if (!s) return; if (!confirm('Replace the Verilog of this design with the example "' + s.name + '"?')) return; cfg.files = JSON.parse(JSON.stringify(s.files)); cfg.top = s.name; cfg.clock = 'clk'; if (s.period) { cfg.period = s.period; $('#cpPeriod').value = s.period; } if (s.kind) { cfg.kind = s.kind; cfg.pdk = s.pdk; $('#cpKind').value = s.kind; $('#cpPdk').value = s.pdk; } cur = Object.keys(cfg.files)[0]; save(); drawTabs(); drawDesign(); return; }
+      if (t.id === 'cpAddBlock') { const b = libBlock(t.value); t.value = ''; if (!b) return; for (const [n, x] of Object.entries(b.files)) if (!isTb(n)) { cfg.files[n] = x; cur = n; } save(); drawTabs(); drawDesign(); P.toast(`${b.label}: ${b.about} Connect it in your top module, or ask the assistant to.`, 9000); return; }
+      if (t.id === 'cpSample') { const s = t.value.startsWith('lib:') ? libBlock(t.value.slice(4)) : SAMPLES[t.value]; t.value = ''; if (!s) return; if (!confirm('Replace the Verilog of this design with the example "' + s.name + '"?')) return; cfg.files = JSON.parse(JSON.stringify(s.files)); cfg.top = s.name; cfg.about = s.about ? s.about + (s.cells ? ` About ${s.cells} cells.` : '') : ''; $('#cpAbout').textContent = cfg.about; cfg.clock = s.clock || 'clk'; if (s.period) { cfg.period = s.period; $('#cpPeriod').value = s.period; } if (s.kind) { cfg.kind = s.kind; cfg.pdk = s.pdk; $('#cpKind').value = s.kind; $('#cpPdk').value = s.pdk; } cur = Object.keys(cfg.files)[0]; save(); drawTabs(); drawDesign(); return; }
       if (t.id === 'cpFile') { const fs = [...t.files]; Promise.all(fs.map(f => f.text().then(x => [f.name.replace(/[^\w.-]/g, '_'), x]))).then(list => { for (const [n, x] of list) { cfg.files[n] = x; cur = n; } cfg.top = ''; cfg.clock = ''; save(); drawTabs(); drawDesign(); }); t.value = ''; return; }
       if (t.id === 'cpGdsFile') { const f = t.files[0]; t.value = ''; if (!f) return; f.arrayBuffer().then(buf => { $('#cpAny').innerHTML = `<div class="card"><h3>${esc(f.name)}</h3><div id="cpAnyView"></div></div>`; showGds(buf, $('#cpAnyView')); }); return; }
       if (t.id === 'cpTop') { cfg.top = t.value; cfg.clock = ''; }
@@ -1130,7 +1174,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
-  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES };
+  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES, DLIB, libBlock, libText };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS, analog SPICE (experimental)',
   long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks. Analog: simulate and size a SPICE netlist with the foundry models of the IHP 130 nm process.', open: ChipPilot.open });

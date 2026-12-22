@@ -34,6 +34,7 @@ import time
 import urllib.request
 
 import chipprocess as cproc
+import chipcosim as ccosim
 
 DATA = os.environ.get("CP_DATA_DIR") or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "CircuitPilot")
 RUNS = os.path.join(DATA, "chip", "runs")
@@ -1356,8 +1357,8 @@ def own_tests(text):
     return tests, sorted(set(problems))
 
 
-def own_deck(t, c, design="design.sp", proc=None):
-    L = _deck_head(t["name"], c, design, proc) + t["circuit"] + [".control"] + t["control"]
+def own_deck(t, c, design="design.sp", proc=None, soft=False):
+    L = _deck_head(t["name"], c, design, proc) + ([".options abstol=1e-10" + (" method=gear" if soft else "")] if soft or t.get("include") else []) + [f".include {x}" for x in t.get("include", [])] + t["circuit"] + [".control"] + t["control"]
     for i, p in enumerate(t["plots"]):
         L.append(f"wrdata own_{t['key']}_{i}.txt {p}")
     return "\n".join(L + [".endc", ".end"]) + "\n"
@@ -1417,6 +1418,96 @@ def analog_rows(vals, targets):
     return rows
 
 
+def _spice_cmd(runs, limit):
+    """runs the decks side by side, a few at a time, one processor each"""
+    return "export HOME=/sim OMP_NUM_THREADS=1; printf '%%s\\n' %s | xargs -P %d -I{} sh -c 'timeout %d /opt/analog/ngspice -b {}.sp > {}.log 2>&1; echo \"[exit $?]\" >> {}.log'" % (" ".join(runs), max(1, min(24, (os.cpu_count() or 4) - 3)), limit)
+
+
+_rtl_lock = threading.Lock()
+
+
+def rtl(b):
+    """the registers, multiplexers and operators of each Verilog module, for its schematic: Yosys' netlist before mapping"""
+    files = {re.sub(r"[^\w.-]", "_", str(k)): str(v) for k, v in (b.get("files") or {}).items() if not re.search(r"(?i)(^tb_|_tb\.|^test_|_test\.|^testbench)", str(k))}
+    top = str(b.get("top") or "")
+    if not files or not re.fullmatch(r"[A-Za-z_]\w*", top) or sum(map(len, files.values())) > 2_000_000:
+        raise ValueError("give the Verilog files and the top module")
+    if not _engine(True)["ready"]:
+        raise ValueError("the chip tools are not set up yet")
+    with _rtl_lock:
+        d = os.path.join(DATA, "chip", "rtl")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        for n, text in files.items():
+            with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        with open(os.path.join(d, "s.ys"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(["read_verilog -sv " + " ".join(sorted(files)), f"hierarchy -check -top {top}", "proc", "opt_expr", "opt_clean", "opt_merge", "opt_reduce", "opt_dff", "memory -nomap", "opt_clean -purge", "write_json out.json"]) + "\n")
+        subprocess.run(_argv("cp-chip-rtl", {"/sim": d}, "/sim", "export HOME=/sim; timeout 100 yosys -q -s s.ys > log 2>&1"), capture_output=True, timeout=150, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+        try:
+            with open(os.path.join(d, "out.json"), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            log = _plain(_read(os.path.join(d, "log"), "") or "")
+            raise ValueError("Yosys could not read the Verilog: " + (next((l.strip() for l in log.splitlines() if "ERROR" in l), "") or log[-300:]))
+    keep = {}
+    for n, m in data.get("modules", {}).items():
+        keep[n] = {"attributes": {"blackbox": 1} if m.get("attributes", {}).get("blackbox") else {}, "ports": m.get("ports", {}),
+                   "cells": {k: {x: c.get(x, {}) for x in ("type", "parameters", "port_directions", "connections")} for k, c in m.get("cells", {}).items()},
+                   "netnames": {k: {"hide_name": w.get("hide_name", 0), "bits": w["bits"]} for k, w in m.get("netnames", {}).items() if not w.get("hide_name")}}
+    return {"modules": keep}
+
+
+def _digital_pins(netlist):
+    """the logic pins of each .subckt from its '* digital: rst in, cmp out' line (the line stands before or inside the block)"""
+    subs, out = spice_subckts(netlist), {}
+    pins = {}
+    for m in re.finditer(r"(?im)^\s*\*\s*digital:(.*)$", netlist):
+        for w in re.finditer(r"([A-Za-z_]\w*)\s+(in|out)\b", m.group(1)):
+            pins[w.group(1).lower()] = w.group(2).lower()
+    for s, ps in subs.items():
+        out[s] = {p: pins[p] for p in ps if p in pins}
+    return out
+
+
+def cosim_prepare(dig, own, netlist, c, d):
+    """Verilog in the analog tests: a test that uses a module of `dig` ({files: {name: text}}) as an X element gets it as gates.
+    Writes logic_<top>.sp into the run folder; returns what was built"""
+    files = {re.sub(r"[^\w.-]", "_", str(k)): str(v) for k, v in ((dig or {}).get("files") or {}).items() if not re.search(r"(?i)(^tb_|_tb\.|^test_|_test\.|^testbench)", str(k))}
+    if not files or not own:
+        return []
+    subs = spice_subckts(netlist)
+    tops = [m for m in ccosim.modules(files) if m.lower() not in subs]
+    use = ccosim.used(own, tops)
+    if not use:
+        return []
+    for n, text in files.items():
+        with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    done, cmd = [], []
+    names = {m.lower(): m for m in tops}
+    for t in use:
+        with open(os.path.join(d, f"y_{t}.ys"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(ccosim.script(sorted(files), names[t], f"y_{t}.json"))
+        cmd.append(f"yosys -q -s y_{t}.ys > y_{t}.log 2>&1")
+    subprocess.run(_argv("cp-chip-analog", {"/sim": d}, "/sim", "export HOME=/sim; " + "; ".join(cmd), ANALOG_IMAGE), capture_output=True, timeout=300, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+    for t, keys in use.items():
+        try:
+            with open(os.path.join(d, f"y_{t}.json"), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            log = _plain(_read(os.path.join(d, f"y_{t}.log"), "") or "")
+            raise ValueError(f"The Verilog of {names[t]} could not be turned into gates: " + (next((l.strip() for l in log.splitlines() if "ERROR" in l), "") or log[-300:] or "Yosys did not run"))
+        r = ccosim.to_spice(data, names[t], c["vdd"], subs, _digital_pins(netlist))
+        with open(os.path.join(d, f"logic_{t}.sp"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(r.pop("text"))
+        for o in own:
+            if o["key"] in keys:
+                o.setdefault("include", []).append(f"logic_{t}.sp")
+        done.append(dict(r, top=names[t]))
+    return done
+
+
 def analog(b):
     netlist = str(b.get("netlist") or "")
     if not netlist.strip():
@@ -1455,6 +1546,7 @@ def analog(b):
         for t in tests:
             put(t + ".sp", analog_deck(t, chk, c, "design_mm.sp" if mm and t in ("cmrr", "tran") else "design.sp", proc))
         runs = list(tests)
+        logic = cosim_prepare(b.get("digital"), own, netlist, c, d)
         for t in own:
             put("own_" + t["key"] + ".sp", own_deck(t, c, "design.sp", proc))
             runs.append("own_" + t["key"])
@@ -1462,17 +1554,23 @@ def analog(b):
             put("cmrr_n.sp", analog_deck("cmrr", chk, c, "design_mn.sp", proc))
             runs.append("cmrr_n")
         limit = max(30, min(600, int(b.get("seconds") or 240)))
-        put(".spiceinit", "\n".join(str(l) for l in (proc.get("sim") or {}).get("init") or []) + "\n")
+        put(".spiceinit", "\n".join(["set num_threads=%d" % max(1, min(8, (os.cpu_count() or 4) // max(1, len(runs))))] + [str(l) for l in (proc.get("sim") or {}).get("init") or []]) + "\n")     # many runs side by side fight for the threads: ten times slower with more
         mounts = {"/sim": d}
         md = str((proc.get("sim") or {}).get("models_dir") or "").strip()
         if md:
             if not os.path.isdir(md):
                 raise ValueError(f"the model folder of the process {proc['id']} is not on this PC: {md}")
             mounts["/models"] = md
-        cmd = "export HOME=/sim; for t in %s; do timeout %d /opt/analog/ngspice -b $t.sp > $t.log 2>&1; echo \"[exit $?]\" >> $t.log; done" % (" ".join(runs), limit)
+        cmd = _spice_cmd(runs, limit)
         t0 = time.time()
         try:
             subprocess.run(_argv("cp-chip-analog", mounts, "/sim", cmd, ANALOG_IMAGE), capture_output=True, timeout=limit * len(runs) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+            # a run that got stuck in time goes once more with a coarser current tolerance and the calmer integration method
+            stuck = [t for t in own if "Timestep too small" in (_read(os.path.join(d, "own_" + t["key"] + ".log"), "") or "")]
+            for t in stuck:
+                put("own_" + t["key"] + ".sp", own_deck(t, c, "design.sp", proc, soft=True))
+            if stuck:
+                subprocess.run(_argv("cp-chip-analog", mounts, "/sim", _spice_cmd(["own_" + t["key"] for t in stuck], limit), ANALOG_IMAGE), capture_output=True, timeout=limit * len(stuck) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
         except subprocess.TimeoutExpired:
             if _engine()["how"] == "docker":
                 _call(["kill", "cp-chip-analog"], 10)
@@ -1597,11 +1695,196 @@ def analog(b):
         checked = [r for r in rows if r["pass"] is not None]
         missing = [k for k in (targets or {}) if (k in A_MEASURES and A_MEASURES[k][3] in tests and k not in vals) or
                    (k not in A_MEASURES and own and k not in vals and ((targets[k] or {}).get("min") not in (None, "") or (targets[k] or {}).get("max") not in (None, "")))]
-        return {"ok": not failed, "rows": rows, "values": vals, "plots": plots, "logs": logs, "warnings": warnings, "failed": failed, "missing": missing,
+        return {"ok": not failed, "digital": logic, "rows": rows, "values": vals, "plots": plots, "logs": logs, "warnings": warnings, "failed": failed, "missing": missing,
                 "all_pass": bool(checked) and all(r["pass"] for r in checked) and not failed and not missing,
                 "tests": tests, "own_tests": [t["name"] for t in own], "conditions": c, "process": proc["id"], "top": chk["top"], "seconds": round(time.time() - t0, 1), "mismatch_used": mm}
     finally:
         _analog_lock.release()
+
+
+# ---------- analog: automatic sizing ----------
+# Changes the sizes named in `tune` ({name: [lowest, highest]}) until every target passes: each round simulates a
+# dozen variants of the best sizes so far side by side and keeps the best one.
+_tune = {"state": "idle"}
+
+
+def _tune_values(t, v, c):
+    """the measures of one ready-made test, as in analog()"""
+    if t == "op":
+        return {"idd_ua": v["idd"] * 1e6, "power_uw": v["idd"] * c["vdd"] * 1e6, "vout_dc": v.get("vout_dc")} if "idd" in v else {}
+    if t == "ac":
+        return {k: v[k] for k in ("gain_db", "f_hp", "f_lp") if k in v}
+    if t == "noise":
+        return {"noise_uv": v["inoise_total"] * 1e6} if "inoise_total" in v else {}
+    if t in ("cmrr", "psrr"):
+        return {t + "_db": v["adm_db"] - v["aerr_db"]} if "adm_db" in v and "aerr_db" in v else {}
+    return {"ecg_out_mvpp": v["out_pp"] * 1e3, "ecg_gain_db": 20 * math.log10(v["out_pp"] / (ECG_PP * c["ecg_mv"] / 1000)), "ecg_out_avg": v.get("out_avg")} if v.get("out_pp", 0) > 0 else {}
+
+
+def tune_score(vals, targets, margin=0.02):
+    """how far the values are from the targets: 0 = all pass. Each miss counts relative to the target's own size."""
+    s = 0.0
+    for k, t in (targets or {}).items():
+        lo, hi = (None if (t or {}).get(x) in (None, "") else float(t[x]) for x in ("min", "max"))
+        if lo is None and hi is None:
+            continue
+        v = vals.get(k)
+        if v is None or not math.isfinite(v):
+            s += 4
+            continue
+        size = max(abs(lo or 0), abs(hi or 0), 1e-30)
+        g = margin * (min(size, hi - lo) if lo is not None and hi is not None else size)
+        miss = max(0 if lo is None else lo + g - v, 0 if hi is None else v - hi + g)
+        if miss > 0:
+            s += 0.02 + min(3.0, miss / size)
+    return s
+
+
+def _tune_text(name, x):
+    """a size as netlist text: whole numbers for multipliers, a 10 nm grid for lengths"""
+    return "%d" % max(1, round(x)) if x >= 0.5 else "%gu" % max(0.13, round(x * 1e6 * 100) / 100)
+
+
+def _tune_batch(nls, own, tests, targets, c, proc, limit):
+    d = os.path.join(DATA, "chip", "analog")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    def put(name, text):
+        with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    runs = []
+    for i, nl in enumerate(nls):
+        put(f"d{i}.sp", nl + "\n")
+        chk = analog_check(nl, None, free=not tests)
+        for t in tests:
+            put(f"r{i}_{t}.sp", analog_deck(t, chk, c, f"d{i}.sp", proc))
+            runs.append(f"r{i}_{t}")
+        for t in own:
+            put(f"r{i}_o_{t['key']}.sp", own_deck(dict(t, plots=[]), c, f"d{i}.sp", proc))
+            runs.append(f"r{i}_o_{t['key']}")
+    put(".spiceinit", "\n".join(["set num_threads=1"] + [str(l) for l in (proc.get("sim") or {}).get("init") or []]) + "\n")     # one thread each: many runs side by side are ten times faster
+    mounts = {"/sim": d}
+    md = str((proc.get("sim") or {}).get("models_dir") or "").strip()
+    if md:
+        mounts["/models"] = md
+    try:
+        subprocess.run(_argv("cp-chip-analog", mounts, "/sim", _spice_cmd(runs, limit), ANALOG_IMAGE), capture_output=True, timeout=limit * len(runs) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+    except subprocess.TimeoutExpired:
+        if _engine()["how"] == "docker":
+            _call(["kill", "cp-chip-analog"], 10)
+    out = []
+    for i in range(len(nls)):
+        vals = {}
+        for t in [*tests, *("o_" + t["key"] for t in own)]:
+            log = _plain(_read(os.path.join(d, f"r{i}_{t}.log"), "") or "")
+            if "Transient op started" in log or not re.search(r"\[exit [01]\]\s*$", log):
+                continue
+            v = _values(log)
+            vals.update(_tune_values(t, v, c) if t in tests else v)
+        out.append({k: v for k, v in vals.items() if isinstance(v, (int, float)) and math.isfinite(v)})
+    return out
+
+
+def _tune_run(nl, own, tests, targets, c, proc, tune, rounds, limit, width):
+    import random
+    rnd, st = random.Random(7), _tune
+    try:
+        have = spice_params(nl)
+        names, lo, hi, x0 = [], [], [], []
+        for k, (a, b) in tune.items():
+            v = _spice_num(have.get(k.lower(), ""))
+            a, b = _spice_num(a), _spice_num(b)
+            if v and a and b and 0 < a < b:
+                names.append(k); lo.append(math.log(a)); hi.append(math.log(b)); x0.append(min(max(math.log(v), math.log(a)), math.log(b)))
+        if not names:
+            raise ValueError("none of the sizes to change is a .param of this netlist")
+        make = lambda x: {n: _tune_text(n, math.exp(v)) for n, v in zip(names, x)}
+        def text(x):
+            t = nl
+            for n, v in make(x).items():
+                t = spice_set_param(t, n, v)
+            return t
+        pool, seen, sigma = [], set(), 0.35
+        t1 = time.time()                                  # the sizes as they are first: this also tells how long one variant may take
+        v0 = _tune_batch([text(x0)], own, tests, targets, c, proc, limit)[0]
+        limit = max(8, min(limit, int(3 * (time.time() - t1)) + 1))
+        pool.append((tune_score(v0, targets), x0, v0))
+        seen.add(str(make(x0)))
+        cand = []
+        st.update(runs=1, score=round(pool[0][0], 4), params=make(x0), values=v0)
+        for rd in range(rounds if pool[0][0] else 0):
+            tries = 0
+            while len(cand) < width and tries < 400:
+                tries += 1
+                base = rnd.choice(pool[:3])[1] if pool else x0
+                x = list(base)
+                if len(pool) > 2 and rnd.random() < 0.4:           # mix two good ones
+                    o = rnd.choice(pool[:5])[1]
+                    x = [p if rnd.random() < 0.5 else q for p, q in zip(x, o)]
+                pick = rnd.sample(range(len(x)), rnd.randint(1, max(1, min(len(x), 3 if rd else len(x)))))
+                for j in pick:
+                    x[j] = min(hi[j], max(lo[j], x[j] + rnd.gauss(0, sigma * rnd.choice((0.4, 1, 2)))))
+                key = str(make(x))
+                if key not in seen:
+                    seen.add(key)
+                    cand.append(x)
+            vals = _tune_batch([text(x) for x in cand], own, tests, targets, c, proc, limit)
+            old = pool[0][0] if pool else 1e9
+            pool = sorted(pool + [(tune_score(v, targets), x, v) for x, v in zip(cand, vals)], key=lambda p: p[0])[:8]
+            sigma = min(0.8, sigma * 1.15) if pool[0][0] >= old else max(0.12, sigma * 0.85)
+            st.update(round=rd + 1, runs=st["runs"] + len(cand), score=round(pool[0][0], 4), params=make(pool[0][1]), values=pool[0][2])
+            if pool[0][0] == 0 or st.get("stop"):
+                break
+            cand = []
+        st.update(state="done", ok=pool[0][0] == 0, netlist=text(pool[0][1]))
+    except Exception as e:
+        st.update(state="failed", error=str(e)[:400])
+    finally:
+        st["seconds"] = round(time.time() - st["t0"], 1)
+        _analog_lock.release()
+
+
+def analog_tune(b):
+    """action start / state / stop. state: {state: running|done|failed, round, rounds, runs, score (0 = all targets pass), params, values, netlist}"""
+    act = b.get("action") or "start"
+    if act == "state":
+        return {k: v for k, v in _tune.items() if k != "t0"}
+    if act == "stop":
+        _tune["stop"] = True
+        return {"ok": True}
+    nl = str(b.get("netlist") or "").replace("\r", "")
+    if not nl.strip() or len(nl) > MAX_NETLIST:
+        raise ValueError("no netlist to size")
+    tune = {str(k): v for k, v in (b.get("tune") or {}).items() if re.fullmatch(r"[A-Za-z_]\w*", str(k)) and isinstance(v, (list, tuple)) and len(v) == 2}
+    if not tune:
+        raise ValueError("name the sizes that may change, each with its lowest and highest value")
+    own, problems = own_tests(b.get("own"))
+    tests = [t for t in (b.get("tests") or []) if t in A_TESTS]
+    # tests with the logic in them take minutes: the sizing uses the others, and the targets those give
+    mods = ccosim.modules({str(k): str(v) for k, v in ((b.get("digital") or {}).get("files") or {}).items()})
+    slow = {k for ks in ccosim.used(own, [m for m in mods if m.lower() not in spice_subckts(nl)]).values() for k in ks}
+    skip = {w for t in own if t["key"] in slow for l in t["control"] for w in re.findall(r"[a-z_]\w*", l.lower())} - {w for t in own if t["key"] not in slow for l in t["control"] for w in re.findall(r"[a-z_]\w*", l.lower())}
+    own = [t for t in own if t["key"] not in slow]
+    chk = analog_check(nl, b.get("top"), free=not tests)
+    if chk["problems"] or problems:
+        raise ValueError(" ".join(chk["problems"] + problems))
+    if not own and not tests:
+        raise ValueError("there is no test to size against")
+    targets = {k: v for k, v in (b.get("targets") or {}).items() if k.lower() not in skip}
+    if not any((t or {}).get(x) not in (None, "") for t in targets.values() for x in ("min", "max")):
+        raise ValueError("there is no target to size for")
+    proc = cproc.get(DATA, b.get("process"))
+    c = _cond(b.get("conditions"), proc)
+    e = _engine(True)
+    if not e["ready"] or not e["analog"]:
+        raise ValueError("the analog tools are not set up yet")
+    if not _analog_lock.acquire(blocking=False):
+        raise ValueError("an analog simulation is already running")
+    rounds, width = max(1, min(40, int(b.get("rounds") or 12))), max(4, min(24, int(b.get("width") or 12)))
+    _tune.clear()
+    _tune.update(state="running", round=0, rounds=rounds, runs=0, t0=time.time())
+    threading.Thread(target=_tune_run, args=(nl, own, tests, targets, c, proc, tune, rounds, max(10, min(300, int(b.get("seconds") or 60))), width), daemon=True).start()
+    return {"ok": True, "state": "running"}
 
 
 # ---------- analog: the layout of a block (GDS and LEF), checked with the foundry's DRC and LVS decks ----------
@@ -1681,6 +1964,9 @@ def analog_flatten(netlist, top="", proc=None):
             continue
         if dev["type"] in ("nmos", "pmos"):
             d.setdefault("ng", 1)
+            fw = d["w"] / max(1, int(d["ng"])) * 1e9            # the width of one finger must be on the drawing grid
+            if abs(fw / 5 - round(fw / 5)) > 1e-4:
+                d["w"] = round(fw / 10) * 1e-8 * int(d["ng"])
             if dev["type"] == "nmos" and d["nets"]["b"] not in ground:
                 problems.append(f"{w[0]}: the body of an NMOS transistor is the substrate, so connect it to vss.")
         if abs(d["m"] - round(d["m"])) > 1e-6 or d["m"] < 1:
@@ -1904,13 +2190,14 @@ def layout_file(b):
         return {"name": name + ext, "data": base64.b64encode(fh.read()).decode()}
 
 
-def blocks():
-    """the finished analog blocks on this PC: [{name, width, height, clean, pins}]"""
+def blocks(b=None):
+    """the finished analog blocks on this PC: [{name, width, height, clean, pins}], and the netlist of those named in b["netlists"]"""
+    want = [str(n) for n in (b or {}).get("netlists") or []]
     out = []
     for n in sorted(os.listdir(BLOCKS)) if os.path.isdir(BLOCKS) else []:
         try:
             r = json.loads(_read(os.path.join(BLOCKS, n, "result.json"), "") or "")
-            out.append({"name": r["name"], "width": r["width"], "height": r["height"], "clean": r.get("clean"), "pins": r.get("pins"), "block": r.get("block")})
+            out.append({"name": r["name"], "width": r["width"], "height": r["height"], "clean": r.get("clean"), "pins": r.get("pins"), "block": r.get("block"), **({"netlist": _read(os.path.join(BLOCKS, n, n + ".sp"), "") or ""} if r["name"] in want else {})})
         except (ValueError, KeyError):
             pass
     return {"blocks": out}
@@ -1923,7 +2210,7 @@ def api(op, body=None):
     if op == "layout_file":
         return layout_file(b)
     if op == "blocks":
-        return blocks()
+        return blocks(b)
     if op == "check_layout":
         return check_layout(b)
     if op == "processes":
@@ -1934,6 +2221,10 @@ def api(op, body=None):
         return analog_setup()
     if op == "analog":
         return analog(b)
+    if op == "rtl":
+        return rtl(b)
+    if op == "analog_tune":
+        return analog_tune(b)
     if op == "analog_check":
         return dict(analog_check(b.get("netlist"), b.get("top")), params=spice_params(b.get("netlist")))
     if op == "status":

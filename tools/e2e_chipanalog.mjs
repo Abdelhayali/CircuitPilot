@@ -54,6 +54,23 @@ try {
   ok(/subckt ecg_amp/.test(await val('#caCode')) && /ecg_amp \(inp, inn, out, vdd, vss, vref, ibias\)/.test(await text('#caPins')), 'starts with the ECG amplifier: ' + (await text('#caPins')));
   ok((await ev(`document.querySelectorAll('#caParams [data-param]').length`)) >= 14 && (await val('#caParams [data-param="w_in"]')) === '600u', 'the sizes are listed');
   ok((await val('[data-cond="vdd"]')) === '1.5' && (await val('[data-tmax="noise_uv"]')) === '1.5' && (await val('[data-tmin="cmrr_db"]')) === '80' && (await ev(`document.querySelectorAll('#caTests input:checked').length`)) === 6, 'conditions, targets and the six tests');
+  // the library, and a block with its own logic
+  ok((await ev(`document.querySelectorAll('#caSample optgroup').length`)) >= 8 && (await ev(`document.querySelectorAll('#caSample option').length`)) >= 50, 'the library is listed by family: ' + (await ev(`document.querySelectorAll('#caSample option').length`)) + ' entries');
+  const load = v => ev(`(() => { const s = document.querySelector('#caSample'); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await load('flash3'); await sleep(500);
+  ok(/subckt flash3/.test(await val('#caCode')) && /with its logic/.test(await val('#caOwn')) && /thermometer/.test(await text('#caAbout')), 'a template brings its netlist, tests and a description');
+  await click('#caLogic', 500);
+  ok(await ev(`Object.keys(JSON.parse(JSON.stringify(Model.S.pilots.chip.files))).includes('flash3_logic.v')`), 'its logic goes into the digital design');
+  await shot('library');
+  if (SIM) {
+    await until(`!document.querySelector('#caRun').disabled`, 'the run button'); await click('#caRun'); await until(`/Done in|error|failed/i.test(document.querySelector('#caRunNote').innerText)`, 'the co-simulation', 200000);
+    ok(/code1/.test(await text('#caRes')) && await ev(`Model.S.pilots.chip.analog.last.all_pass === true`), 'the flash ADC and the Verilog behind it give the right numbers together'); await shot('cosim');
+    await load('ota_5t'); await sleep(400);
+    await ev(`(() => { const i = document.querySelector('#caParams [data-param="m_tail"]'); i.value = '3'; i.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(300);
+    await click('#caTune'); await until(`/variants \\(\\d+ s\\)/.test(document.querySelector('#caRunNote').innerText)`, 'the sizing', 400000);
+    ok(/All targets pass/.test(await text('#caRunNote')), 'Auto-size: ' + (await text('#caRunNote')).slice(0, 150)); await shot('autosize');
+  }
+  await load('draft'); await sleep(500);
   // a size typed in the list lands in the netlist
   await ev(`(() => { const i = document.querySelector('#caParams [data-param="w_cc"]'); i.value = '40u'; i.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(300);
   ok(/w_cc=40u l_rz=30u/.test(await val('#caCode')), 'a changed size is written into the netlist');

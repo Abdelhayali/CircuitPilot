@@ -1,0 +1,202 @@
+{
+ "rv_mcu": {
+  "cells": 13004,
+  "flops": 2408,
+  "says": "PASS: greeting, UART both ways, 4 timer interrupts"
+ },
+ "uart": {
+  "cells": 364,
+  "flops": 71,
+  "says": "PASS: 20 bytes sent and received"
+ },
+ "spi_slave": {
+  "cells": 532,
+  "flops": 159,
+  "says": "PASS: 16 registers written and read back"
+ },
+ "i2c_slave": {
+  "cells": 666,
+  "flops": 154,
+  "says": "PASS: write, repeated start, read, and a missing device"
+ },
+ "gpio": {
+  "cells": 249,
+  "flops": 64,
+  "says": "PASS: output, input and both interrupt edges"
+ },
+ "pwm4": {
+  "cells": 376,
+  "flops": 64,
+  "says": "PASS: duty 0, 25, 60 and 100 percent"
+ },
+ "timer32": {
+  "cells": 348,
+  "flops": 77,
+  "says": "PASS: interrupt every 40 clocks, and a capture"
+ },
+ "watchdog": {
+  "cells": 234,
+  "flops": 32,
+  "says": "PASS: quiet while served, resets when it is not"
+ },
+ "ook_tx": {
+  "cells": 776,
+  "flops": 170,
+  "says": "PASS: 4 packets received, the damaged one refused"
+ },
+ "ook_rx": {
+  "cells": 364,
+  "flops": 69,
+  "says": "PASS: 4 packets received, the damaged one refused"
+ },
+ "manchester": {
+  "cells": 167,
+  "flops": 59,
+  "says": "PASS: 16 frames with clocks that differ by 2 percent"
+ },
+ "spi_master": {
+  "cells": 137,
+  "flops": 34,
+  "says": "PASS: 32 bytes both ways in all four modes"
+ },
+ "i2c_master": {
+  "cells": 184,
+  "flops": 44,
+  "says": "PASS: write, repeated start, read, and a missing device"
+ },
+ "debounce": {
+  "cells": 162,
+  "flops": 25,
+  "says": "PASS: one press and one release in spite of the bouncing"
+ },
+ "ram_sp": {
+  "cells": 4446,
+  "flops": 2080,
+  "says": "PASS: 64 words and the byte mask"
+ },
+ "rom_sine": {
+  "cells": 121,
+  "flops": 8,
+  "says": "PASS: 64 values of a sine"
+ },
+ "fifo": {
+  "cells": 341,
+  "flops": 138,
+  "says": "PASS: 1607 bytes in order, full and empty reached"
+ },
+ "fifo_async": {
+  "cells": 392,
+  "flops": 168,
+  "says": "PASS: 1597 bytes in order from a slow to a fast clock and back"
+ },
+ "cache": {
+  "cells": 1775,
+  "flops": 774,
+  "says": "PASS: 1500 random accesses, 1382 went to the slow memory"
+ },
+ "nn_accel": {
+  "cells": 11280,
+  "flops": 2622,
+  "says": "PASS: 12 runs of a 16-8-4 network, 64 clocks each"
+ },
+ "systolic4": {
+  "cells": 12392,
+  "flops": 614,
+  "says": "PASS: 10 matrix products of 4 x 4"
+ },
+ "mac4": {
+  "cells": 2422,
+  "flops": 44,
+  "says": "PASS: 4 sums of 200 products"
+ },
+ "fir8": {
+  "cells": 2063,
+  "flops": 236,
+  "says": "PASS: 100 samples"
+ },
+ "biquad": {
+  "cells": 3901,
+  "flops": 140,
+  "says": "PASS: 50 Hz falls from 10000 to 1, 10 Hz stays at 9988"
+ },
+ "cic": {
+  "cells": 901,
+  "flops": 140,
+  "says": "PASS: 7 levels within 0.2 percent"
+ },
+ "qrs_detect": {
+  "cells": 3375,
+  "flops": 394,
+  "says": "PASS: 12 of 12 beats, no false one, the last distance is 189 samples"
+ },
+ "aes128": {
+  "cells": 10949,
+  "flops": 397,
+  "says": "PASS: both examples of the AES standard"
+ },
+ "sha256": {
+  "cells": 6830,
+  "flops": 1033,
+  "says": "PASS: the examples of the standard with one and two blocks"
+ },
+ "crc32": {
+  "cells": 215,
+  "flops": 32,
+  "says": "PASS: the check value of 123456789 is right"
+ },
+ "arbiter4": {
+  "cells": 56,
+  "flops": 6,
+  "says": "PASS: turns 34 33 33 33"
+ },
+ "vco_adc": {
+  "cells": 343,
+  "flops": 88,
+  "says": "PASS: four frequencies from 77 to 192 MHz with a 50 MHz clock"
+ },
+ "ram_dp": {
+  "cells": 1178,
+  "flops": 520,
+  "says": "PASS: 64 words written and read at the same time"
+ },
+ "conv3x3": {
+  "cells": 5577,
+  "flops": 601,
+  "says": "PASS: an image of 32 x 16 pixels, 420 results"
+ },
+ "fft16": {
+  "cells": 10863,
+  "flops": 519,
+  "says": "PASS: 6 transforms, largest error 1.8 of 32768"
+ },
+ "prng": {
+  "cells": 131,
+  "flops": 32,
+  "says": "PASS: 20000 steps, 10182 ones"
+ },
+ "apb_regs": {
+  "cells": 691,
+  "flops": 160,
+  "says": "PASS: write, read, status inputs and error answers"
+ },
+ "ahb_apb": {
+  "cells": 232,
+  "flops": 90,
+  "says": "PASS: 64 words in four slaves with wait states, and an error answer"
+ },
+ "cordic": {
+  "cells": 1320,
+  "flops": 95,
+  "says": "PASS: 128 angles, largest error 1.6 of 16384"
+ },
+ "rv32i": {
+  "cells": 8430,
+  "flops": 1158,
+  "says": "PASS: every instruction group and the interrupt, 409 clocks"
+ },
+ "fll": {
+  "cells": 997,
+  "flops": 103,
+  "says": "PASS: finds 140 MHz, follows a drift of 12 percent, and changes to 100 MHz"
+ }
+}

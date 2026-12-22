@@ -4,6 +4,7 @@
 //   PowerPilot (js/powerpilot.js) battery life and where the power goes
 //   CostPilot (js/costpilot.js)   cost per unit at several quantities
 //   AppPilot (js/apppilot.js)     a phone / web app for the device
+//   BreadPilot (js/breadpilot.js) the circuit on a 3D breadboard, one step at a time (engine: js/breadcore.js)
 //   ChipPilot (js/chippilot.js)   experimental: Verilog to a GDS layout (the build runs in the app, chiptools.py)
 // A tool is one file that calls Pilots.register({ id, name, icon, blurb, open(root, P) }). open() draws into root and
 // may return a function that is called when the workspace closes. P is this module: the helpers below.

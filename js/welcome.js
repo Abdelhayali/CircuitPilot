@@ -8,6 +8,10 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.22', date: '2026-12-22', items: [
+      '▦ BreadPilot, a new tool: your schematic on a breadboard, in 3D. It places the parts, adds the wires and checks the result against the schematic. How to use: 🧭 Tools → BreadPilot, press Start, put in the part or wire that is shown, press Done, next. The holes light up in green with their names (for example c15), and it remembers the step where you stopped.',
+      '▦ BreadPilot, before you build: Parts to buy lists what you need, with the through-hole part or adapter board for small chips. Check lists the holes that must beep on a multimeter. Save the build guide makes one page to print, with a picture for every step.',
+    ]},
     { v: '2026.12.18.6', date: '2026-12-18', items: [
       '▣ ChipPilot, a new film and a complete example: an ECG-to-UART chip. An ECG amplifier and a ramp converter (analog) feed a counter and a UART transmitter (Verilog); the full chip is 1.76 mm with 15 pads and seal ring, with LVS, antenna, density and timing clean. Open it in Digital → Start from → ECG to UART; its two analog blocks are in Analog → Start from.',
       '▣ ChipPilot, Schematic view for analog designs: the netlist is drawn as a schematic, one titled box per part of the circuit (the comment lines of the netlist name the boxes), with wires inside each box and names on the signals between them.',

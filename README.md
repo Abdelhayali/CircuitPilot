@@ -22,12 +22,13 @@ CircuitPilot is an AI-assisted schematic and PCB editor. Describe a circuit in p
 
 ## Tools
 
-Five tools work on the design that is open (press **Tools** in the app). Each keeps its settings in the design.
+Six tools work on the design that is open (press **Tools** in the app). Each keeps its settings in the design.
 
 - **SimPilot**: circuit simulation. The voltage of every net, the current of every supply rail, gain and filter corners of an analog front end, and how the supplies come up. Op-amps and regulators use simple models; a SPICE netlist can be saved for ngspice or LTspice.
 - **PowerPilot**: battery life from the parts and the share of time asleep, sampling and transmitting, with the changes that would help most. It can also read a USB current meter.
 - **CostPilot**: cost per unit at 10, 100 and 1000 pieces across parts, board, assembly, case and battery, and which lines drive the cost. Board and assembly figures are estimates.
 - **AppPilot**: a phone or web app for your device under your own name, with live plots, recording and firmware update over BLE.
+- **BreadPilot**: your schematic on a 3D breadboard, built one step at a time. It places the parts, adds the wires and shows which leg goes in which hole. With a shopping list, a multimeter check and a printable guide. See [the guide](docs/BREADPILOT.md).
 - **ChipPilot** (beta): chip design, analog and digital. See [ChipPilot](#chippilot-beta) below and the [ChipPilot guide](docs/CHIPPILOT.md).
 
 ## ChipPilot (beta)

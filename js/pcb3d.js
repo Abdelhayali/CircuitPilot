@@ -768,5 +768,5 @@ const Pcb3D = (() => {
     renderer.setPixelRatio(pr); renderer.setSize(size.x, size.y); renderer.setClearColor(oc, oa); resize(); present();
     return { url, w, h };
   }
-  return { init, setOn, ui, rebuild: () => rebuild(true), snapshot };
+  return { init, setOn, ui, rebuild: () => rebuild(true), snapshot, loadThree };
 })();

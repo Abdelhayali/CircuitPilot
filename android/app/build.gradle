@@ -28,6 +28,7 @@ android {
         }
     }
     buildTypes {
+        debug { if (sv('PCBGO_KEYSTORE')) signingConfig signingConfigs.release }      // a test build installs over the released app
         release {
             minifyEnabled false
             if (sv('PCBGO_KEYSTORE')) signingConfig signingConfigs.release

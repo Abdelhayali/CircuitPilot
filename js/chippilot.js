@@ -736,7 +736,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     async function api(op, body) {
       let r;
       try { r = await fetch(base + '/api/chip-tools/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CircuitPilot-App': '1' }, body: JSON.stringify(body || {}) }); }
-      catch (e) { const er = new Error('The chip tools run on your PC: start the CircuitPilot Windows app on this PC (or python server.py), then try again.'); er.offline = true; throw er; }
+      catch (e) { const er = new Error(window.PCBgoAndroid ? 'Simulation, layout and building run on a PC, not on a phone. Save the project with ⌥ GitHub and open it in the CircuitPilot Windows app.' : 'The chip tools run on your PC: start the CircuitPilot Windows app on this PC (or python server.py), then try again.'); er.offline = true; throw er; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { const er = new Error(j.error || 'The chip tools need the CircuitPilot app on this PC.'); er.offline = r.status === 404 || r.status === 405 || r.status === 501; throw er; }
       return j;
@@ -880,7 +880,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     function drawSetup() {
       const box = $('#cpSetup');
       if (!st) { box.innerHTML = ''; return; }
-      if (st.offline) { box.innerHTML = `<div class="card bad"><h3>Runs on your PC</h3><div>${esc(st.message)}</div><div class="note">You can write and keep the Verilog here and view GDS files; simulation and building need the CircuitPilot app on a Windows PC (or python server.py with Docker on Mac and Linux).</div></div>`; return; }
+      if (st.offline) { box.innerHTML = `<div class="card bad"><h3>Runs on your PC</h3><div>${esc(st.message)}</div><div class="note">You can use the library, write and keep the Verilog, view GDS files, put the chip on a circuit board and make its datasheet here; simulation and building need the CircuitPilot app on a Windows PC (or python server.py with Docker on Mac and Linux).</div></div>`; return; }
       if (st.ready && !st.setting_up) { box.innerHTML = ''; return; }
       const wslOff = st.need === 'wsl', pct = Math.round(st.progress || 0);
       const what = wslOff ? 'One thing first: Windows has its Linux layer (WSL) switched off on this PC. Press Turn on WSL, allow the Windows prompt, restart the PC, then press Set up.'
@@ -1139,7 +1139,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       const t = e.target;
       if (t.id === 'cpToPcb') toBoard(t);
       else if (t.id === 'cpSheet' || t.id === 'cpSheetDl') {
-        try { const w = t.id === 'cpSheet' ? window.open('', '_blank') : null, html = await sheetHtml(); if (w) { w.document.write(html); w.document.close(); } else P.download((cfg.top || 'chip') + '-datasheet.html', html, 'text/html'); } catch (er) { P.toast(er.message, 7000); }
+        try { const n = (cfg.top || 'chip') + '-datasheet.html'; t.disabled = true; if (t.id === 'cpSheet') await P.openPage(n, sheetHtml); else P.download(n, await sheetHtml(), 'text/html'); } catch (er) { P.toast(er.message, 7000); } finally { t.disabled = false; }
       }
     });
     root.addEventListener('change', e => {

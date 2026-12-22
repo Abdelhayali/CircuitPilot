@@ -8,7 +8,8 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
-    { v: '2026.12.22', date: '2026-12-22', items: [
+    { v: '2026.12.23', date: '2026-12-23', items: [
+      '📱 PCBgo for Android has all of this too: BreadPilot, the ChipPilot library, chip to circuit board, and the datasheet with a Print or PDF button. Simulation, layout, chip building and the schematics of the logic need the Windows app: save the project with ⌥ GitHub and open it there.',
       '▣ ChipPilot, a library of ready blocks: 50 analog circuits (op-amps, comparators, ADCs and DACs, references, oscillators, on-off keying transmitter and receiver) and 40 digital blocks (RISC-V microcontroller, UART, SPI, I2C, memories, neural network accelerators, AES, frequency-locked loop). How to use: 🧭 Tools → ChipPilot → Start from. In Digital, “Add a block to this design” puts one next to your Verilog.',
       '▣ ChipPilot, Auto-size: change an analog circuit or a target, press Auto-size, and the tool finds new transistor sizes until every target passes. Then Make the layout draws it.',
       '▣ ChipPilot, analog and digital together: a test in Analog mode can use your Verilog, so the logic runs with the real transistors. Try it: Start from → SAR ADC, 6 bits → Run the tests.',

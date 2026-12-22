@@ -593,7 +593,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     function drawSetup() {
       const st = host.status(), box = $('#caSetup');
       if (!st) { box.innerHTML = ''; return; }
-      if (st.offline) { box.innerHTML = `<div class="card bad"><h3>Runs on your PC</h3><div>${esc(st.message)}</div><div class="note">You can write the netlist here; simulation needs the CircuitPilot app on a Windows PC (or python server.py with Docker on Mac and Linux).</div></div>`; return; }
+      if (st.offline) { box.innerHTML = `<div class="card bad"><h3>Runs on your PC</h3><div>${esc(st.message)}</div><div class="note">You can use the library and write the netlist here; simulation needs the CircuitPilot app on a Windows PC (or python server.py with Docker on Mac and Linux).</div></div>`; return; }
       if (st.ready && st.analog && !st.setting_up) { box.innerHTML = ''; return; }
       const last = (st.log || '').trim().split('\n').filter(Boolean).slice(-3).join('\n');
       const what = !st.ready ? 'The chip tools come first: switch to Digital and press Set up there (one click, 1.5 GB). Then come back and add the analog tools.'

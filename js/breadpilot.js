@@ -322,7 +322,7 @@ const BreadPilot = (() => {
     }
     async function guide() {
       if (!S3) { P.toast('The pictures need the 3D view'); return; } const b = $('#bbGuide'), t = b.textContent; b.disabled = true;
-      try { const page = await guidePage(i => { b.textContent = `Drawing ${Math.min(i + 1, L.steps.length)} of ${L.steps.length}…`; }); if (page) P.download(file() + '-breadboard-guide.html', page, 'text/html'); } finally { b.disabled = false; b.textContent = t; }
+      try { const page = await guidePage(i => { b.textContent = `Drawing ${Math.min(i + 1, L.steps.length)} of ${L.steps.length}…`; }); if (page && window.PCBgoAndroid) await P.openPage(file() + '-breadboard-guide.html', () => page); else if (page) P.download(file() + '-breadboard-guide.html', page, 'text/html'); } finally { b.disabled = false; b.textContent = t; }
     }
 
     root.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { mode = b.dataset.v; if (L && L.ok) { if (mode === 'iso') Object.assign(goal, HOME); aim(); } buttons(); });

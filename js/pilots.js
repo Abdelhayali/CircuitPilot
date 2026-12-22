@@ -77,6 +77,12 @@ const Pilots = (() => {
     if (window.PCBgoAndroid && PCBgoAndroid.save && typeof data === 'string') { try { PCBgoAndroid.save(name, type || 'text/plain', btoa(unescape(encodeURIComponent(data)))); return; } catch (e) { } }
     App.download(name, data, type);
   }
+  // a finished page (datasheet, guide) to read and print: a new tab, or the viewer of the phone app. make() returns the HTML.
+  async function openPage(name, make) {
+    const A = window.PCBgoAndroid; if (A) { const html = await make(); if (A.view) A.view(name, btoa(unescape(encodeURIComponent(html)))); else download(name, html, 'text/html'); return; }
+    const w = window.open('', '_blank'); let html; try { if (w) w.document.write('<p style="font:14px system-ui;padding:20px">Making the page…</p>'); html = await make(); } catch (e) { if (w) w.close(); throw e; }
+    if (w) { w.document.open(); w.document.write(html); w.document.close(); } else download(name, html, 'text/html');
+  }
   // a line chart on a canvas. series: [{ name, color, x: [], y: [] }]; opts: { xlog, ylog, xlabel, ylabel, xfmt, yfmt, marks: [{ x, label }] }
   const COLORS = ['#5b8cff', '#3ecf8e', '#f0b429', '#ff5d5d', '#b07cff', '#2cc5d2', '#ff8f4a', '#9aa6b5'];
   function plot(cv, series, o = {}) {
@@ -152,7 +158,7 @@ const Pilots = (() => {
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && current && !document.querySelector('dialog[open]')) close(); });
     const want = new URLSearchParams(location.search).get('tool'); if (want) setTimeout(() => open(want), 800);
   }
-  const api = { register, open, close, menu, init, esc, parseValue, eng, money, design, pins, pinNets, partText, isGround, isPower, railVolts, settings, saveSettings, toast, download, plot, bars, COLORS, get tools() { return tools.slice(); } };
+  const api = { register, open, close, menu, init, esc, parseValue, eng, money, design, pins, pinNets, partText, isGround, isPower, railVolts, settings, saveSettings, toast, download, openPage, plot, bars, COLORS, get tools() { return tools.slice(); } };
   return api;
 })();
 if (typeof module !== 'undefined') module.exports = Pilots;

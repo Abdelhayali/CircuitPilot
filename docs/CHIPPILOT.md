@@ -168,6 +168,9 @@ It ends with the schematics of everything:
 
 A large design gives many pages: the RISC-V microcontroller has about 300 small drawings.
 
+On Android the datasheet opens in the app, with **Print or PDF** and **Save**. The phone has no chip tools, so there the schematics
+of the Verilog modules are missing. Make the final datasheet on a PC.
+
 The texts come from your comments: the lines above the top module and the comment behind each port. The datasheet is marked
 preliminary until the chip has been measured.
 

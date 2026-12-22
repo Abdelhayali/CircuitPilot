@@ -343,8 +343,41 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** a page the app made (chip datasheet, breadboard guide): shown full screen, with Print (also to PDF) and Save */
+        @JavascriptInterface
+        public void view(String name, String base64) { runOnUiThread(() -> showPage(name == null ? "page.html" : name, base64)); }
+
         @JavascriptInterface
         public String version() { return BuildConfigVersion.name(MainActivity.this); }
+    }
+
+    void showPage(String name, String base64) {
+        final android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+        final WebView page = new WebView(this);
+        page.getSettings().setBuiltInZoomControls(true); page.getSettings().setDisplayZoomControls(false);
+        page.getSettings().setUseWideViewPort(true); page.getSettings().setLoadWithOverviewMode(true);
+        final String title = name.replaceAll("\\.html$", "");
+        String html; try { html = new String(Base64.decode(base64, Base64.DEFAULT), "UTF-8"); } catch (Exception e) { toast("Could not open the page: " + e.getMessage()); return; }
+        // the page's own print button does nothing in a WebView: the buttons below print
+        page.loadDataWithBaseURL("about:blank", html.replace("</head>", "<style>.print,.noprint{display:none!important}</style></head>"), "text/html", "utf-8", null);
+        android.widget.LinearLayout col = new android.widget.LinearLayout(this), row = new android.widget.LinearLayout(this);
+        col.setOrientation(android.widget.LinearLayout.VERTICAL); col.setBackgroundColor(Color.WHITE);
+        String[] names = {"Print or PDF", "Save", "Close"};
+        View.OnClickListener[] does = {
+            v -> { android.print.PrintManager pm = (android.print.PrintManager) getSystemService(PRINT_SERVICE);
+                   if (pm != null) pm.print(title, page.createPrintDocumentAdapter(title), new android.print.PrintAttributes.Builder().setMediaSize(android.print.PrintAttributes.MediaSize.ISO_A4).build()); },
+            v -> new Bridge().save(name, "text/html", base64),
+            v -> d.dismiss() };
+        for (int k = 0; k < names.length; k++) {
+            android.widget.Button b = new android.widget.Button(this); b.setText(names[k]); b.setAllCaps(false); b.setOnClickListener(does[k]);
+            row.addView(b, new android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        }
+        col.addView(row); col.addView(page, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        if (Build.VERSION.SDK_INT >= 30) col.setOnApplyWindowInsetsListener((v, in) -> {
+            android.graphics.Insets b = in.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+            v.setPadding(b.left, b.top, b.right, b.bottom); return android.view.WindowInsets.CONSUMED;
+        });
+        d.setContentView(col); d.setOnDismissListener(x -> page.destroy()); d.show();
     }
 
     void open(Uri u, String mime, String action) {

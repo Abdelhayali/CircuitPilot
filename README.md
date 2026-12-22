@@ -1,5 +1,7 @@
 # CircuitPilot
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-abdelhayali-circuitpilot-8194cef6/badge.svg)](https://www.tensorblock.co/mcp/servers/github-abdelhayali-circuitpilot-8194cef6)
+
 CircuitPilot is an AI-assisted schematic and PCB editor. Describe a circuit in plain language or design it by hand, choose real components, check the schematic, lay out and route the board, and export files for fabrication. The same project can include a fitted 3D-printable enclosure and a product datasheet.
 
 **New: [ChipPilot (beta)](#chippilot-beta)**: design chips too. Analog blocks and Verilog logic from a prompt, simulated, laid out and checked, up to a full chip GDS with pad ring and seal ring. [ChipPilot guide](docs/CHIPPILOT.md) · [Watch the film](docs/media/chippilot-ecg-uart.mp4)

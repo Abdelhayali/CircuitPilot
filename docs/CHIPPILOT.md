@@ -316,6 +316,9 @@ Checked:
 
 - Analog blocks: simulation with the foundry's models at all corners; block DRC and LVS clean.
 - Full chip on IHP SG13G2: LVS, antenna, density and timing; DRC with the foundry's deck (pad-cell flags named).
+- Full chip with direct pins: the ECG-to-UART example with two direct supply pins and its two analog blocks. Routing, LVS,
+  antenna, density and timing are clean, and the two GDS writers agree. The DRC flags are the 12 inside the foundry's pad
+  cell, none on the wide wires.
 - Verilog testbenches pass on the chips above.
 
 Not yet:
@@ -327,9 +330,8 @@ Not yet:
 - Analog and Verilog simulated together use typical gate delays, not the delays of the finished layout.
 - Analog blocks take their supply through signal wires from analog pads, or through the wide wire of a direct pin; a
   proper analog supply network is still to come.
-- Direct pins: on the ECG-to-UART example with two direct supply pins, routing, LVS, antenna, density and timing are
-  clean. The DRC run flagged one via of a wide wire (two via arrays on each other at a pin). The cause is fixed; the
-  repeat of that run is still to come.
+- Direct pins were built on one example with two pins and 2 µm wires. Wider wires (up to 10 µm) and more pins were
+  drawn and passed the power grid and the placement on a larger chip, but that chip was not built to the end.
 - Routing a full chip with more than ten thousand cells can take more than an hour.
 - Gates that connect only to capacitors can raise antenna flags inside some blocks; protection diodes are not yet
   added for you.

@@ -78,6 +78,9 @@ layout, the logic, the pads and the seal ring.
 | Wiring in the simulation | not yet | not yet | yes |
 | Full chip | pads, seal ring, fill | pads, seal ring, fill | pads, seal ring, fill |
 
+The files of SkyWater and GlobalFoundries are downloaded once, when you choose the process: 2 to 3 minutes here, about 1.6 GB on
+disk each. You can keep working meanwhile.
+
 The analog library was designed on IHP. On another process a block comes with the devices of that process: the same types, no
 size below the smallest allowed, capacitors and resistors with the same value, supply and test voltages adapted. The
 transistors behave differently there, so the targets may not pass at once: press **Auto-size**.

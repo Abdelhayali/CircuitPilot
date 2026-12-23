@@ -79,16 +79,16 @@ SKY130 = {
         "sky130_fd_pr__nfet_g5v0d10v5": _mos("nmos", "thick oxide, up to 5 V", 0.5, 0.42, "nSD", _sl("nfet_g5v0d10v5"), thick=True),
         "sky130_fd_pr__pfet_g5v0d10v5": _mos("pmos", "thick oxide, up to 5 V", 0.5, 0.42, "pSD", _sl("pfet_g5v0d10v5"), thick=True),
         "sky130_fd_pr__cap_mim_m3_1": {
-            "type": "cap", "prefix": "X", "pins": ["plus", "minus"], "params": {"w": "w", "l": "l", "mult": "m"}, "lib": [f".include {_SR}cap_mim_m3_1.model.spice"], "density": 2.0, "wmin": 2.0,
+            "type": "cap", "prefix": "X", "pins": ["plus", "minus"], "params": {"w": "w", "l": "l", "mult": "m"}, "lib": [], "density": 2.0, "wmin": 2.0,
             "lvs": "X{name} {plus} {minus} {model} w={w} l={l} m={mult}", "use": "MIM capacitor, 2 fF/um2, at least 2 x 2 um",
             "draw": {"kind": "shapes", "gap": 1.6, "shapes": [
                 {"layer": "MIM", "x": [0, "w"], "y": [0, "l"]}, {"layer": "Metal4", "x": [-0.4, "w+0.4"], "y": [-0.4, "l+0.4"]}, {"layer": "Metal4", "x": [-1.5, -0.3], "y": [0, 0.5]},
                 {"layer": "Via4", "x": [0.3, "w-0.3"], "y": [0.3, "l-0.3"], "array": {"size": 0.2, "pitch": 0.8}}, {"layer": "Metal5", "x": [0.1, "w-0.1"], "y": [0.1, "l-0.1"]}, {"layer": "Metal5", "x": [-3.4, 0.5], "y": [1.0, 1.5]}],
                 "pins": {"plus": {"layer": "Metal5", "x": [-3.4, -2.9], "y": [1.0, 1.5]}, "minus": {"layer": "Metal4", "x": [-1.5, -1.0], "y": [0, 0.5]}}}},
         "sky130_fd_pr__res_high_po_0p69": {
-            "type": "res", "prefix": "X", "pins": ["a", "b", "bn"], "params": {"l": "l"}, "fixed": {"w": 0.69}, "ohm": 317,
-            "lib": [f".include {_SN}parasitics/sky130_fd_pr__model__parasitic__res_po.model.spice", f".include {_SR}res_high_po_0p69.model.spice", f".include {_SR}res_high_po.model.spice"],
-            "lvs": "X{name} {a} {b} {bn} {model} l={l}", "use": "poly resistor, 0.69 um wide, about 320 ohm per square plus 500 ohm at each end; the third pin is the substrate (vss)",
+            "type": "res", "prefix": "X", "pins": ["a", "b", "bn"], "params": {"l": "l"}, "fixed": {"w": 0.69}, "ohm": 339,
+            "lib": [],      # all.spice has it already; a second definition stops ngspice
+            "lvs": "X{name} {a} {b} {bn} {model} l={l}", "use": "poly resistor, 0.69 um wide, about 340 ohm per square plus 390 ohm for the ends; the third pin is the substrate (vss)",
             "draw": {"kind": "shapes", "gap": 1.3, "shapes": [
                 {"layer": "GatPoly", "x": [0, "w"], "y": [-2.16, "l+2.16"]}, {"layer": "ResMark", "x": [0, "w"], "y": [0, "l"]}, {"layer": "HighRes", "x": ["w/2-0.845", "w/2+0.845"], "y": [-2.4, "l+2.4"]},
                 {"layer": "pSD", "x": ["w/2-0.845", "w/2+0.845"], "y": [-2.4, "l+2.4"]}, {"layer": "PolyContact", "x": ["w/2-0.355", "w/2+0.355"], "y": [-2.26, "l+2.26"]},

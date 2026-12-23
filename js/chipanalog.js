@@ -667,7 +667,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       box.innerHTML = `<div class="card"><h3>Add the analog tools (once)</h3><div>${esc(st.setting_up ? 'Setting up. You can keep working; it continues by itself.' : what)}</div>${st.error && !st.setting_up ? `<div class="warnbox" style="border-color:var(--bad)">${esc(st.error)}</div>` : ''}
         <div style="margin:8px 0"><button id="caSetupBtn" class="primary"${st.setting_up || !st.ready ? ' disabled' : ''}>Add the analog tools</button> <button id="caRecheck">Check again</button></div>
         ${last ? `<pre class="small" style="max-height:110px;overflow:auto;white-space:pre-wrap;margin:0">${esc(last)}</pre>` : ''}
-        <div class="note">It installs ngspice and the OpenVAF-reloaded model compiler, and compiles the transistor models of the IHP open process once. Simulations run on this PC; nothing of your design is sent anywhere. The tools keep their own licences: <a href="https://pcbgo.site/third-party-licenses.html" target="_blank" rel="noopener">third-party licences</a>.</div></div>`;
+        <div class="note">It installs ngspice and the OpenVAF-reloaded model compiler, and compiles the transistor models of the IHP process once; the files of SkyWater and GlobalFoundries are downloaded when you choose them. Simulations run on this PC; nothing of your design is sent anywhere. The tools keep their own licences: <a href="https://pcbgo.site/third-party-licenses.html" target="_blank" rel="noopener">third-party licences</a>.</div></div>`;
       if (st.setting_up && !poll) poll = setInterval(async () => { if (closed) return; await host.refresh(); drawSetup(); const s = host.status(); if (!s || !s.setting_up) { clearInterval(poll); poll = 0; } }, 2000);
     }
     function drawProc() {
@@ -773,7 +773,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     function drawLay() {
       const box = $('#caLay'); $('#caLayBtn').disabled = layBusy;
       if (layBusy) { box.innerHTML = '<div class="muted">Drawing the layout and checking it with the foundry rules (about two minutes)…</div>'; return; }
-      if (!lay) { box.innerHTML = '<div class="muted">No layout yet. Make the layout draws every device of the netlist with the IHP generators, places and wires them, and checks the result with the IHP DRC and LVS rules. You get the GDS and the LEF of the block, ready for a chip.</div>'; return; }
+      if (!lay) { box.innerHTML = '<div class="muted">No layout yet. Make the layout draws every device of the netlist, places and wires them, and checks the result with the DRC and LVS rules of the process you chose. You get the GDS and the LEF of the block, ready for a chip.</div>'; return; }
       if (!lay.ok) { box.innerHTML = `<div class="warnbox" style="border-color:var(--bad)">${esc(lay.error || 'The layout failed.')}</div>`; return; }
       const drc = lay.drc || {}, good = t => `<span style="color:var(--good)">✓ ${t}</span>`, bad = t => `<span style="color:var(--bad)">✗ ${t}</span>`;
       box.innerHTML = `<div style="margin-bottom:8px"><b style="color:var(${lay.clean ? '--good' : '--bad'})">${lay.clean ? '✓ Clean' : '✗ Not clean yet'}</b> <span class="muted">· ${esc(lay.name)} · ${lay.width} × ${lay.height} µm · ${lay.devices} devices · ${esc(lay.when || '')}${lay.seconds ? ' · ' + lay.seconds + ' s' : ''}</span></div>

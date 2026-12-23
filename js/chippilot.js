@@ -881,7 +881,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     }
     root.addEventListener('click', e => {
       const at = q => e.target.closest && e.target.closest(q), b = at('[data-cpmode]'), k = at('[data-cppick]'), c = at('[data-cpchoose]'); if (b) setMode(b.dataset.cpmode);
-      if (k) { cfg.choosing = false; chooseProcess(k.dataset.cppick); if (k.dataset.cppick === 'own') P.toast('Give your PDK folder under Process and size (Digital). For the analog side see “Use another process…” in Analog.', 9000); }
+      if (k) { cfg.choosing = false; chooseProcess(k.dataset.cppick); fetchProcess(k.dataset.cppick); if (k.dataset.cppick === 'own') P.toast('Give your PDK folder under Process and size (Digital). For the analog side see “Use another process…” in Analog.', 9000); }
       if (c) { cfg.choosing = c.dataset.cpchoose === 'open'; drawChooser(); if (cfg.choosing) { const q = root.querySelector((cfg.mode === 'analog' ? '#cpMainA' : '#cpMainD') + ' [data-chooser]'); if (q) q.scrollIntoView({ block: 'start' }); } }
     });
 
@@ -942,6 +942,12 @@ Do not claim that something passed unless the tool's result says so. If a result
       const tb = benchOf(cfg.files, cfg.top);
       $('#cpSim').disabled = !tb || !ready || simBusy; $('#cpMkTb').classList.toggle('hidden', !!tb || !top);
       $('#cpSimNote').textContent = tb ? `${tb.file} runs in Icarus Verilog. Print PASS or FAIL with $display; $dumpfile gives the waveforms.` : 'A testbench is a Verilog file named like ' + (cfg.top || 'design') + '_tb.v. It is simulated and never built into the chip.';
+    }
+    // the files of a process are downloaded once, when it is chosen
+    async function fetchProcess(id) {
+      if (!st || !st.ready || !/^(sky130A|gf180mcuD)$/.test(id)) return;
+      let done = false; setTimeout(() => { if (!done) P.toast('Getting the files of this process (once, a few minutes). You can keep working; the first simulation waits for them.', 12000); }, 4000);
+      try { await api('process_files', { process: id }); done = true; } catch (e) { done = true; P.toast(e.message, 12000); }
     }
     function drawSetup() {
       const box = $('#cpSetup');
@@ -1242,6 +1248,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     $('#cpAsk').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#cpSend').click(); } });
     drawChooser(); drawTabs(); drawDesign(); drawChat(); refresh().then(drawChooser); if (typeof ChipLink !== 'undefined') ChipLink.hostCard($('#cpLink'), P);
     if (cfg.mode === 'analog') setMode('analog');
+    if (!chosen() && innerWidth < 900) setTimeout(() => { const q = [...root.querySelectorAll('[data-chooser]')].find(x => x.offsetParent); if (q) q.scrollIntoView({ block: 'start' }); }, 400);      // on a phone the choice is below the settings
     return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 

@@ -235,7 +235,7 @@ const Welcome = (() => {
           <p class="small" style="margin:4px 0 8px">Describe a chip and the assistant writes it, simulates it and builds the layout on this PC with free chip tools. Experimental.</p>
           <div class="wel-body small"><ul style="margin:0 0 8px;padding-left:18px;line-height:1.6">
             <li><b>Digital:</b> Verilog to a GDS layout, with simulation, timing, power and the layout checks (DRC, LVS).</li>
-            <li><b>Analog:</b> a SPICE netlist simulated with the foundry models of the IHP 130 nm process, sized by the assistant until your targets pass, then drawn as a block (GDS and LEF) and checked.</li>
+            <li><b>Analog:</b> a SPICE netlist simulated with the foundry models of the process you choose (SkyWater 130 nm, GlobalFoundries 180 nm, IHP 130 nm or your own), sized by the assistant until your targets pass, then drawn as a block (GDS and LEF) and checked.</li>
             <li><b>Ready starting points:</b> ECG amplifier, receiver amplifier, envelope detector, comparator.</li>
             <li><b>Full chip:</b> your logic with the analog blocks inside, IO pads, bond pads and seal ring.</li>
           </ul><div class="muted">The film on the left shows a complete chip, an ECG amplifier, a converter and a serial transmitter, made from three requests. ChipPilot needs the CircuitPilot app on a Windows PC for simulating and building; one click installs the tools.</div></div>

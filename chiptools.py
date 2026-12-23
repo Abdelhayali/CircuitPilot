@@ -3092,8 +3092,42 @@ def blocks(b=None):
     return {"blocks": out}
 
 
+# The files of SkyWater and GlobalFoundries come from the same place the digital flow takes them from, once, when the process is
+# chosen (some 1.6 GB on disk each). The versions are the ones LibreLane 3.0.17 uses. IHP comes with the analog set-up.
+PDK_FILES = {"sky130A": ("sky130", "8afc8346a57fe1ab7934ba5a6056ea8b43078e71"), "gf180mcuD": ("gf180mcu", "54435919abffb937387ec956209f9cf5fd2dfbee")}
+_have_pdk = set()
+_pdk_lock = threading.Lock()
+
+
+def process_files(pid):
+    """downloads the files of a built-in process if they are not on this PC yet"""
+    if pid not in PDK_FILES or pid in _have_pdk or not _engine()["ready"]:
+        return {"ready": pid in _have_pdk or pid not in PDK_FILES}
+    with _pdk_lock:
+        if pid not in _have_pdk:
+            fam, ver = PDK_FILES[pid]
+            cmd = f"[ -e /pdk/{pid}/libs.tech ] || {{ ciel enable --pdk-root /pdk --pdk-family {fam} {ver} 2>&1 | tail -c 1500; }}; [ -e /pdk/{pid}/libs.tech ] && echo PDK-READY"
+            try:
+                p = subprocess.run(_argv("cp-chip-pdk-" + fam, {}, "/", cmd), capture_output=True, timeout=1800, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+                out = p.stdout.decode("utf-8", "replace")
+            except subprocess.TimeoutExpired:
+                _call(["rm", "-f", "cp-chip-pdk-" + fam], 30)
+                out = "it took longer than 30 minutes"
+            if "PDK-READY" not in out:
+                raise ValueError("The files of this process could not be downloaded. Check the internet connection and try again. " + _plain(out)[-300:].strip())
+            _have_pdk.add(pid)
+    return {"ready": True}
+
+
+NEEDS_PDK = ("analog", "analog_spread", "analog_tune", "layout", "check_layout", "floor", "build")
+
+
 def api(op, body=None):
     b = body or {}
+    if op == "process_files":
+        return process_files(b.get("process"))
+    if op in NEEDS_PDK:
+        process_files((b.get("pdk") or "sky130A") if op == "build" else b.get("process"))
     if op == "layout":
         return layout(b)
     if op == "floor":

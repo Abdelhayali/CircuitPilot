@@ -552,6 +552,30 @@ ok(len(dum) == 2 and all(set(d["nets"].values()) == {"vss"} and d["m"] == 1 and 
 ok(c.analog_cdl(ff).count("xdum") == 2 and "xdum" not in dr, "the LVS netlist has the unused devices, the circuit that is simulated has not")
 refuses(lambda: c._floor_spec({"netlist": FN, "rows": [["%xm7"]]}), "xm7", "a copy of an unknown device")
 
+# SkyWater's all.spice defines the resistor and the capacitor already: a second definition stops every simulation that uses them
+import chipprocess
+ok(all(not chipprocess.SKY130["devices"][d]["lib"] for d in ("sky130_fd_pr__res_high_po_0p69", "sky130_fd_pr__cap_mim_m3_1")), "SkyWater: resistor and capacitor are loaded once")
+
+# the files of a chosen process: downloaded once, before anything runs on it
+c._engine = lambda fresh=False: {"how": "docker", "ready": True}
+c._docker = lambda: "docker"
+real, calls = c.subprocess.run, []
+def fake(args, **k):
+    calls.append(args[-1])
+    return type("R", (), {"stdout": reply, "returncode": 0})()
+c.subprocess.run = fake
+try:
+    reply = b"no network"
+    refuses(lambda: c.api("process_files", {"process": "sky130A"}), "could not be downloaded", "a failed download is reported")
+    reply = b"PDK-READY\n"
+    ok(c.api("process_files", {"process": "sky130A"})["ready"] and len(calls) == 2 and "--pdk-family sky130 8afc" in calls[-1], "a failed download is tried again")
+    c.api("process_files", {"process": "sky130A"}); c.api("process_files", {"process": "ihp-sg13g2"})
+    ok(len(calls) == 2, "files that are there are not asked for again; IHP comes with the set-up")
+    refuses(lambda: c.api("layout", {"process": "gf180mcuD", "netlist": ""}), "", "an empty netlist")
+    ok(len(calls) == 3 and "gf180mcuD" in calls[2], "a layout asks for the files of its process first")
+finally:
+    c.subprocess.run = real
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

@@ -33,7 +33,7 @@ Six tools work on the design that is open (press **Tools** in the app). Each kee
 
 ## ChipPilot (beta)
 
-ChipPilot designs chips: analog blocks and digital logic, up to a full chip layout (GDS) ready for a foundry, on the IHP SG13G2 130 nm open process or a process of your own. Open it with **Tools → ChipPilot**, or choose **ChipPilot (beta)** in the first dialog on [pcbgo.site](https://pcbgo.site/).
+ChipPilot designs chips: analog blocks and digital logic, up to a full chip layout (GDS) ready for a foundry, on three open processes (SkyWater 130 nm, GlobalFoundries 180 nm, IHP 130 nm) or a process of your own. Choose the process first; everything after it follows. Open it with **Tools → ChipPilot**, or choose **ChipPilot (beta)** in the first dialog on [pcbgo.site](https://pcbgo.site/).
 
 [![ChipPilot: an ECG-to-UART chip from prompts to a full chip layout](docs/media/chippilot-ecg-uart.jpg)](docs/media/chippilot-ecg-uart.mp4)
 

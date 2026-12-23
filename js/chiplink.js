@@ -18,7 +18,7 @@ const ChipLink = (() => {
   async function unseal(k, name, u) { const p = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12), additionalData: te.encode(name) }, await key(k), u.subarray(12))); return JSON.parse(td.decode(await pipe(p, new DecompressionStream('gzip')))); }
 
   // what a phone may ask for. Not: installing, removing, processes from a folder, files by path.
-  const OPS = new Set(['status', 'sim', 'build', 'job', 'file', 'cancel', 'runs', 'analog', 'analog_check', 'analog_spread', 'analog_tune', 'blocks', 'layout', 'floor', 'virtuoso', 'layout_file', 'rtl', 'processes', 'sources']);
+  const OPS = new Set(['status', 'sim', 'build', 'job', 'file', 'cancel', 'runs', 'analog', 'analog_check', 'analog_spread', 'analog_tune', 'blocks', 'layout', 'floor', 'virtuoso', 'layout_file', 'rtl', 'processes', 'process_files', 'sources']);
   function refuse(op, b) {
     if (!OPS.has(op)) return 'This can only be done on the PC itself.';
     if (b.path_only) return 'This can only be done on the PC itself.';

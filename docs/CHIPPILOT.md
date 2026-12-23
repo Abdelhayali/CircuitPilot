@@ -330,8 +330,8 @@ Not yet:
 - Analog and Verilog simulated together use typical gate delays, not the delays of the finished layout.
 - Analog blocks take their supply through signal wires from analog pads, or through the wide wire of a direct pin; a
   proper analog supply network is still to come.
-- Direct pins were built on one example with two pins and 2 µm wires. Wider wires (up to 10 µm) and more pins were
-  drawn and passed the power grid and the placement on a larger chip, but that chip was not built to the end.
+- Direct pins were built on one example with two pins and 2 µm wires. Wider wires (10 µm) and more pins were drawn on
+  the power grid of a larger chip, but that chip was not built to the end.
 - Routing a full chip with more than ten thousand cells can take more than an hour.
 - Gates that connect only to capacitors can raise antenna flags inside some blocks; protection diodes are not yet
   added for you.

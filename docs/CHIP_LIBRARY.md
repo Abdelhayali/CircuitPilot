@@ -8,7 +8,7 @@
   generic gates before mapping to a process.
 - ARM processors are not included: they need a licence from Arm. The RISC-V processor does the same job, and the APB and AHB
   blocks connect your logic to an Arm core you have licensed.
-- Not checked yet: silicon. The analog figures are for the typical corner before layout; run the other corners for your design.
+- Not checked yet: silicon. The analog figures are for the typical corner before layout; a table further down shows the wiring, the corners and random samples.
 
 ## Analog blocks
 
@@ -103,6 +103,75 @@
 | `lvl_up` | Level shifter, 1.2 V to 3.3 V (Cross-coupled, thick oxide) | v hi 3.3, v lo 0, rise 0.406 ns, fall 0.754 ns | clean, 58 × 37 µm |
 | `tx_driver` | Electrode driver, 140 MHz (Tapered inverters with enable) | swing 1.22 V, rise 136 ps, v offpp 0, power 2.42 mW | clean, 108 × 60 µm |
 | `ook_tx140` | On-off keying transmitter, 140 MHz (Oscillator, switch and driver in one block) | swing 1.21 V, f 137 MHz, v offpp 0, power 1.19 mW | clean, 148 × 104 µm |
+
+<!-- checks -->
+## With the wiring, at the corners, with random differences
+
+The tables above are for the typical corner without the wires. This one shows how much margin the start circuits have:
+
+- **With the wiring:** all targets again, with the resistance and capacitance of the wires in the layout.
+- **Corners:** the circuit without wires at 21 combinations of process corner, -20 to 85 °C and supply ±10 %. The number says how
+  many of them meet every target.
+- **Random samples:** 40 circuits with random differences between the transistors. The number is how many meet every target.
+- A run without a value counts as a miss. "Not finished" means that the simulation reached its time limit: nothing is known then.
+
+32 of 50 blocks meet all targets with their wiring, and 10 meet them at all 21 corners. **The blocks are start circuits, not
+finished ones.** Run **Auto-size** and these checks for your own targets before you use a block in a chip.
+
+| Id | With the wiring | Corners | Random samples |
+|---|---|---|---|
+| `comp` | pass | 19 of 21 | 32 of 40 |
+| `env_det` | pass | 21 of 21 | 40 of 40 |
+| `rx_amp` | misses f lp | 19 of 21 | 40 of 40 |
+| `ramp_adc` | pass | 11 of 21 | 2 of 40 |
+| `ota_5t` | pass | 15 of 21 | 40 of 40 |
+| `ota_mirror` | pass | 18 of 21 | 37 of 40 |
+| `ota_tele` | pass | 11 of 21 | 19 of 40 |
+| `ota_folded` | pass | 19 of 21 | 32 of 40 |
+| `opamp_miller` | pass | 16 of 21 | 39 of 40 |
+| `opamp_ab` | misses slew | 12 of 21 | 19 of 40 |
+| `ota_fd` | pass | 11 of 21 | 39 of 40 |
+| `preamp_140` | misses f lp, noise | 10 of 21 | 37 of 40 |
+| `lna_inv` | misses s11, nf | 13 of 21 | 38 of 40 |
+| `tia` | pass | 19 of 21 | 40 of 40 |
+| `pga` | pass | 21 of 21 | 32 of 40 |
+| `lim_amp` | misses bw | 19 of 21 | 38 of 40 |
+| `buf_sf` | pass | 21 of 21 | 40 of 40 |
+| `comp_strongarm` | misses delay, energy, offset | 19 of 21 | not finished |
+| `comp_dtail` | misses offset, delay, energy | 12 of 21 | not finished |
+| `comp_2stage` | pass | 21 of 21 | 22 of 40 |
+| `comp_az` | misses offset | 11 of 21 | 32 of 40 |
+| `schmitt` | pass | 21 of 21 | 40 of 40 |
+| `env_sf140` | misses env | 21 of 21 | 40 of 40 |
+| `env_fw` | pass | 21 of 21 | 40 of 40 |
+| `env_sq` | pass | 20 of 21 | 39 of 40 |
+| `peak_det` | pass | 10 of 21 | 29 of 40 |
+| `rssi` | misses slope, range | 21 of 21 | not finished |
+| `ook_rx` | pass | 11 of 21 | 32 of 40 |
+| `ref_iptat` | pass | 1 of 21 | 16 of 40 |
+| `vref_sum` | pass | 1 of 21 | 7 of 40 |
+| `vref_2t` | pass | 7 of 21 | 16 of 40 |
+| `ldo` | misses load, step | 19 of 21 | 40 of 40 |
+| `por` | pass | 21 of 21 | 40 of 40 |
+| `vcm_buf` | pass | 1 of 21 | 40 of 40 |
+| `vco_ring` | misses f2, kvco | 6 of 21 | 20 of 40 |
+| `dco_ring` | not finished | 8 of 21 | not finished |
+| `osc_relax` | pass | 15 of 21 | 36 of 40 |
+| `osc_xtal` | pass | 19 of 21 | not finished |
+| `sar6` | not finished | not finished | not finished |
+| `sar8` | misses cerr1, cerr2, cerr3 and 4 more | 20 of 21 | not finished |
+| `flash3` | not finished | not finished | not finished |
+| `sdm1` | misses code | 0 of 21 | not finished |
+| `dac_r2r` | pass | 11 of 21 | 21 of 40 |
+| `dac_isteer` | pass | 13 of 21 | 33 of 40 |
+| `lpf_gmc` | pass | 11 of 21 | 33 of 40 |
+| `mixer_gilbert` | pass | 21 of 21 | 40 of 40 |
+| `sample_hold` | pass | 7 of 21 | 26 of 40 |
+| `lvl_up` | pass | 11 of 21 | 40 of 40 |
+| `tx_driver` | pass | 11 of 21 | 40 of 40 |
+| `ook_tx140` | misses swing, f, power | 3 of 21 | not finished |
+
+<!-- /checks -->
 
 ## Digital blocks
 

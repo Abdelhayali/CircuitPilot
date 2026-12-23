@@ -550,7 +550,7 @@ async function chipJob(id, waitS = 0) {
   if (j.state === 'done') {
     Object.assign(out, { cells: s.cells, cell_area_um2: s.cellArea, die_um: s.w ? [+s.w.toFixed(2), +s.h.toFixed(2)] : null, pads: j.pads || undefined, fastest_clock_MHz: s.fmax ? +s.fmax.toFixed(1) : null, setup_slack_ns: s.setup, hold_slack_ns: s.hold, power_W: s.power, wire_length_um: s.wire,
       checks: Object.fromEntries([['magic_drc', s.drc], ['klayout_drc', s.kdrc], ['routing', s.routeDrc], ['lvs', s.lvs], ['antenna', s.antenna], ['klayout_antenna', s.kantenna], ['density', s.density], ['xor', s.xor], ['setup_paths', s.setupViol], ['hold_paths', s.holdViol]].filter(c => c[1] != null)),
-      clean: j.to ? undefined : s.clean, problems: s.problems, cells_used: j.cells, warnings: (j.warnings || []).slice(0, 8) });
+      clean: j.to ? undefined : s.clean, problems: s.problems, cells_used: j.cells, warnings: (j.warnings || []).slice(0, 8), direct_pins: j.direct || undefined });
     out.files = {};
     for (const k of j.files || []) { try { out.files[k] = (await chipApi('file', { id, kind: k, path_only: true })).path; } catch { } }
   } else Object.assign(out, { step: j.step, error: String(j.error || '').slice(-3000), log: String(j.log || '').slice(-1500) });

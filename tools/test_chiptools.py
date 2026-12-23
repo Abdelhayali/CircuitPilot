@@ -463,6 +463,55 @@ os.makedirs(os.path.join(c.BLOCKS, "amp"), exist_ok=True); open(os.path.join(c.B
 c.keep_check(NL, "amp", "wired", {"all_pass": True}); ok(c._checks("amp").get("wired", {}).get("all_pass") is True, "a passed check is kept with the block")
 c.keep_check(NL.replace("w=1u", "w=5u"), "amp", "wired", {"all_pass": False}); ok(c._checks("amp")["wired"]["all_pass"] is True, "a run of another netlist does not change it")
 
+# --- wide wires from the "direct" pads to the analog blocks
+import chipdirect as D
+ok(c.direct_nets(".vdd(vdd_PAD), .out(out_PAD), .in(in_core), .pad(clk_PAD)") == ["vdd_PAD", "out_PAD"], "direct pins are found in the top level")
+area, pad1, pad2, blk, other = (0, 0, 800, 800), (300, 620, 380, 800), (420, 620, 500, 800), (300, 200, 400, 300), (250, 380, 560, 480)
+nets_ = {"vdd": {"pads": [((326, 620, 351, 620.3), "S")], "pins": [((310, 299, 316, 300), "N", "amp")]}, "gnd": {"pads": [((446, 620, 471, 620.3), "S")], "pins": [((320, 299, 320.3, 300), "N", "amp"), ((330, 200, 330.3, 201), "S", "amp")]}}
+pl = D.plan(area, [pad1, pad2, blk, other], nets_)
+ok(pl["vdd"]["width"] == 10 and pl["gnd"]["width"] == 2, "the width follows the pin of the block, 2 to 10 um")
+def hit(a, b, d=0.0):
+    return a[0] < b[2] + d and b[0] < a[2] + d and a[1] < b[3] + d and b[1] < a[3] + d
+ok(not any(hit(m[1], other, 0.9) for r in pl.values() for m in r["metal"]) and not any(hit(m[1], q, 0) for r in pl.values() for m in r["metal"][len(nets_):] for q in (pad1, pad2)), "the wires go around the other block")
+ok(not any(p[0] == q[0] and hit(p[1], q[1], 0.5) for p in pl["vdd"]["metal"] for q in pl["gnd"]["metal"]), "two nets never touch on one layer")
+def joined(r):
+    parts = [m for m in r["metal"]]; seen, todo = {0}, [0]
+    while todo:
+        i = todo.pop()
+        for j, m in enumerate(parts):
+            if j in seen or not hit(parts[i][1], m[1], 1e-6): continue
+            if parts[i][0] == m[0] or any(hit(parts[i][1], (v[0], v[1], v[0], v[1])) and hit(m[1], (v[0], v[1], v[0], v[1])) for v in r["vias"]): seen.add(j); todo.append(j)
+    return len(seen) == len(parts)
+ok(joined(pl["vdd"]) and joined(pl["gnd"]), "every net is one piece from the pad to all its pins")
+# the via stacks of the power grid: a column of them on both layers from top to bottom of the core; only the ring gap (y under 100) is free
+col = [(l, (590.0, float(y), 592.2, y + 0.44)) for l in (0, 1) for y in range(100, 800, 4)]
+far = {"sig": {"pads": [((726, 620, 751, 620.3), "S")], "pins": [((310, 299, 310.3, 300), "N", "amp")]}}
+pg = D.plan(area, [pad1, pad2, blk, (700, 620, 780, 800)], far, shapes=col)["sig"]
+ok(min(m[1][1] for m in pg["metal"]) < 100 and not any(hit(m[1], c[1], 0.9) for m in pg["metal"] for c in col if c[0] == m[0]), "a wire crosses a power strap only where there are no rows")
+tight = [(l, b) for l in (0, 1) for b in ((0.0, 450.0, 330.0, 451.0), (339.0, 450.0, 800.0, 451.0))]        # a wall with a gap of 9 um
+pt = D.plan(area, [pad1, pad2, blk], {"vdd": nets_["vdd"]}, shapes=tight)["vdd"]
+ok(pt["wanted"] == 10 and pt["width"] == 6 and joined(pt), f"no room for the wide wire: a {pt['width']:g} um wire is drawn instead")
+try:
+    D.plan(area, [pad1, pad2, blk], {"vdd": nets_["vdd"]}, shapes=[(0, (309.0, 305.0, 317.0, 305.5))]); ok(False, "a pin under a strap")
+except ValueError as e:
+    ok("via stack of the power grid" in str(e) and "move the block" in str(e), "a pin under a via stack is reported: " + str(e)[:110])
+try:
+    D.plan(area, [pad1, pad2, blk, (0, 330, 800, 580)], nets_); ok(False, "a closed way")
+except ValueError as e:
+    ok("no room" in str(e) and "larger die" in str(e), "a closed way is reported with what to do")
+chipd = dict(chip, verilog=chip["verilog"] + "\n t i_core (.avdd(avdd_PAD), .clk(clk_core));")
+cfgd = c._config({"top": "t", "pdk": "ihp-sg13g2", "chip": chipd, "extra": {"MACROS": {"amp": {"gds": ["/blocks/amp/amp.gds"], "lef": ["/blocks/amp/amp.lef"], "instances": {"i_core.u": {"location": [500, 500], "orientation": "N"}}}}}}, ["t.v"])[1]
+sub = cfgd["meta"]["substituting_steps"]
+ok(cfgd["CP_DIRECT_NETS"] == ["avdd_PAD"] and sub["+OpenROAD.GeneratePDN"] == "CircuitPilot.DirectWires", "a chip with direct pins draws their wires right after the power grid")
+ok(cfgd["MACROS"]["amp"]["instances"]["i_core.u"]["location"] == [500.16, 498.96], "a block is moved onto the cell rows: " + str(cfgd["MACROS"]["amp"]["instances"]["i_core.u"]["location"]))
+ok(sub["OpenROAD.GlobalPlacement"] == "CircuitPilot.GlobalPlacement" and "amp" in cfgd["IGNORE_DISCONNECTED_MODULES"], "a chip with analog blocks spreads the logic over the free space")
+plain = c._config({"top": "t", "pdk": "ihp-sg13g2", "chip": chip}, ["t.v"])[1]
+ok("CP_DIRECT_NETS" not in plain and not any("CircuitPilot" in str(v) for v in plain["meta"]["substituting_steps"].values()), "a chip without them is built as before")
+rd = os.path.join(tmp, "run", "23-circuitpilot-directwires"); os.makedirs(rd); open(os.path.join(rd, "direct.json"), "w").write('{"avdd_PAD": {"width_um": 2.0, "length_um": 900, "ohm": 39.6}}')
+ok(c.direct_report(os.path.join(tmp, "run")) == {"avdd": {"width_um": 2.0, "length_um": 900, "ohm": 39.6}} and c.direct_report(tmp) is None, "the wires of the direct pins come back with the build")
+ok("CircuitPilot.DirectWires" in c._plugin_text() and "CircuitPilot.GlobalPlacement" in c._plugin_text() and "\r" not in c._plugin_text(), "the two steps go into the build as one file")
+ok(D.cuts(10)[0] == 19 and D.cuts(0.3)[0] == 1 and abs(D.cuts(0.3)[1] - 0.055) < 1e-9, "via cuts fill the crossing")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

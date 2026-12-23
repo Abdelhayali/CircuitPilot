@@ -531,7 +531,7 @@ l.write(sys.argv[2])
 print("bond pad", top.name, top.dbbox())
 """
 # what a full chip needs per process: the pad library, the bond pad and how it is made
-CHIP = {"ihp-sg13g2": {"pad": "sg13g2_io", "bond": "bondpad_70x70", "size": 70,
+CHIP = {"ihp-sg13g2": {"pad": "sg13g2_io", "bond": "bondpad_70x70", "size": 70, "site": (0.48, 3.78),     # um: one cell site
                        "layers": ["Metal2", "Metal3", "Metal4", "Metal5", "TopMetal1", "TopMetal2"],
                        "make": "export KLAYOUT_HOME=/pdk/ihp-sg13g2/libs.tech/klayout; klayout -n sg13g2 -zz "
                                "-r /pdk/ihp-sg13g2/libs.tech/klayout/tech/scripts/bondpad.py -rd diameter=70.0 -rd shape=square "
@@ -571,6 +571,22 @@ def _folder(b):
     if not os.path.isdir(p):
         raise ValueError(f"the files folder does not exist on this PC: {p}")
     return p
+
+
+def _plugin_text():
+    """chipdirect.py as text: its steps run inside the flow's Linux, so every build that needs them gets the file"""
+    import sys
+    for base in (os.path.dirname(os.path.abspath(__file__)), getattr(sys, "_MEIPASS", "")):
+        p = os.path.join(base, "chipdirect.py") if base else ""
+        if p and os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                return f.read().replace("\r\n", "\n")
+    raise ValueError("chipdirect.py is missing next to chiptools.py: install CircuitPilot again")
+
+
+def direct_nets(verilog):
+    """the pad nets that the generated top level hands straight to the design ("direct" pins)"""
+    return list(dict.fromkeys(n + "_PAD" for n in re.findall(r"\.([A-Za-z_]\w*)\(\1_PAD\)", str(verilog or ""))))
 
 
 def _config(b, names):
@@ -638,6 +654,10 @@ def _config(b, names):
             # Magic's rule check takes very long on pad cells (over an hour on a small chip) and is not the foundry's deck:
             # KLayout DRC is. It runs only when asked for.
             cfg["meta"]["substituting_steps"].update({"Magic.DRC": None, "Checker.MagicDRC": None})
+    direct = direct_nets(chip.get("verilog")) if chip else []
+    if direct:                                       # pads without the series resistor: wide wires straight to the analog blocks
+        cfg["CP_DIRECT_NETS"] = direct
+        cfg["meta"]["substituting_steps"]["+OpenROAD.GeneratePDN"] = "CircuitPilot.DirectWires"     # right after the power grid, around it
     extra = b.get("extra")
     if isinstance(extra, dict):     # advanced: any LibreLane variable (own cells, IO, seal ring script ...)
         for k, v in extra.items():
@@ -647,6 +667,14 @@ def _config(b, names):
     mine = [n for n, m in (cfg.get("MACROS") or {}).items() if isinstance(m, dict) and any(str(g).startswith("/blocks/") for g in m.get("gds") or [])]
     if mine:
         cfg["IGNORE_DISCONNECTED_MODULES"] = list(dict.fromkeys(list(cfg.get("IGNORE_DISCONNECTED_MODULES") or []) + mine))
+        if chip:                                     # the logic spreads over the space that the blocks leave free
+            cfg["meta"]["substituting_steps"]["OpenROAD.GlobalPlacement"] = "CircuitPilot.GlobalPlacement"
+            sx, sy = CHIP[pdk]["site"]               # a block starts on a cell row: the placer then accepts wires next to it
+            for n in mine:
+                for inst in (cfg["MACROS"][n].get("instances") or {}).values():
+                    loc = inst.get("location") if isinstance(inst, dict) else None
+                    if isinstance(loc, list) and len(loc) == 2 and all(isinstance(v, (int, float)) for v in loc):
+                        inst["location"] = [round(round(loc[0] / sx) * sx, 3), round(round(loc[1] / sy) * sy, 3)]
     return pdk, cfg
 
 
@@ -708,6 +736,10 @@ def build(b):
                 with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as f:
                     f.write(t)
             prelude = c["make"] + " && "
+            if "CircuitPilot." in json.dumps(cfg["meta"]):
+                with open(os.path.join(d, "ip", "librelane_plugin_circuitpilot.py"), "w", encoding="utf-8", newline="\n") as g:
+                    g.write(_plugin_text())
+                prelude += "export PYTHONPATH=/work/ip && "
         with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=1)
         to = b.get("to") if b.get("to") in STOP_AT else ""
@@ -880,7 +912,20 @@ def job(b):
         if "def" in files and out.get("full"):
             out["bond"] = bond_pads(_read(_find(jid, "def"), "") or "")
         out["warnings"] = [l for l in (_read(os.path.join(d, "runs", "run", "warning.log"), "") or "").splitlines() if l.strip()][:40]
+        out["direct"] = direct_report(os.path.join(d, "runs", "run"))
     return out
+
+
+def direct_report(run):
+    """the wide wires of the "direct" pads of a build: {pin: {width_um, length_um, ohm}}, or None"""
+    try:
+        for n in sorted(os.listdir(run)):
+            if n.endswith("circuitpilot-directwires"):
+                r = json.loads(_read(os.path.join(run, n, "direct.json"), "") or "{}")
+                return {re.sub(r"_PAD(?=$|\[)", "", k): v for k, v in r.items()} or None
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def file(b):

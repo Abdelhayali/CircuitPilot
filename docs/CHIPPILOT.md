@@ -158,6 +158,18 @@ An `inout` port of the chip becomes an analog pad with about 0.5 kΩ of protecti
 `direct` in the comment behind the port for supplies, grounds and strong drivers of analog blocks:
 `inout wire avdd, // direct: supply of the amplifier, 1.2 V`.
 
+A direct pin gets its own wide wire from the bond pad to the block. The build draws it on Metal3 and Metal4 right after the
+power grid: twice as wide as the pin of the block (2 to 10 µm), around the other blocks and the via stacks of the grid. Where
+the wide wire has no room, a narrower one is drawn. The result lists every direct pin with the width, length and resistance
+of its wire. For less resistance, make the pin of the block wider with `* wide:` and put the block near its pad. A direct pin
+can go to analog blocks only, not to logic. If the build says that a via stack of the power grid is in the way at a pin, move
+the block by 10 µm.
+
+A block of a full chip starts on a cell row: the build moves it by up to 2 µm for this.
+
+In a chip with analog blocks, the logic is spread over the space that the blocks leave free. (LibreLane alone counts the
+blocks as cells and packs the logic so tightly that routing takes hours.)
+
 ### With the wiring of the layout
 
 After **Make the layout**, press **Simulate with the wiring**. ChipPilot measures the resistance and capacitance of every wire
@@ -313,8 +325,11 @@ Not yet:
 - The wires between the blocks and the pads of a full chip are not in the analog simulation.
 - Analog blocks are black boxes in the chip-level LVS.
 - Analog and Verilog simulated together use typical gate delays, not the delays of the finished layout.
-- Analog blocks take their supply through signal wires from analog pads; a proper analog supply network is still to
-  come.
+- Analog blocks take their supply through signal wires from analog pads, or through the wide wire of a direct pin; a
+  proper analog supply network is still to come.
+- Direct pins: on the ECG-to-UART example with two direct supply pins, the power grid, the wide wires and the placement
+  went through. DRC and LVS of a chip with direct pins are not confirmed yet.
+- Routing a full chip with more than ten thousand cells can take more than an hour.
 - Gates that connect only to capacitors can raise antenna flags inside some blocks; protection diodes are not yet
   added for you.
 - Placement does not yet take device matching into account.

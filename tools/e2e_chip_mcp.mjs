@@ -9,7 +9,7 @@ const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-chipmcp-')), sleep = ms => new Promise(r => setTimeout(r, ms)), kids = [];
 let failed = 0, passed = 0;
 const ok = (c, what) => { if (c) { passed++; console.log('  ok   ' + what); } else { failed++; console.log('  FAIL ' + what); } };
-const port = 6600 + Math.floor(Math.random() * 200), mport = port + 1000, env = Object.assign({}, process.env, { CP_DATA_DIR: tmp, CP_PASSWORD: '', CP_URL: 'http://127.0.0.1:' + port, CP_PROJECT: '', CP_APP_EXE: '' });
+const port = 6700 + Math.floor(Math.random() * 200), mport = port + 1000, env = Object.assign({}, process.env, { CP_DATA_DIR: tmp, CP_PASSWORD: '', CP_URL: 'http://127.0.0.1:' + port, CP_PROJECT: '', CP_APP_EXE: '' });
 kids.push(spawn('python', ['server.py', String(port)], { cwd: root, env, stdio: 'ignore' }));
 for (let i = 0; i < 80; i++) { try { if ((await fetch(env.CP_URL + '/api/projects')).ok) break; } catch (e) { } await sleep(250); }
 kids.push(spawn('node', ['mcp/circuitpilot-mcp.mjs', '--http', String(mport)], { cwd: root, env, stdio: 'ignore' }));

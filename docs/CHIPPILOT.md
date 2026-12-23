@@ -154,6 +154,45 @@ Two comment lines in the netlist steer the layout:
 - `rows` gives the devices of each row, bottom row first. Use one row per stage in an amplifier with much gain, so that the
   output does not couple back into the input, and short rows for the nodes of a fast oscillator.
 
+### The floor plan editor
+
+**Analog → Floor plan → Open the floor plan** shows every device at its real size, with the wires as they will be drawn. It
+takes a few seconds and needs no layout. The size, area and length of the signal wires follow while you work.
+
+- **Drag** a device to another place in its row, into another row, or between two rows for a new row. **Undo** takes it back.
+- **Click** a device or a wire: its net lights up, the netlist jumps to its line, and the schematic marks it.
+- **Matching.** Input pairs, cross-coupled pairs, current mirrors and equal resistors or capacitors are found from the netlist.
+  Each group says whether its devices have a common centre, or what is wrong. **Interleave** orders the units A B B A. A pair
+  with an even number of fingers is split into two units for this; the circuit stays the same. **Add dummies** puts an unused
+  device at each end, so that the last real device has the same neighbour as the others.
+- **Auto floor plan** interleaves the groups, puts unused devices around input pairs, and looks for short wires and a small area.
+- **Second opinion** sends the netlist, the floor plan and the results to your AI model in a new request, with the task to review
+  the work of somebody else. **Layout rules** are your own rules for the assistant and the reviewer.
+- **Draw this floor plan** makes the GDS and runs DRC and LVS. DRC violations are marked in the floor plan.
+
+The same as text: a row `%xm1 xm1.1 xm2.1 xm2.2 xm1.2 %xm1` names single units (`xm1.2`) and unused copies (`%xm1`), and the
+comment line `* split: XM1=2 XM2=2` in the netlist splits devices.
+
+The editor cannot rotate or mirror a device or place it freely: the generator draws rows with a wiring channel above each.
+The idea of this workbench comes from [Virtuoso Floorplan](https://github.com/BlackieOnly/virtuoso-floorplan) (Sining Pan Group,
+Tsinghua University, MIT licence); the code is our own.
+
+### Export to Cadence Virtuoso
+
+**Analog → Export to Cadence Virtuoso** gives a zip file for a block. Type the name of your library and of the device library of
+your PDK, as the Library Manager shows them.
+
+| File | What it is for |
+|---|---|
+| `<block>_schematic.il` | builds the schematic with the symbols of your PDK, a net name on every terminal |
+| `<block>.gds`, `.lef` | the finished layout with all wires (after **Make the layout**), for File → Import → Stream |
+| `<block>_floorplan.il` | places the PCells of your PDK like the floor plan, with nets, pins and outline, to wire in Layout XL |
+| `<block>.cdl` | the netlist for LVS |
+| `README.txt` | what to type, step by step |
+
+The scripts make new cellviews only and stop when one exists already. Names of cells and parameters stand at the top of each
+script. The scripts were tested against an imitation of the Virtuoso database, **not inside Virtuoso**.
+
 An `inout` port of the chip becomes an analog pad with about 0.5 kΩ of protection resistance in series. Write the word
 `direct` in the comment behind the port for supplies, grounds and strong drivers of analog blocks:
 `inout wire avdd, // direct: supply of the amplifier, 1.2 V`.
@@ -278,7 +317,9 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 | `chip_analog_get`, `chip_analog_set` | Read or write the netlist, sizes, conditions, targets, tests, process and template |
 | `chip_analog_sim` | Simulate the block and return measures with pass or fail |
 | `chip_analog_tune` | Size the block automatically until its targets pass |
+| `chip_analog_floorplan` | Size, wire length and matching of a floor plan without drawing it; `auto: true` finds one |
 | `chip_analog_layout` | Make the block layout with DRC and LVS |
+| `chip_analog_virtuoso` | Write the files for Cadence Virtuoso into a folder |
 | `chip_to_board` | Put the finished chip into the schematic with the parts around it |
 | `chip_datasheet` | Write the datasheet of the chip |
 | `chip_analog_spread` | Corners or Monte Carlo of the analog block, with the yield |
@@ -335,7 +376,7 @@ Not yet:
 - Routing a full chip with more than ten thousand cells can take more than an hour.
 - Gates that connect only to capacitors can raise antenna flags inside some blocks; protection diodes are not yet
   added for you.
-- Placement does not yet take device matching into account.
+- The matching check looks at order, common centre and end devices. It does not calculate the offset that is left.
 - The Calibre runner has not yet been run against a real Calibre, and rule-drawn layouts have so far been proven only
   on IHP.
 

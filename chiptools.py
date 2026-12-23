@@ -2459,36 +2459,189 @@ def _checks(name):
 def floor_plan(netlist):
     """what the netlist says about its layout, in comments:
       * rows: XC1 XM1 XM2 | XC2 XM3 XM4        devices of a row, left to right, bottom row first; devices that are not named are placed by the program
+      * rows: %XM1 XM1.1 XM2.1 XM2.2 XM1.2 %XM1    XM1.2 is the second unit of XM1 (m=2), %XM1 an unused copy of it at the end of the row
+      * split: XM1=2 XM2=2                     draws a device with 4 fingers as 2 units of 2 fingers, so that a pair can be interleaved
       * wide: vdd=4u vss=4u out=3u             nets that carry current get wider wires with more vias"""
-    rows, wide = [], {}
+    rows, wide, split = [], {}, {}
     for l in str(netlist).splitlines():
-        m = re.match(r"\s*\*+\s*(rows|wide)\s*:\s*(.*)$", l, re.I)
-        if m and m.group(1).lower() == "rows":
+        m = re.match(r"\s*\*+\s*(rows|wide|split)\s*:\s*(.*)$", l, re.I)
+        what = m.group(1).lower() if m else ""
+        if what == "rows":
             rows += [r.split() for r in m.group(2).split("|") if r.split()]
-        elif m:
+        elif what == "wide":
             wide.update({k.lower(): float(v) for k, v in re.findall(r"([\w.]+)\s*=\s*(\d*\.?\d+)\s*u?m?\b", m.group(2))})
-    return {"rows": rows, "wide": wide}
+        elif what == "split":
+            split.update({k.lower(): int(v) for k, v in re.findall(r"([\w.]+)\s*=\s*(\d+)", m.group(2))})
+    return dict({"rows": rows, "wide": wide}, **({"split": split} if split else {}))
 
 
-def layout(b):
-    """netlist -> GDS, LEF, picture; DRC and LVS with the IHP decks. One at a time; about two minutes."""
+def split_netlist(netlist, split, proc=None):
+    """the netlist with devices drawn as several equal units: width and fingers divided, multiplier multiplied. The circuit stays the same."""
+    split = {k.lower(): int(v) for k, v in (split or {}).items() if int(v) > 1}
+    if not split:
+        return netlist
+    proc, params, out, seen = proc or cproc.IHP, spice_params(netlist), [], set()
+    for l in spice_lines(netlist):
+        name, k = l.split()[0], split.get(l.split()[0])
+        if not k:
+            out.append(l)
+            continue
+        kind = [x for x in l.split()[1:] if "=" not in x][-1:]
+        dev = cproc.device(proc, kind[0]) if kind else None
+        if not dev or dev.get("type") not in ("nmos", "pmos"):
+            raise ValueError(f"{name} is not a transistor: only transistors can be split into units (give a capacitor or resistor a multiplier instead)")
+        pm = dev.get("params") or {}
+        kv = {q.lower(): v for q, v in re.findall(r"([A-Za-z_]\w*)\s*=\s*('[^']*'|\{[^}]*\}|\S+)", l)}
+        w, ng, m = (str(pm.get(q) or "").lower() for q in ("w", "fingers", "mult"))
+        fingers = int(round(spice_eval(kv[ng], params))) if ng in kv else 1
+        mult = int(round(spice_eval(kv[m], params))) if m in kv else 1
+        if fingers % k:
+            raise ValueError(f"{name} has {fingers} finger(s): it cannot be split into {k} equal units. Give it a number of fingers that {k} divides.")
+        if not ng or not m:
+            raise ValueError(f"the process has no name for the {'fingers' if not ng else 'multiplier'} of {kind[0]}")
+        width = spice_eval(kv[w], params) / k
+
+        def put(text, key, val):
+            pat = r"(?i)(?<![\w])" + re.escape(key) + r"\s*=\s*('[^']*'|\{[^}]*\}|\S+)"
+            return re.sub(pat, lambda _: f"{key}={val}", text) if re.search(pat, text) else text + f" {key}={val}"
+        out.append(put(put(put(l, w, "%.6gu" % (width * 1e6)), ng, fingers // k), m, mult * k))
+        seen.add(name)
+    lost = sorted(set(split) - seen)
+    if lost:
+        raise ValueError("split names a device that is not in the netlist: " + ", ".join(lost))
+    notes = [l for l in str(netlist).replace("\r", "").split("\n") if l.lstrip().startswith("*")]       # "* digital:" and the like
+    return "\n".join(notes + out) + "\n"
+
+
+def _floor_spec(b):
+    """netlist and floor plan -> (process, flat netlist, netlist with the split devices, what the generator draws)"""
     netlist = str(b.get("netlist") or "")
     if not netlist.strip() or len(netlist) > MAX_NETLIST:
         raise ValueError("no netlist to draw" if not netlist.strip() else "the netlist is too large for this tool")
     proc = cproc.get(DATA, b.get("process"))
-    gen = (proc.get("layout") or {}).get("generator")
-    if gen not in ("ihp-pcells", "rules"):
+    if (proc.get("layout") or {}).get("generator") not in ("ihp-pcells", "rules"):
         raise ValueError(f"the process {proc['id']} has no layout generator yet: its profile needs layout.generator")
-    f = analog_flatten(netlist, b.get("top"), proc)
+    plan = floor_plan(netlist)
+    split = b["split"] if isinstance(b.get("split"), dict) else plan.get("split")
+    drawn = split_netlist(netlist, split, proc)
+    f = analog_flatten(drawn, b.get("top"), proc)
     if f["problems"]:
         raise ValueError(" ".join(f["problems"]))
     if not re.fullmatch(r"[a-z_]\w{0,40}", f["top"]):
         raise ValueError("the block's name must be a plain word")
+    rows = [[str(n) for n in r] for r in b["rows"] if isinstance(r, list)] if isinstance(b.get("rows"), list) else plan["rows"]
+    # %xm1: an unused copy of one unit of xm1, all its pins on its body, so that the last real device sees the same neighbour as the others
+    by, n = {d["name"]: d for d in f["devices"]}, 0
+    for r in rows:
+        for i, t in enumerate(r):
+            if t[:1] != "%":
+                continue
+            of = t[1:].lower().partition(".")[0]
+            d = by.get(of)
+            if not d:
+                raise ValueError("the floor plan names a device that is not in the netlist: " + t)
+            if d["type"] not in ("nmos", "pmos"):
+                raise ValueError(f"{t}: unused copies are drawn for transistors only")
+            n += 1
+            name = f"xdum{n}"
+            while name in by:
+                n += 1
+                name = f"xdum{n}"
+            f["devices"].append(dict(d, name=name, m=1, dummy=of, nets={k: d["nets"]["b"] for k in d["nets"]}))
+            r[i] = name
+    spec = {"top": f["top"], "pins": f["pins"], "devices": [dict(x, pcell=(cproc.device(proc, x["kind"]) or {}).get("pcell"), draw=(cproc.device(proc, x["kind"]) or {}).get("draw")) for x in f["devices"]]}
+    nodraw = sorted({x["kind"] for x in spec["devices"] if not x["pcell"] and not x["draw"]})
+    if nodraw:
+        raise ValueError(f"the profile of {proc['id']} does not say how to draw: " + ", ".join(nodraw) + " (devices.<name>.draw)")
+    if isinstance((proc.get("layout") or {}).get("layers"), dict) or isinstance((proc.get("layout") or {}).get("rules"), dict):
+        spec["tech"] = {"layers": (proc.get("layout") or {}).get("layers") or {}, "rules": (proc.get("layout") or {}).get("rules") or {}}
+    if rows:
+        spec["rows"] = rows
+    if plan["wide"]:
+        spec["wide"] = plan["wide"]
+    if b.get("gap"):
+        spec["gap"] = max(3.0, min(50.0, float(b["gap"])))
+    return proc, f, drawn, spec
+
+
+def _drawn_info(d, name):
+    """what the generator wrote about its drawing, or the reason why there is none"""
+    try:
+        info = json.loads(_read(os.path.join(d, "info.json"), "") or "")
+    except ValueError:
+        info = None
+    if info and os.path.exists(os.path.join(d, name + ".gds")):
+        return info, ""
+    log = _plain(_read(os.path.join(d, "gen.log"), "") or "")
+    why = next((l.strip() for l in reversed(log.splitlines()) if "Error" in l or "error" in l), log.strip()[-300:] or "no layout was written")
+    return None, "The layout could not be drawn: " + re.sub(r"^.*?(RuntimeError|ValueError|Error):\s*", "", why)[:400]
+
+
+def _tools_ready():
     e = _engine(True)
     if not e["ready"]:
         raise ValueError("the chip tools are not set up yet: press Set up first")
     if not e["analog"]:
         raise ValueError("the analog tools are not added yet: press Add the analog tools first")
+
+
+def floor(b):
+    """the floor plan without the checks, a few seconds: the real size and pin places of every device, for the floor plan editor.
+    Nothing of a finished block is touched."""
+    proc, f, _drawn, spec = _floor_spec(b)
+    _tools_ready()
+    if not _layout_lock.acquire(blocking=False):
+        raise ValueError("a layout is already being made")
+    try:
+        import chiplayout
+        d = os.path.join(DATA, "chip", "floor")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        for n, t in (("gen.py", chiplayout.GEN), ("spec.json", json.dumps(spec))):
+            with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(t)
+        cmd = f"export KLAYOUT_PATH={KL}; klayout -zz -r gen.py -rd spec=spec.json -rd out={f['top']}.gds -rd info=info.json > gen.log 2>&1; true"
+        try:
+            subprocess.run(_argv("cp-chip-layout", {"/work": d}, "/work", cmd, ANALOG_IMAGE), capture_output=True, timeout=180, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+        except subprocess.TimeoutExpired:
+            if _engine()["how"] == "docker":
+                _call(["kill", "cp-chip-layout"], 10)
+            raise ValueError("the devices could not be measured in time")
+        info, why = _drawn_info(d, f["top"])
+        if not info:
+            raise ValueError(why)
+        return {"ok": True, "name": f["top"], "floor": floor_view(info, f)}
+    finally:
+        _layout_lock.release()
+
+
+def virtuoso(b):
+    """the devices of a block for the export to Cadence Virtuoso (js/chipvirtuoso.js), with split and unused devices when the process has a floor plan"""
+    proc = cproc.get(DATA, b.get("process"))
+    if (proc.get("layout") or {}).get("generator") in ("ihp-pcells", "rules"):
+        f = _floor_spec(b)[1]
+    else:
+        f = analog_flatten(str(b.get("netlist") or ""), b.get("top"), proc)
+        if f["problems"]:
+            raise ValueError(" ".join(f["problems"]))
+    out = []
+    for d in f["devices"]:
+        dev = cproc.device(proc, d["kind"]) or {}
+        out.append(dict({k: d.get(k) for k in ("name", "kind", "type", "nets", "w", "l", "ng", "m", "b", "dummy") if d.get(k) is not None}, cell=dev.get("pcell") or d["kind"], param=dev.get("params") or {}))
+    return {"top": f["top"], "pins": f["pins"], "digital": f["digital"], "devices": out, "cdl": analog_cdl(f, proc), "process": proc.get("name") or proc["id"], "library": "SG13_dev" if proc.get("builtin") else ""}
+
+
+def floor_view(info, f):
+    """what the floor plan editor needs to know: the units with their size and pins, and the numbers of the drawing"""
+    return {"units": info["units"], "rows": info["row_names"], "box": info["box"], "pins": f["pins"], "gap": info["gap"], "pitch": info["pitch"], "wire": info["wires"]["width"], "wide": info["wires"]["wide"],
+            "devices": [{k: d.get(k) for k in ("name", "kind", "type", "nets", "w", "l", "ng", "m", "b", "dummy") if d.get(k) is not None} for d in f["devices"]]}
+
+
+def layout(b):
+    """netlist -> GDS, LEF, picture; DRC and LVS with the IHP decks. One at a time; about two minutes."""
+    proc, f, drawn, spec = _floor_spec(b)
+    netlist = str(b.get("netlist") or "")
+    _tools_ready()
     if not _layout_lock.acquire(blocking=False):
         raise ValueError("a layout is already being made")
     try:
@@ -2497,18 +2650,6 @@ def layout(b):
         d = os.path.join(BLOCKS, name)
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
-        spec = {"top": name, "pins": f["pins"], "devices": [dict(x, pcell=(cproc.device(proc, x["kind"]) or {}).get("pcell"), draw=(cproc.device(proc, x["kind"]) or {}).get("draw")) for x in f["devices"]]}
-        nodraw = sorted({x["kind"] for x in spec["devices"] if not x["pcell"] and not x["draw"]})
-        if nodraw:
-            raise ValueError(f"the profile of {proc['id']} does not say how to draw: " + ", ".join(nodraw) + " (devices.<name>.draw)")
-        if isinstance((proc.get("layout") or {}).get("layers"), dict) or isinstance((proc.get("layout") or {}).get("rules"), dict):
-            spec["tech"] = {"layers": (proc.get("layout") or {}).get("layers") or {}, "rules": (proc.get("layout") or {}).get("rules") or {}}
-        if isinstance(b.get("rows"), list):
-            spec["rows"] = [[str(n) for n in r] for r in b["rows"] if isinstance(r, list)]
-        plan = floor_plan(netlist)
-        spec.update({k: v for k, v in plan.items() if v and k not in spec})
-        if b.get("gap"):
-            spec["gap"] = max(3.0, min(50.0, float(b["gap"])))
         lay_ = proc.get("layout") or {}
         wcfg = dict(lay_.get("wires") or {}, layers=dict(chiplayout.LAYERS, **{k: list(v) for k, v in (lay_.get("layers") or {}).items() if isinstance(v, (list, tuple))}), texts=[["Metal3.text", "Metal3"], ["Metal4.text", "Metal4"]])
         if proc.get("builtin"):
@@ -2537,15 +2678,9 @@ def layout(b):
             raise ValueError("the layout did not finish in time")
         except OSError as ex:
             raise ValueError(str(ex))
-        info = None
-        try:
-            info = json.loads(_read(os.path.join(d, "info.json"), "") or "")
-        except ValueError:
-            pass
-        if not info or not os.path.exists(os.path.join(d, name + ".gds")):
-            log = _plain(_read(os.path.join(d, "gen.log"), "") or "")
-            why = next((l.strip() for l in reversed(log.splitlines()) if "Error" in l or "error" in l), log.strip()[-300:] or "no layout was written")
-            return {"ok": False, "error": "The layout could not be drawn: " + re.sub(r"^.*?(RuntimeError|ValueError|Error):\s*", "", why)[:400], "seconds": round(time.time() - t0, 1)}
+        info, why = _drawn_info(d, name)
+        if not info:
+            return {"ok": False, "error": why, "seconds": round(time.time() - t0, 1)}
         with open(os.path.join(d, name + ".lef"), "w", encoding="utf-8", newline="\n") as fh:
             fh.write(analog_lef(info, f.get("digital")))
         # a process checked with Calibre: run it where the profile says, on the files just written
@@ -2560,7 +2695,7 @@ def layout(b):
             lvs["extracted"] = "\n".join(l for l in (_read(os.path.join(d, name + "_extracted.cir"), "") or "").splitlines() if not l.startswith("*"))[:6000]
             lvs["log"] = "\n".join(l.split(" : ", 1)[-1] for l in lvs_log.splitlines() if re.search(r"ERROR|WARN|mismatch|not match", l))[-1500:]
         res = {"ok": True, "name": name, "width": round(info["box"][2], 2), "height": round(info["box"][3], 2), "devices": info["devices"], "nets": info["nets"],
-               "rows": info.get("row_names"), "pins": [p for p in f["pins"] if p in info["pins"]], "digital": f.get("digital") or {}, "lvs": lvs, "seconds": 0,
+               "rows": info.get("row_names"), "floor": floor_view(info, f), "cdl": analog_cdl(f, proc), "pins": [p for p in f["pins"] if p in info["pins"]], "digital": f.get("digital") or {}, "lvs": lvs, "seconds": 0,
                "files": {k: os.path.join(d, name + x) for k, x in (("gds", ".gds"), ("lef", ".lef"), ("netlist", ".cdl"), ("png", ".png")) if os.path.exists(os.path.join(d, name + x))},
                "block": {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef", "spice": f"/blocks/{name}/{name}.cdl"}}
         if drc and "drc" in ext:
@@ -2584,7 +2719,7 @@ def layout(b):
                 devs_ = proc.get("devices") or {}
                 wi = dict(info["wires"], pins={k: [str(x) for x in v.get("pins") or []] for k, v in devs_.items() if isinstance(v, dict)}, m={k: str((v.get("params") or {}).get("mult") or "m").lower() for k, v in devs_.items() if isinstance(v, dict)})
                 gnd = next((p_ for p_ in f["pins"] if A_PORTS.get(p_) == "vss"), "0")
-                text, rows_ = wire_netlist(netlist, name, wi, caps, gnd, wcfg)
+                text, rows_ = wire_netlist(drawn, name, wi, caps, gnd, wcfg)
                 with open(os.path.join(d, name + "_wires.sp"), "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(text)
                 res["wires"] = {"ok": True, "nets": rows_[:40]}
@@ -2663,6 +2798,10 @@ def api(op, body=None):
     b = body or {}
     if op == "layout":
         return layout(b)
+    if op == "floor":
+        return floor(b)
+    if op == "virtuoso":
+        return virtuoso(b)
     if op == "layout_file":
         return layout_file(b)
     if op == "blocks":

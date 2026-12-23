@@ -329,6 +329,7 @@ for d in spec["devices"]:
         it = one(d)
         it["name"] = d["name"] + ("_%d" % i if n > 1 else "")
         it["base"] = d["name"].lower()
+        it["unit"], it["units"], it["dummy"] = i + 1, n, d.get("dummy") or ""
         items.append(it)
 
 # ---------- rows: tall things together, rows about as wide as the block is high ----------
@@ -339,18 +340,22 @@ rows, cur, curw = [], [], 0
 by_name = {}
 for it in items:
     by_name.setdefault(it["base"], []).append(it)
-fixed = set()
-for names in spec.get("rows") or []:           # rows given by the caller: device names, left to right, bottom row first
+taken = set()
+for names in spec.get("rows") or []:           # rows given by the caller, bottom row first, left to right: xm1 = all units of a device, xm1.2 = its second unit
     row = []
     for n in names:
-        if n.lower() not in by_name:
+        base, _, unit = n.lower().partition(".")
+        if base not in by_name:
             raise RuntimeError("the floor plan names a device that is not in the netlist: " + n)
-        if n.lower() not in fixed:
-            row += by_name[n.lower()]
-            fixed.add(n.lower())
+        if unit and not (unit.isdigit() and 1 <= int(unit) <= len(by_name[base])):
+            raise RuntimeError("the floor plan names %s, but %s has %d unit(s)" % (n, base, len(by_name[base])))
+        for it in ([by_name[base][int(unit) - 1]] if unit else by_name[base]):
+            if id(it) not in taken:
+                row.append(it)
+                taken.add(id(it))
     if row:
         rows.append(row)
-for it in sorted((i for i in items if i["base"] not in fixed), key=lambda i: -i["h"]):
+for it in sorted((i for i in items if id(i) not in taken), key=lambda i: -i["h"]):
     if cur and curw + it["w"] > target:
         rows.append(cur)
         cur, curw = [], 0
@@ -386,13 +391,31 @@ def group(x, y, nx, ny):
             stack(snap(x + (i - (nx - 1) / 2.0) * VP), snap(y + (j - (ny - 1) / 2.0) * VP), "Metal3", "Metal4")
 
 
+
+
+def tokens(row):
+    """the row as a floor plan writes it: a device by its name when all its units stand together in order, else unit by unit"""
+    out_, k = [], 0
+    while k < len(row):
+        it, n = row[k], row[k]["units"]
+        if it["unit"] == 1 and [(q["base"], q["unit"]) for q in row[k:k + n]] == [(it["base"], u + 1) for u in range(n)]:
+            out_.append("%" + it["dummy"] if it["dummy"] else it["base"])
+            k += n
+        else:
+            out_.append("%s.%d" % (it["base"], it["unit"]))
+            k += 1
+    return out_
+
+
 pins = [p for p in spec["pins"]]
 where, y = [], 0.0
 row_info = []
 for r, row in enumerate(rows):
     x, terms = 0.0, []
     for it in row:
-        terms += [(t, it["name"]) for t in it["draw"](x, y)]
+        it["terms"] = it["draw"](x, y)
+        terms += [(t, it["name"]) for t in it["terms"]]
+        it["terms"] = [[t[0], t[1], snap(t[2] - x), snap(t[3] - y)] for t in it["terms"]]
         where.append([it["name"], snap(x), snap(y), snap(x + it["w"]), snap(y + it["h"])])
         x += it["w"] + GAP
     h = max(it["h"] for it in row)
@@ -482,7 +505,8 @@ for li in ly.layer_indexes():
 ly.write(out[:-4] + "_pex.gds")         # noqa: F821
 json.dump({"wires": wires, "top": spec["top"], "box": [bx0, by0, bx1, by1], "pins": pin_info, "layer": "Metal3", "rows": len(rows),
            "devices": len(items), "nets": len(count), "where": [[w[0], snap(w[1] - ox0), snap(w[2] - oy0), snap(w[3] - ox0), snap(w[4] - oy0)] for w in where],
-           "row_names": [list(dict.fromkeys(it["base"] for it in row)) for row in rows]}, open(info, "w"))   # noqa: F821
+           "row_names": [tokens(row) for row in rows], "origin": [ox0, oy0], "gap": GAP, "pitch": PITCH,
+           "units": [{"name": it["name"], "base": it["base"], "unit": it["unit"], "units": it["units"], "dummy": it["dummy"], "w": snap(it["w"]), "h": snap(it["h"]), "terms": it["terms"]} for row in rows for it in row]}, open(info, "w"))   # noqa: F821
 print("layout written: %.1f x %.1f um, %d devices in %d rows, %d nets" % (bx1 - bx0, by1 - by0, len(items), len(rows), len(count)))
 '''
 

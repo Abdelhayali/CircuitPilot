@@ -514,6 +514,27 @@ ok(c.direct_report(os.path.join(tmp, "run")) == {"avdd": {"width_um": 2.0, "leng
 ok("CircuitPilot.DirectWires" in c._plugin_text() and "CircuitPilot.GlobalPlacement" in c._plugin_text() and "\r" not in c._plugin_text(), "the two steps go into the build as one file")
 ok(D.cuts(10)[0] == 19 and D.cuts(0.3)[0] == 1 and abs(D.cuts(0.3)[1] - 0.055) < 1e-9, "via cuts fill the crossing")
 
+# --- floor plan: units, split devices, unused copies
+FN = """* digital: q out
+.param wa=4u
+.subckt amp a b q vdd vss
+XM1 q a t vss sg13_lv_nmos w={wa*2} l=0.5u ng=4 m=1
+XM2 vdd b t vss sg13_lv_nmos w={wa*2} l=0.5u ng=4
+XM3 t q vss vss sg13_lv_nmos w=2u l=1u ng=1 m=3
+.ends
+"""
+sp = c.split_netlist(FN, {"XM1": 2, "xm2": 2}); fl = c.analog_flatten(sp); d0 = {d["name"]: d for d in c.analog_flatten(FN)["devices"]}; d1 = {d["name"]: d for d in fl["devices"]}
+ok(all(abs(d1[n]["w"] * d1[n]["m"] - d0[n]["w"] * d0[n]["m"]) < 1e-12 and d1[n]["ng"] == 2 and d1[n]["m"] == 2 for n in ("xm1", "xm2")) and d1["xm3"] == d0["xm3"], "split devices keep their total width and finger: " + str(d1["xm1"]))
+ok(fl["digital"] == {"q": "output"} and c.split_netlist(FN, {}) == FN, "comments with a meaning stay; nothing to split, nothing changed")
+refuses(lambda: c.split_netlist(FN, {"xm3": 2}), "1 finger", "one finger cannot be split")
+refuses(lambda: c.split_netlist(FN, {"xm9": 2}), "xm9", "an unknown device")
+ok(c.floor_plan("* split: XM1=2 xm2=2")["split"] == {"xm1": 2, "xm2": 2}, "split comes from a comment line")
+_, ff, dr, spc = c._floor_spec({"netlist": FN, "rows": [["%xm1", "xm1.1", "xm2.1", "xm2.2", "xm1.2", "%XM1"], ["xm3"]], "split": {"xm1": 2, "xm2": 2}})
+dum = [d for d in spc["devices"] if d.get("dummy")]
+ok(len(dum) == 2 and all(set(d["nets"].values()) == {"vss"} and d["m"] == 1 and d["w"] == d1["xm1"]["w"] for d in dum) and spc["rows"][0][0] == "xdum1" and spc["rows"][0][-1] == "xdum2", "an unused copy is one unit with every pin on its body: " + str(spc["rows"]))
+ok(c.analog_cdl(ff).count("xdum") == 2 and "xdum" not in dr, "the LVS netlist has the unused devices, the circuit that is simulated has not")
+refuses(lambda: c._floor_spec({"netlist": FN, "rows": [["%xm7"]]}), "xm7", "a copy of an unknown device")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

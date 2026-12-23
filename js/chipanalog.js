@@ -288,7 +288,7 @@ NEXT: tune       (automatic sizing: the tool tries a few hundred variants of the
 NEXT: layout     (draw the layout, GDS and LEF, and run DRC and LVS; only after the targets pass or when the user asks for it)
 NEXT: ask        (you need an answer from the user, or the work is done)
 
-The layout: the tool draws every device with the foundry's generators, places them in rows and wires them, then checks with the foundry's DRC and LVS decks. You can set the floor plan with one line per row, bottom row first, devices left to right by their instance names: "ROW: xm1 xm2" (devices you leave out are placed automatically; a transistor with m copies moves as one name). Keep matched devices in the same row next to each other. If the result lists DRC violations near a device, change that device (size, ng, m) or the floor plan and draw again; if LVS does not match, compare the extracted netlist with yours. Never say the layout is clean unless the tool's result says CLEAN.
+The layout: the tool draws every device with the foundry's generators, places them in rows and wires them, then checks with the foundry's DRC and LVS decks. You can set the floor plan with one line per row, bottom row first, devices left to right by their instance names: "ROW: xm1 xm2" (devices you leave out are placed automatically; a transistor with m copies moves as one name; xm1.2 is its second unit, so a pair with m=2 is interleaved with "ROW: %xm1 xm1.1 xm2.1 xm2.2 xm1.2 %xm1", where %xm1 is an unused copy at the end of the row. The comment line "* split: XM1=2 XM2=2" in the netlist draws a device with an even number of fingers as two units). Keep matched devices in the same row next to each other. If the result lists DRC violations near a device, change that device (size, ng, m) or the floor plan and draw again; if LVS does not match, compare the extracted netlist with yours. Never say the layout is clean unless the tool's result says CLEAN.
 
 Three more checks before a block is finished. "NEXT: corners" runs every process corner, cold and hot, with a low and a high supply, and says which targets fail where. "NEXT: montecarlo" runs 50 chips with the foundry's random variation and gives the yield. "NEXT: wires" (after a layout of this very netlist) repeats the tests with the resistance and capacitance of the drawn wiring. Give a target some room at the typical corner so that it also holds at the others.
 Change a few parameters per round, by a factor you can justify, and read the results before the next change. Never claim a target is met unless the tool's result says so. When all targets pass, give the user the main figures and the cost (current, capacitor and transistor area) in three or four sentences and end with NEXT: ask. If a target cannot be met, say what it would cost and ask.`;
@@ -313,7 +313,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     t = t.replace(/^[ \t]*PARAM:[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*([^\s`*]+)[ \t`*]*$/gm, (m, k, v) => { out.params[k.toLowerCase()] = v.replace(/[.,;]+$/, ''); return ''; });
     t = t.replace(/^[ \t]*SET:[ \t]*([a-z_0-9]+)[ \t]*=[ \t]*(-?[\d.]+(?:e-?\d+)?)[ \t`*]*$/gim, (m, k, v) => { k = k.toLowerCase(); if (k in COND && k !== 'corner' && isFinite(+v)) { out.set[k] = +v; return ''; } return m; });
     t = t.replace(/^[ \t]*CORNER:[ \t]*(tt|ss|ff|sf|fs)\b[^\n]*$/gim, (m, v) => { out.set.corner = v.toLowerCase(); return ''; });
-    t = t.replace(/^[ \t]*ROW:[ \t]*([A-Za-z_][\w \t]*)$/gm, (m, v) => { (out.rows = out.rows || []).push(v.trim().toLowerCase().split(/\s+/)); return ''; });
+    t = t.replace(/^[ \t]*ROW:[ \t]*([A-Za-z_%][\w.% \t]*)$/gm, (m, v) => { (out.rows = out.rows || []).push(v.trim().toLowerCase().split(/\s+/)); return ''; });
     t = t.replace(/^[ \t]*TEMPLATE:[ \t]*[`*]*([a-z_]\w*)[ \t`*.]*$/gim, (m, v) => { out.template = v.toLowerCase(); return ''; });
     t = t.replace(/^[ \t]*NEXT:[ \t]*([^\n]*)$/gm, (m, v) => { const w = (/^[`*]*(simulate|tune|layout|corners|montecarlo|wires|ask)/i.exec(v.trim()) || [])[1]; if (w) { out.next = w.toLowerCase(); return ''; } return m; });
     out.say = t.replace(/\n{3,}/g, '\n\n').trim();
@@ -573,7 +573,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
   function mount(host) {
     const { side, main, P, api } = host, esc = P.esc, a = host.a;
     Object.assign(a, Object.assign({ name: 'ecg_amp.sp', netlist: ECG_DRAFT, cond: {}, targets: JSON.parse(JSON.stringify(TARGETS)), tests: Object.keys(TESTS), chat: [], chatAuto: true, last: null }, JSON.parse(JSON.stringify(a))));
-    let res = a.last || null, lay = a.lay || null, layBusy = false, busy = false, chatBusy = null, chatNote = '', typing = 0, closed = false, poll = 0;
+    let res = a.last || null, lay = a.lay || null, layBusy = false, busy = false, chatBusy = null, chatNote = '', typing = 0, closed = false, poll = 0, fp = null, picked = { dev: '', net: '' };
     const $ = s => side.querySelector(s) || main.querySelector(s);
     const save = () => host.save();
     const cond = () => Object.assign({}, COND, a.cond);
@@ -613,7 +613,11 @@ Change a few parameters per round, by a factor you can justify, and read the res
       </div>
       <div class="card" id="caResCard"><h3>Results</h3><div id="caRes"></div></div>
       <div class="card hidden" id="caSprCard"><h3>Corners and yield</h3><div id="caSpr"></div></div>
+      <div class="card" id="caFloorCard"><h3>Floor plan</h3><div id="caFloor"></div></div>
       <div class="card" id="caLayCard"><h3>Layout</h3><div id="caLay"></div></div>
+      <div class="card" id="caVirtCard"><h3>Export to Cadence Virtuoso</h3>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end"><label class="small">Your library<br><input id="caVLib" spellcheck="false" style="width:150px"></label><label class="small">Device library of the PDK<br><input id="caVPdk" spellcheck="false" placeholder="for example SG13_dev" style="width:170px"></label><button id="caVirt" class="primary">Export (.zip)</button></div>
+        <div class="note" id="caVNote">Finished layout (GDS), LVS netlist (CDL), and two SKILL scripts that build the schematic and the floor plan with the devices of your own PDK. The README in the file says what to type in Virtuoso.</div></div>
       <div class="card" style="padding-bottom:6px"><div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><h3 id="caFileName" style="margin:0"></h3><div class="seg" id="caView"><button data-v="net" class="on">Netlist</button><button data-v="sch">Schematic</button></div><button id="caSchDl" class="small hidden">Download SVG</button></div>
         <div id="caSch" class="hidden" style="overflow:auto;max-height:560px;border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--panel2)"></div>
         <textarea id="caCode" spellcheck="false" autocapitalize="off" autocomplete="off" style="width:100%;height:340px;box-sizing:border-box;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:4;resize:vertical"></textarea>
@@ -660,6 +664,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const box = $('#caSch'); if (view !== 'sch') return;
       const css = getComputedStyle(box), svg = schematicSvg($('#caCode').value, { proc: proc(), ink: css.getPropertyValue('--strong').trim() || css.color, muted: css.getPropertyValue('--muted').trim() || '#888', accent: css.getPropertyValue('--accent').trim() || '#2563eb' });
       box.innerHTML = svg || '<div class="muted small">Nothing to draw yet: the netlist needs a .subckt with devices.</div>';
+      if (svg) markSch();
       if (svg) box.insertAdjacentHTML('beforeend', '<div class="note">Drawn from the netlist. Each box is one part of the circuit, named by the comment line above its devices in the netlist. Inside a box the wires are drawn; signals that go to another box carry a name, and equal names are connected. Names in colour are the pins of the block. A thick channel is a thick-oxide (3.3 V) transistor.</div>');
     }
     function setView(v) { view = v; main.querySelectorAll('#caView button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); $('#caSch').classList.toggle('hidden', v !== 'sch'); $('#caCode').classList.toggle('hidden', v === 'sch'); $('#caSchDl').classList.toggle('hidden', v !== 'sch'); drawSch(); }
@@ -745,7 +750,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         ${lay.lvs && !lay.lvs.match ? `<details class="small" style="margin:4px 0"><summary>What the LVS extracted from the layout</summary><pre style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc((lay.lvs.log || '') + '\n' + (lay.lvs.extracted || ''))}</pre></details>` : ''}
         ${lay.picture ? `<img src="${lay.picture}" alt="layout" style="max-width:100%;border:1px solid var(--line);border-radius:6px;margin-top:8px;background:#fff">` : '<div class="note">The picture is shown after a layout made in this session.</div>'}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button data-layfile="gds">Download GDS</button><button data-layfile="lef">Download LEF</button><button data-layfile="netlist">Download LVS netlist</button><button id="caUse" class="${lay.clean ? 'primary' : ''}">Use in the digital design</button></div>
-        <details class="small" style="margin-top:8px"><summary class="muted">Floor plan</summary><div class="note">One row per line, bottom row first, devices left to right. Change it and draw again.</div>
+        <details class="small" style="margin-top:8px"><summary class="muted">Floor plan as text</summary><div class="note">One row per line, bottom row first, devices left to right; <code>xm1.2</code> is the second unit of xm1, <code>%xm1</code> an unused copy. Change it and draw again.</div>
           <textarea id="caRows" spellcheck="false" style="width:100%;height:110px;box-sizing:border-box;font:12px ui-monospace,Consolas,monospace">${esc((a.rows || lay.rows || []).map(r => r.join(' ')).join('\n'))}</textarea>
           <div style="display:flex;gap:6px;margin-top:4px"><button id="caRowsGo">Draw again with this floor plan</button><button id="caRowsAuto">Automatic floor plan</button></div></details>`;
     }
@@ -754,9 +759,9 @@ Change a few parameters per round, by a factor you can justify, and read the res
       a.netlist = $('#caCode').value; save();
       layBusy = true; drawLay();
       try {
-        const r = await api('layout', { netlist: a.netlist, rows: a.rows || undefined, process: proc().id });
+        const r = await api('layout', { netlist: a.netlist, rows: a.rows || undefined, split: a.split || undefined, process: proc().id });
         r.when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        lay = r; a.wired = null; a.lay = Object.assign({}, r, { picture: undefined }); save();
+        lay = r; a.wired = null; a.lay = Object.assign({}, r, { picture: undefined, floor: undefined }); if (r.ok && r.floor && fp) { if (!a.rows) a.rows = r.rows; fp.take(r.floor); } save();
         P.toast(r.ok ? (r.clean ? 'Layout ready: DRC clean, LVS matches' : 'Layout drawn, but not clean yet') : 'The layout failed', 6000);
         return r;
       } catch (e) { P.toast(e.message, 8000); if (e.offline) await host.refresh(); drawSetup(); throw e; }
@@ -822,11 +827,11 @@ Change a few parameters per round, by a factor you can justify, and read the res
           if (ctl.signal.aborted) break;
           chatNote = 'Thinking…'; drawChat();
           const st = host.status(), ready = !!(st && st.ready && st.analog);
-          const prompt = chatContext(a, { ready, proc: proc(), verilog: (digitalOf(a, host.verilog && host.verilog()) || {}).files }) + (res ? '\n\nLAST ' + resultText(res) : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
-          const r = parseReply(await AI.complete(aiSystem(proc()), prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
+          const prompt = chatContext(a, { ready, proc: proc(), verilog: (digitalOf(a, host.verilog && host.verilog()) || {}).files }) + (res ? '\n\nLAST ' + resultText(res) : '') + (fp && fp.text() ? '\n\n' + fp.text() : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
+          const r = parseReply(await AI.complete(aiSystem(proc()) + (typeof ChipFloor !== 'undefined' ? ChipFloor.rulesText() : ''), prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
           const notes = [];
-          if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; a.own = ''; for (const k of Object.keys(a.targets || {})) if (!MEASURE_TEST[k]) delete a.targets[k]; drawRes(); drawLay(); }      // another block: results, layout, own tests and their targets start empty
-          if (r.template) { const t = fromTemplate(r.template); if (t) { Object.assign(a, t); $('#caOwn').value = a.own; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; drawLay(); notes.push('template: ' + TEMPLATES[r.template].label); } else notes.push('no template called ' + r.template); }
+          if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; fpReset(); a.own = ''; for (const k of Object.keys(a.targets || {})) if (!MEASURE_TEST[k]) delete a.targets[k]; drawRes(); drawLay(); }      // another block: results, layout, own tests and their targets start empty
+          if (r.template) { const t = fromTemplate(r.template); if (t) { Object.assign(a, t); $('#caOwn').value = a.own; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; fpReset(); drawLay(); notes.push('template: ' + TEMPLATES[r.template].label); } else notes.push('no template called ' + r.template); }
           if (r.builtin) { a.tests = r.builtin; for (const k of Object.keys(a.targets || {})) if (MEASURE_TEST[k] && !r.builtin.includes(MEASURE_TEST[k])) delete a.targets[k]; notes.push('built-in tests: ' + (r.builtin.join(', ') || 'none')); }
           if (r.netlist != null) { a.netlist = r.netlist; if (r.name) a.name = /\.\w+$/.test(r.name) ? r.name : r.name + '.sp'; notes.push('wrote ' + a.name); }
           const known = params(a.netlist), changed = [], unknown = [];
@@ -835,7 +840,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
           if (r.tests.length || r.dropTests.length) { const cur = ownTests(a.own).filter(t => !r.dropTests.includes(t.name) && !r.tests.some(n => n.name === t.name)).concat(r.tests); a.own = ownText(cur); $('#caOwn').value = a.own; notes.push('own tests: ' + (cur.map(t => t.name).join(', ') || 'none')); }
           for (const [k, g] of Object.entries(r.targets)) { a.targets = a.targets || {}; if (g) a.targets[k] = g; else delete a.targets[k]; }
           if (Object.keys(r.targets).length) notes.push('targets: ' + Object.keys(r.targets).join(', '));
-          if (r.rows) { a.rows = r.rows; notes.push('floor plan: ' + r.rows.length + ' rows'); }
+          if (r.rows) { a.rows = r.rows; notes.push('floor plan: ' + r.rows.length + ' rows'); if (fp) fp.refresh(); }
           if (Object.keys(r.set).length) { a.cond = Object.assign({}, a.cond, r.set); notes.push('conditions: ' + Object.entries(r.set).map(([k, v]) => `${k}=${v}`).join(', ')); }
           $('#caCode').value = a.netlist; save(); drawDesign(); drawCond();
           say('assistant', r.say || (notes.length ? 'Done.' : '(no answer)'), notes.join(' · '));
@@ -871,10 +876,42 @@ Change a few parameters per round, by a factor you can justify, and read the res
       chatBusy = null; chatNote = ''; drawChat();
     }
 
+    // ---------- the floor plan editor (chipfloor.js) ----------
+    function fpReset() { a.split = null; if (fp) fp.reset(); else { a.floor = null; a.review = null; } }
+    function pick(dev, net) {           // a device or net picked in the floor plan: its line in the netlist, and marked in the schematic
+      const box = $('#caCode'), t = box.value;
+      if (dev) { const m = new RegExp('^[ \\t]*' + dev.replace(/[^\w]/g, '\\$&') + '\\b.*$', 'im').exec(t); if (m) { box.setSelectionRange(m.index, m.index + m[0].length); box.scrollTop = Math.max(0, t.slice(0, m.index).split('\n').length - 6) * 17.4; } }
+      picked = { dev, net }; markSch();
+    }
+    function markSch() { for (const e of $('#caSch').querySelectorAll('text')) { const w = e.textContent.trim().toLowerCase(), on = (picked.dev && w === picked.dev) || (picked.net && w === picked.net); e.style.fill = on ? 'var(--bad)' : ''; e.style.fontWeight = on ? '700' : ''; } }
+    if (typeof ChipFloor !== 'undefined') fp = ChipFloor.mount($('#caFloor'), {
+      api, state: a, save, pick, toast: P.toast, netlist: () => $('#caCode').value, process: () => proc().id, busy: () => layBusy, make: () => makeLayout().catch(() => { }),
+      drawnRows: () => lay && lay.rows ? lay.rows.map(r => r.join(' ')).join('\n') : '', drc: () => ((lay && lay.drc && lay.drc.rules) || []).flatMap(r => r.where.map(w => Object.assign({ rule: r.rule }, w))),
+      results: () => [res ? resultText(res) : 'No simulation yet.', lay ? layoutText(lay) : 'No layout drawn yet.'].join('\n\n'),
+      complete: (sys, text) => { if (!aiReady()) throw new Error('Connect an AI model first: 🔑 AI keys in the top bar.'); return AI.complete(sys, text, { maxTokens: 3000, timeoutMs: 240000 }); } });
+
+    // ---------- export to Cadence Virtuoso (chipvirtuoso.js) ----------
+    $('#caVLib').value = (a.virt || {}).lib || 'CHIPPILOT'; $('#caVPdk').value = (a.virt || {}).pdk || (proc().id === 'ihp-sg13g2' ? 'SG13_dev' : '');
+    async function toVirtuoso() {
+      const btn = $('#caVirt'), note = $('#caVNote'), o = { lib: $('#caVLib').value.trim(), pdk: $('#caVPdk').value.trim() }; if (!o.pdk) { P.toast('Type the name of the device library of your PDK, as the Library Manager shows it.', 6000); return; }
+      a.netlist = $('#caCode').value; a.virt = o; save(); btn.disabled = true;
+      try {
+        const warn = []; let place = null;
+        if (proc().layout && fp) { note.textContent = 'Measuring the floor plan…'; await fp.measure(); place = fp.place(); if (!place) warn.push('the floor plan could not be measured, so its script is not in the file'); }
+        const rows = (fp && fp.rows()) || a.rows || undefined, x = await api('virtuoso', { netlist: a.netlist, rows, split: a.split || undefined, process: proc().id }), bytes = async kind => Uint8Array.from(atob((await api('layout_file', { name: lay.name, kind })).data), c => c.charCodeAt(0));
+        // the layout goes along only when it is the drawing of this very circuit and floor plan
+        const same = lay && lay.ok && lay.name === x.top && lay.cdl === x.cdl; let gds = null, lef = null;
+        if (same) { gds = await bytes('gds'); lef = await bytes('lef'); x.clean = lay.clean; if (!lay.clean) warn.push('the layout is not clean yet'); } else warn.push(lay && lay.ok ? 'the layout belongs to an older circuit or floor plan and was left out: draw it again, then export' : 'there is no layout yet, so no GDS');
+        const f = ChipVirtuoso.files(x, o, { place, gds, lef }); download(x.top + '-virtuoso.zip', makeZip(f), 'application/zip');
+        note.textContent = 'Exported: ' + f.map(q => q.name).join(', ') + '.' + (warn.length ? ' Note: ' + warn.join('; ') + '.' : '');
+      } catch (e) { note.textContent = e.message; P.toast(e.message, 7000); } finally { btn.disabled = false; }
+    }
+    $('#caVirt').addEventListener('click', toVirtuoso);
+
     // ---------- events ----------
     $('#caCode').value = a.netlist; $('#caOwn').value = a.own || '';
     $('#caOwn').addEventListener('input', () => { a.own = $('#caOwn').value; clearTimeout(typing); typing = setTimeout(save, 600); });
-    $('#caCode').addEventListener('input', () => { a.netlist = $('#caCode').value; clearTimeout(typing); typing = setTimeout(() => { save(); drawDesign(); }, 600); });
+    $('#caCode').addEventListener('input', () => { a.netlist = $('#caCode').value; clearTimeout(typing); typing = setTimeout(() => { save(); drawDesign(); if (fp) fp.draw(); }, 600); });
     $('#caCode').addEventListener('keydown', e => { if (e.key === 'Tab') { e.preventDefault(); const t = e.target, s = t.selectionStart; t.setRangeText('  ', s, t.selectionEnd, 'end'); t.dispatchEvent(new Event('input')); } });
     $('#caSample').addEventListener('change', e => {
       const v = e.target.value; e.target.value = ''; if (!v) return;
@@ -883,7 +920,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       a.netlist = t ? t.netlist : v === 'empty' ? '* my amplifier\n.param w_in=10u l_in=1u\n\n.subckt amp inp inn out vdd vss vref ibias\n\n.ends\n' : v === 'sized' ? Object.entries(SIZED).reduce((x, [k, y]) => setParam(x, k, y), ECG_DRAFT) : ECG_DRAFT;
       a.name = t ? t.name : v === 'empty' ? 'amp.sp' : 'ecg_amp.sp';
       a.tests = t ? t.tests.slice() : Object.keys(TESTS); a.own = t ? t.own : ''; a.cond = t ? Object.assign({}, t.cond) : {}; a.targets = JSON.parse(JSON.stringify(t ? t.targets : TARGETS));
-      res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; $('#caOwn').value = a.own; $('#caOwn').closest('details').open = !!a.own; drawLay(); drawCond();
+      res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; fpReset(); $('#caOwn').value = a.own; $('#caOwn').closest('details').open = !!a.own; drawLay(); drawCond();
       $('#caCode').value = a.netlist; save(); drawDesign(); drawRes();
     });
     side.addEventListener('change', e => {
@@ -891,7 +928,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       if (t.dataset.param) { a.netlist = setParam($('#caCode').value, t.dataset.param, t.value.trim() || '0'); $('#caCode').value = a.netlist; save(); drawDesign(); }
       else if (t.dataset.cond) { if (t.value === '' || !isFinite(+t.value)) { delete a.cond[t.dataset.cond]; t.value = COND[t.dataset.cond]; } else a.cond[t.dataset.cond] = +t.value; save(); }
       else if (t.id === 'caCorner') { a.cond.corner = t.value; save(); }
-      else if (t.id === 'caProc') { a.process = t.value; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; save(); drawProc(); drawDesign(); drawRes(); drawLay(); }
+      else if (t.id === 'caProc') { a.process = t.value; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; fpReset(); save(); drawProc(); drawDesign(); drawRes(); drawLay(); }
       else if (t.dataset.tmin || t.dataset.tmax) { const k = t.dataset.tmin || t.dataset.tmax, w = t.dataset.tmin ? 'min' : 'max'; a.targets = a.targets || {}; a.targets[k] = a.targets[k] || {}; if (t.value === '' || !isFinite(+t.value)) delete a.targets[k][w]; else a.targets[k][w] = +t.value; save(); }
       else if (t.dataset.test) { a.tests = [...side.querySelectorAll('[data-test]')].filter(i => i.checked).map(i => i.dataset.test); save(); drawDesign(); drawCond(); }
     });
@@ -920,7 +957,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ width: lay.width, height: lay.height, digital: lay.digital || {} }, lay.block), lay.pins || []); }
       else if (id === 'caWired') runWired().catch(() => { });
       else if (id === 'caRowsGo') { const rows = $('#caRows').value.split('\n').map(l => l.trim().toLowerCase().split(/\s+/).filter(Boolean)).filter(r => r.length); a.rows = rows.length ? rows : null; save(); makeLayout().catch(() => { }); }
-      else if (id === 'caRowsAuto') { a.rows = null; save(); makeLayout().catch(() => { }); }
+      else if (id === 'caRowsAuto') { a.rows = null; a.split = null; save(); makeLayout().catch(() => { }); }
       else if (e.target.closest('#caView button')) setView(e.target.closest('#caView button').dataset.v);
       else if (id === 'caSchDl') download((a.name || 'design').replace(/\.\w+$/, '') + '-schematic.svg', schematicSvg($('#caCode').value, { proc: proc(), ink: '#111', muted: '#666', accent: '#1d4ed8' }), 'image/svg+xml');
       else if (id === 'caSend') { const t = $('#caAsk').value; $('#caAsk').value = ''; chatSend(t); }
@@ -932,7 +969,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
 
     drawSetup(); drawDesign(); drawCond(); drawRes(); drawLay(); drawSpread(); drawChat();
-    return { status: () => { drawSetup(); drawProc(); }, redraw: onResize, close() { closed = true; clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
+    return { status: () => { drawSetup(); drawProc(); }, redraw: onResize, close() { closed = true; if (fp) fp.close(); clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
   }
 
   return { mount, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, spreadText, histogramSvg, wiredRows, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES, FAMILIES, fromTemplate, digitalOf, tuneRanges };

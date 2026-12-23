@@ -8,6 +8,12 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.23.3', date: '2026-12-23', items: [
+      '▣ ChipPilot, floor plan editor: every device of an analog block at its real size. Drag devices between rows, click a net to see it in the layout, the netlist and the schematic, and watch area and wire length. How to use: Analog → Floor plan → Open the floor plan.',
+      '▣ ChipPilot, matching: input pairs and mirrors are found by themselves. Interleave them (A B B A), add unused devices at the ends, or let Auto floor plan do it.',
+      '▣ ChipPilot, export to Cadence Virtuoso: the layout as GDS, the LVS netlist, and scripts that build the schematic and the floor plan with the devices of your own PDK. How to use: Analog → Export to Cadence Virtuoso. The scripts have not been tried inside Virtuoso yet.',
+      '▣ ChipPilot, second opinion: your AI model reviews the circuit and its floor plan in a separate request. Write your own layout rules for it.',
+    ]},
     { v: '2026.12.23.2', date: '2026-12-23', items: [
       '▣ ChipPilot, simulate after layout: the wires of the layout are measured and the tests run again with them. How to use: Analog → Make the layout → Simulate with the wiring.',
       '▣ ChipPilot, corners and yield: Corners runs your tests at slow and fast devices, hot and cold, low and high supply. Monte Carlo varies every device at random and gives the yield.',

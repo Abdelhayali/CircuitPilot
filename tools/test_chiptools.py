@@ -444,6 +444,25 @@ ok(c.tune_score({"a": 5, "b": 1}, {"a": {"min": 4}, "b": {"max": 2}}) == 0 and c
 ok(c._tune_text("m", 3.4) == "3" and c._tune_text("w", 1.234e-6) == "1.23u" and c._tune_text("l", 1e-8) == "0.13u", "sizes are written on a grid, multipliers whole")
 refuses(lambda: c.analog_tune({"netlist": ".subckt a b vdd vss\n.ends", "own": "", "tests": [], "tune": {}}), "sizes that may change", "sizing needs to know what may change")
 
+# ---------- the wiring of a layout, the floor plan in the netlist, kept checks, bond pads ----------
+ok(c.floor_plan("* rows: XA XB | XC\n* wide: vdd=4u vss=3.5 out=2um\nXA a b\n* rows of diodes") == {"rows": [["XA", "XB"], ["XC"]], "wide": {"vdd": 4.0, "vss": 3.5, "out": 2.0}}, "rows and wide wires come from comment lines")
+ok(c.floor_plan("* a netlist\nXA a b") == {"rows": [], "wide": {}}, "no comment lines: the program decides")
+NL = ".subckt amp in out vdd vss\nXM1 out in vss vss sg13_lv_nmos w=1u l=0.13u ng=1 m=2\nXM2 out in vdd vdd sg13_lv_pmos w=2u l=0.13u ng=1 m=1\n.ends\n"
+def wi(**k):
+    T = lambda d, x: [[d, "D", "out", x, 0, "Metal1", 0], [d, "G", "in", x + 1, 0, "Metal1", 0]]
+    return dict({"width": 0.3, "rows": [{"terms": T("XM1_0".lower(), 0) + T("xm1_1", 10) + T("xm2", 20), "tracks": {"in": [5, -3, 21], "out": [6, -4, 20]}}], "spine": {"in": [-3, -4, 5, True], "out": [-4, -4, 6, True]}, "pins": {}}, **k)
+W1, rows1 = c.wire_netlist(NL.lower(), "amp", wi(), [["in", "out", 2e-15], ["in", "0", 1e-15]], "vss")
+W2, rows2 = c.wire_netlist(NL.lower(), "amp", wi(wide={"out": [3.0, 6]}), [["in", "out", 2e-15]], "vss")
+net = {r["net"]: r for r in rows1}; net2 = {r["net"]: r for r in rows2}
+ok(net["in"]["c"] == 3.0 and net["out"]["c"] == 2.0, "the capacitance of every net is added up")
+ok("Cwire0" in W1 and "Rwire0" in W1 and W1.index("* the wiring") < W1.index(".ends"), "the wires are inside the block")
+ok(net2["out"]["r"] < net["out"]["r"] / 1.5 and abs(net2["in"]["r"] - net["in"]["r"]) < 1e-6, f"a wide net has less resistance ({net['out']['r']} to {net2['out']['r']} ohm), the others stay")
+DEF = "UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 1060000 1060000 ) ;\n- IO_BOND_pad_clk bondpad_70x70 + FIXED ( 345000 70000 ) N ;\n- IO_BOND_pad_q\\[0\\] bondpad_70x70 + FIXED ( 900000 345000 ) N ;\n"
+bp = c.bond_pads(DEF); ok(bp and bp["die"] == [1060.0, 1060.0] and bp["pads"][0] == {"inst": "pad_clk", "x": 380.0, "y": 105.0}, "the middle of every bond pad from the DEF file: " + str(bp))
+os.makedirs(os.path.join(c.BLOCKS, "amp"), exist_ok=True); open(os.path.join(c.BLOCKS, "amp", "amp.sp"), "w").write(NL)
+c.keep_check(NL, "amp", "wired", {"all_pass": True}); ok(c._checks("amp").get("wired", {}).get("all_pass") is True, "a passed check is kept with the block")
+c.keep_check(NL.replace("w=1u", "w=5u"), "amp", "wired", {"all_pass": False}); ok(c._checks("amp")["wired"]["all_pass"] is True, "a run of another netlist does not change it")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

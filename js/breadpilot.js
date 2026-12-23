@@ -303,6 +303,50 @@ const BreadPilot = (() => {
       o.innerHTML = `<div class="card${c.ok ? '' : ' bad'}"><h3>Breadboard against schematic</h3><p>${c.ok ? `The connections were worked out again from the metal strips, the wires and the legs. They match the schematic: ${c.pins} pins, no missing connection, no short.` : 'These connections do not match the schematic:'}</p>${c.opens.concat(c.shorts, c.bad).map(x => `<div class="warnbox">${esc(x)}</div>`).join('')}</div>
         ${L.notes.length ? `<div class="card"><h3>Before you build</h3>${L.notes.map(x => `<p>${esc(x)}</p>`).join('')}</div>` : ''}
         <div class="card"><h3>Test with a multimeter</h3><p class="note">Power off, beep mode. All holes in one row of this table must beep with each other. Two different rows must not beep, except through a coil or a very small resistor.</p><table class="pt"><tr><th>Net</th><th>Holes</th></tr>${nets.map(([n, k]) => `<tr><td><b>${esc(n)}</b></td><td>${k.map(x => `${esc(at[x])} <span class="muted">${esc(x)}</span>`).join(', ')}</td></tr>`).join('')}</table></div>`;
+      testCards(o);
+    }
+    // the test of the real board: a sketch for the microcontroller, and a photo for the AI
+    const fwInfo = () => { try { return typeof Firmware !== 'undefined' ? Firmware.info() : null; } catch (e) { return null; } };
+    let photo = null, photoRes = null, photoBusy = null;
+    function testCards(o) {
+      const X = BreadCheck.tests(D, h, L, fwInfo()), box = document.createElement('div'), upTo = finished() ? null : set.step;
+      box.innerHTML = `<div class="card"><h3>Test with the microcontroller</h3>${X.error ? `<p class="note">${esc(X.error)}</p>` : `<p class="note">A small program for ${esc(X.mcu.name || X.mcu.ref)} tries every part it can reach and prints PASS or FAIL. Measure the supplies first: ${X.rails.map(r => `${esc(r.net)} ${r.volts} V`).join(', ') || 'none known'}.</p>
+        ${X.list.length ? `<table class="pt"><tr><th>Net</th><th>Test</th></tr>${X.list.map(t => `<tr><td><b>${esc(t.net)}</b></td><td>${esc(t.text)}</td></tr>`).join('')}</table>` : '<p>No pin of the microcontroller goes to a part this test knows (LED, button, buzzer, transistor, I2C chip, or a voltage).</p>'}
+        ${X.left.length ? `<details style="margin-top:6px"><summary class="small muted">${X.left.length} not tested</summary>${X.left.map(t => `<p class="small"><b>${esc(t.net)}</b>: ${esc(t.why)}</p>`).join('')}</details>` : ''}${X.list.length ? '<div class="row" style="gap:8px;margin-top:8px"><button class="primary" id="bbSketch">Download the test program (.ino)</button></div>' : ''}`}</div>
+        <div class="card"><h3>Check with the camera</h3><p class="note">Take a sharp photo straight from above, with the column numbers visible. The AI model you have selected compares it with the drawing of ${upTo == null ? 'the finished board' : `the board up to step ${upTo}`}. It can miss mistakes: test with a multimeter before you switch on.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><button id="bbPhoto">${photo ? 'Take another photo' : 'Take or choose a photo'}</button>${photo ? `<button class="primary" id="bbAsk">${photoBusy ? 'Stop' : 'Compare with the drawing'}</button>` : ''}<input type="file" id="bbPhotoFile" accept="image/*" capture="environment" hidden></div>
+        ${photo ? `<img src="${photo}" alt="Your photo" style="max-width:100%;max-height:220px;border-radius:8px;margin-top:8px">` : ''}<div id="bbPhotoOut">${photoBusy ? '<p class="note">Looking at the photo…</p>' : photoHtml()}</div></div>`;
+      o.prepend(box);
+      if ($('#bbSketch')) $('#bbSketch').onclick = () => P.download(file().replace(/[^\w-]/g, '_') + '_test.ino', BreadCheck.sketch(X, D), 'text/plain');
+      $('#bbPhoto').onclick = () => $('#bbPhotoFile').click(); $('#bbPhotoFile').onchange = e => { const x = e.target.files[0]; if (x) loadPhoto(x).then(() => show()).catch(() => P.toast('This picture could not be read.')); };
+      if ($('#bbAsk')) $('#bbAsk').onclick = askPhoto; box.querySelectorAll('[data-step]').forEach(b => b.onclick = () => { set.tab = 'build'; go(+b.dataset.step - 1); });
+    }
+    function photoHtml() {
+      const r = photoRes; if (!r) return ''; if (r.error) return `<div class="warnbox">${esc(r.error)}</div>`; if (!r.usable) return `<div class="warnbox">The photo cannot be used: ${esc(r.reason || 'the board is not clear enough')}.</div>`;
+      return `<p style="margin-top:8px"><b>${r.problems.length ? `${r.problems.length} possible mistake${r.problems.length > 1 ? 's' : ''}` : 'No mistake seen'}</b>. ${r.found.length} of ${r.total} parts and wires were seen in the right place${r.unclear.length ? `, ${r.unclear.length} could not be judged` : ''}.</p>${r.problems.map(p => `<div class="warnbox"><b>${esc(p.title)}</b>${p.kind ? ` (${esc(p.kind)})` : ''}: ${esc(p.seen)} <span class="muted">Certainty: ${p.sure}.</span>${p.step ? ` <button data-step="${p.step}">Show step ${p.step}</button>` : ''}</div>`).join('')}
+        ${r.unclear.length ? `<details><summary class="small muted">Look at these yourself</summary>${r.unclear.map(n => `<button class="bb-step" data-step="${n}"><span>${n}</span>${esc(L.steps[n - 1].title)}</button>`).join('')}</details>` : ''}`;
+    }
+    // the photo, at most 1800 pixels wide: enough to read the holes, small enough to send
+    async function loadPhoto(blob) { const im = await createImageBitmap(blob, { imageOrientation: 'from-image' }), k = Math.min(1, 1800 / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); photo = c.toDataURL('image/jpeg', 0.9); photoRes = null; }
+    // the board from above, with everything up to a step (null: all of it)
+    function picture(upTo) {
+      const keep = [set.step, all, mode, set.follow, set.labels], g0 = Object.assign({}, goal), pr = renderer.getPixelRatio();
+      try {
+        renderer.setPixelRatio(1); renderer.setSize(2400, 1200, false); camera.aspect = 2; camera.updateProjectionMatrix(); renderer.setClearColor(0xffffff, 1); all = upTo == null; if (upTo != null) set.step = Math.max(0, upTo - 1); mode = 'top'; set.follow = false; set.labels = true; paint();
+        marks.forEach(m => { m.visible = false; }); S3.items.forEach(g => { g.position.y = 0; }); aim(); place(goal); renderer.render(scene, camera);
+        // cut away the empty border: the board fills the picture
+        const c = document.createElement('canvas'); c.width = 2400; c.height = 1200; const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#fff'; g.fillRect(0, 0, 2400, 1200); g.drawImage(renderer.domElement, 0, 0, 2400, 1200);
+        const d = g.getImageData(0, 0, 2400, 1200).data; let x0 = 2400, y0 = 1200, x1 = 0, y1 = 0; for (let y = 0; y < 1200; y += 4) for (let x = 0; x < 2400; x += 4) { const i = (y * 2400 + x) * 4; if (d[i] + d[i + 1] + d[i + 2] < 700) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } }
+        if (x1 <= x0) return c.toDataURL('image/jpeg', 0.9); x0 = Math.max(0, x0 - 24); y0 = Math.max(0, y0 - 24); const w = Math.min(2400, x1 + 24) - x0, h2 = Math.min(1200, y1 + 24) - y0, k = document.createElement('canvas'); k.width = w; k.height = h2; k.getContext('2d').drawImage(c, x0, y0, w, h2, 0, 0, w, h2); return k.toDataURL('image/jpeg', 0.9);
+      } finally { [set.step, all, mode, set.follow, set.labels] = keep; Object.assign(goal, g0); renderer.setPixelRatio(pr); renderer.setClearColor(0, 0); size(); paint(); }
+    }
+    async function askPhoto() {
+      if (photoBusy) { photoBusy.abort(); return; } if (!S3) { P.toast('The comparison needs the 3D view'); return; } if (typeof AI === 'undefined' || !AI.modelReady()) { P.toast('Connect an AI model that can read pictures first (AI settings)', 7000); return; }
+      const upTo = finished() ? null : set.step; if (upTo === 0) { P.toast('Build at least one step first, or go to the end of the steps'); return; }
+      const ctl = photoBusy = new AbortController(), img = (name, u) => ({ kind: 'image', name, mime: 'image/jpeg', data: u.split(',')[1] }); const drawing = picture(upTo); photoRes = null; show();
+      try { photoRes = BreadCheck.photoAnswer(await AI.complete(BreadCheck.SYSTEM, BreadCheck.photoPrompt(L, upTo), { files: [img('drawing.jpg', drawing), img('photo.jpg', photo)], json: true, maxTokens: 6000, signal: ctl.signal, timeoutMs: 300000 }), L, upTo); }
+      catch (e) { photoRes = ctl.signal.aborted ? null : { error: /image|vision|multimodal/i.test(e.message) ? 'The selected AI model cannot read pictures. Choose one that can.' : e.message }; }
+      photoBusy = null; if (!dead) show();
     }
     function showSet(o) {
       o.innerHTML = `<div class="card"><h3>Arrange</h3><div class="field"><label>Breadboard</label><select id="bbBoard"><option value="auto">Smallest that fits</option><option value="half">Half size (30 columns)</option><option value="full">Full size (63 columns)</option></select></div><div class="row" style="gap:8px"><button id="bbSeed">Try another arrangement</button>${set.seed > 1 ? '<button id="bbSeed1">First arrangement</button>' : ''}</div><p class="note">${L.ok ? `${L.count} × ${esc(L.board.name)}, ${L.placed.length} parts, ${L.wires.length} wires. ` : ''}The steps start again when the holes change.</p></div>
@@ -329,7 +373,7 @@ const BreadPilot = (() => {
     $('#bbFollow').onclick = () => { set.follow = !set.follow; save(); if (L && L.ok) aim(); buttons(); }; $('#bbLabels').onclick = () => { set.labels = !set.labels; save(); paint(); buttons(); }; $('#bbAll').onclick = () => { if (!L || !L.ok) return; all = !all; paint(); aim(); buttons(); };
     const key = e => { if (!L || !L.ok || set.tab !== 'build' || /INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || '')) return; const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); go(set.step + d); } };
     document.addEventListener('keydown', key); const ro = new ResizeObserver(size); ro.observe($('#bbView')); buttons(); show(); arrange();
-    api.screen = { get layout() { return L; }, get ready() { return !!S3; }, guidePage, go };
+    api.screen = { get layout() { return L; }, get ready() { return !!S3; }, guidePage, go, picture, usePhoto: async b => { await loadPhoto(b); show(); } };
     return () => { dead = true; api.screen = null; cancelAnimationFrame(raf); document.removeEventListener('keydown', key); ro.disconnect(); clearTimeout(saveT); P.saveSettings('bread', set); L = null; if (scene) clear3d(); if (renderer) { renderer.dispose(); if (renderer.forceContextLoss) renderer.forceContextLoss(); } };
   }
 

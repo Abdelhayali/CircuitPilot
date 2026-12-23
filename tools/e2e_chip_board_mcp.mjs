@@ -33,7 +33,11 @@ try {
   let g = await call('generate_pcb', { board_width: 32, board_height: 28 }); for (let k = 0; k < 60 && g.job_id && !g.done && (g.status || g.state || 'running') === 'running'; k++) g = await call('job_status', { job_id: g.job_id, wait_seconds: 20 });
   console.log('       PCB', JSON.stringify(g).slice(0, 700));
   let d = await call('run_drc'); ok(d.errors === 0 && d.warnings === 0, 'the board is routed, DRC: ' + JSON.stringify(d).slice(0, 700));
+  const F = o => call('chip_finish', Object.assign({ folder: tmp }, o)), bd = await F({ what: 'bonding' }); ok(/estimate/i.test(JSON.stringify(bd)) && fs.readdirSync(tmp).some(f => /bond/i.test(f)), 'chip_finish, bonding: ' + JSON.stringify(bd).slice(0, 260));
+  const tp = await F({ what: 'tapeout' }); ok(/not ready|"ready":false/i.test(JSON.stringify(tp)), 'chip_finish, tape-out: ' + JSON.stringify(tp).slice(0, 260));
+  const pl = await F({ what: 'test', board: 'esp32', measured: { v_core: ['1.21', '1.19'] } }); ok(fs.readdirSync(tmp).some(f => /\.ino$/.test(f)), 'chip_finish, test plan: ' + JSON.stringify(pl).slice(0, 260));
   const file = path.join(process.argv[2] && !process.argv[2].startsWith('--') ? process.argv[2] : tmp, 'ecg-uart-datasheet.html'), ds = await call('chip_datasheet', { file, title: 'ECG-UART' });
+  ok(/Measured on silicon/.test(fs.readFileSync(ds.file, 'utf8')), 'the measured values are in the datasheet');
   ok(fs.existsSync(ds.file) && /Pin description/.test(fs.readFileSync(ds.file, 'utf8')), 'chip_datasheet writes the page: ' + ds.note);
   ok((!st.ready || ds.schematics.logic === 'drawn') && ds.schematics.analog_without_netlist.length < 2, 'schematics: ' + JSON.stringify(ds.schematics));
 } catch (e) { failed++; console.log('  FAIL ' + e.stack); }

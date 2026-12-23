@@ -8,6 +8,14 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.24', date: '2026-12-24', items: [
+      '▣ ChipPilot, simulate after layout: the wires of the layout are measured and the tests run again with them. How to use: Analog → Make the layout → Simulate with the wiring.',
+      '▣ ChipPilot, corners and yield: Corners runs your tests at slow and fast devices, hot and cold, low and high supply. Monte Carlo varies every device at random and gives the yield.',
+      '▣ ChipPilot, to the foundry and back: a bonding diagram for the package, a list of what is still missing before tape-out, and a test plan with a test program for a Raspberry Pi Pico or ESP32. Type in what you measure and it goes into the datasheet. How to use: Build → Full chip, then the card “To the foundry and back”.',
+      '📱 ChipPilot from your phone: simulate and build on your own PC. How to use: on the PC, ChipPilot → Use from my phone → Pair a phone, then scan the code. The messages go encrypted through your own GitHub repository; the PC must be on with CircuitPilot open.',
+      '▦ BreadPilot, test the real board: Check → Download the test program tries the LEDs, buttons, I2C chips and voltages with your microcontroller and prints PASS or FAIL.',
+      '▦ BreadPilot, check with the camera: take a photo of your breadboard and the AI model you use compares it with the drawing, step by step. It can miss mistakes, so measure before you switch on.',
+    ]},
     { v: '2026.12.23', date: '2026-12-23', items: [
       '📱 PCBgo for Android has all of this too: BreadPilot, the ChipPilot library, chip to circuit board, and the datasheet with a Print or PDF button. Simulation, layout, chip building and the schematics of the logic need the Windows app: save the project with ⌥ GitHub and open it there.',
       '▣ ChipPilot, a library of ready blocks: 50 analog circuits (op-amps, comparators, ADCs and DACs, references, oscillators, on-off keying transmitter and receiver) and 40 digital blocks (RISC-V microcontroller, UART, SPI, I2C, memories, neural network accelerators, AES, frequency-locked loop). How to use: 🧭 Tools → ChipPilot → Start from. In Digital, “Add a block to this design” puts one next to your Verilog.',

@@ -158,6 +158,25 @@ Resistors, capacitors and diodes are described by their rectangles. Coordinates 
 
 The file `tools/fixtures/ihp-rules.json` is a complete, working example for the open IHP process.
 
+### The wiring: resistance and capacitance
+
+**Simulate with the wiring** needs a few numbers of your process under `layout.wires`:
+
+```json
+"wires": {
+ "sheet": { "Metal2": 0.09, "Metal3": 0.09, "Metal4": 0.09 },   // ohm per square
+ "via": 5.0, "contact": 15.0,                                    // ohm for one via, one contact
+ "coeff": {
+  "area": { "Metal4>Metal3": 60, "Metal3>sub": 9 },              // aF/um2, plate above plate; "sub" is the substrate
+  "edge": { "Metal3>sub": 40 },                                  // aF/um, from the edge of a wire to what lies below
+  "side": { "Metal3": [85, 0.1] }                                // aF/um for two wires side by side, divided by (distance + second value) in um
+ }
+}
+```
+
+The numbers above only show the form: take the real ones from your process documents. Without `coeff` the wiring step is left out. For Monte Carlo, `sim.monte_carlo` is a list
+of `.lib` lines that load your statistical models; they are used in place of `sim.lib`.
+
 ### What the generator does not do
 
 - It does not know rules it is not told: dummy poly, well-proximity, density, minimum implant areas and similar

@@ -72,4 +72,25 @@ if (dir) {
   }
   console.log(`  ${fits} of ${n} designs fit`, why);
 }
+console.log('test program and photo check');
+{
+  const X = require('../js/breadcheck.js'), mcu = { pins: ['3V3', 'GND', 'D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7'] };
+  const D = design([['U1', 'ic', 'XIAO nRF52840', { 1: '+3V3', 2: 'GND', 3: 'LED', 4: 'BTN', 5: 'HALF', 6: 'LOWLED', 7: 'SDA', 8: 'SCL', 9: 'FREE', 10: 'GATE' }, mcu], ['R1', 'resistor', '330', { 1: 'LED', 2: 'A1' }], ['D1', 'led', 'red', { 2: 'A1', 1: 'GND' }],
+    ['SW1', 'switch', 'push', { 1: 'BTN', 2: 'GND' }], ['R2', 'resistor', '10k', { 1: '+3V3', 2: 'HALF' }], ['R3', 'resistor', '10k', { 1: 'HALF', 2: 'GND' }], ['D2', 'led', 'green', { 2: 'A2', 1: 'LOWLED' }], ['R4', 'resistor', '330', { 1: '+3V3', 2: 'A2' }],
+    ['U2', 'ic', 'BME280', { 1: '+3V3', 2: 'GND', 3: 'SDA', 4: 'SCL' }, { pins: ['VCC', 'GND', 'SDA', 'SCL'] }], ['Q1', 'nmos', '2N7000', { 1: 'GATE', 2: 'BZ', 3: 'GND' }], ['R5', 'resistor', '100', { 1: '+3V3', 2: 'BZ' }]]);
+  const fw = { mcu: { ref: 'U1', name: 'XIAO nRF52840' }, pins: ['LED', 'BTN', 'HALF', 'LOWLED', 'SDA', 'SCL', 'FREE', 'GATE'].map((n, i) => ({ mcu_pin: 'U1.' + (i + 3), name: 'D' + i, net: n, expr: 'D' + i })) };
+  const L = BC.layout(D, h, {}); ok(L.ok, 'the test board has a layout: ' + problems(L));
+  const T = X.tests(D, h, L, fw), k = n => T.list.find(t => t.net === n) || {};
+  ok(k('LED').kind === 'blink' && k('LED').high === true, 'an LED to ground lights on HIGH'); ok(k('LOWLED').kind === 'blink' && k('LOWLED').high === false, 'an LED from the supply lights on LOW');
+  ok(k('BTN').kind === 'button' && k('BTN').down === false, 'a button to ground is read with a pull-up'); ok(k('HALF').kind === 'volts' && Math.abs(k('HALF').want - 1.65) < 0.02 && k('HALF').min < 1.4 && k('HALF').max > 1.9, 'the divider gives half the supply: ' + JSON.stringify(k('HALF')));
+  ok(T.list[0].kind === 'i2c' && T.list[0].ref === 'U2' && T.list[0].chips === 1, 'one chip on the I2C bus'); ok(k('GATE').kind === 'blink' && k('GATE').ref === 'Q1', 'the transistor is switched'); ok(T.left.some(t => t.net === 'FREE'), 'a pin with nothing on it is listed as not tested');
+  ok(T.rails.some(r => r.net === '+3V3' && r.volts === 3.3), 'the supplies to measure first'); ok(/No microcontroller/.test(X.tests(D, h, L, null).error), 'no microcontroller: a clear message');
+  const ino = X.sketch(T, { name: 'Tést "board"' }); ok(!/[^\x00-\x7e]/.test(ino) && /blinkTest\(D0, true/.test(ino) && /voltTest\(D2, 1\.30/.test(ino) && /i2cTest\(1/.test(ino), 'the program holds every test');
+  if (process.env.INO_OUT) fs.writeFileSync(process.env.INO_OUT, ino);
+  const p = X.photoPrompt(L), n = L.steps.filter(s => /^(part|wire|lead)$/.test(s.kind)); ok(n.length > 8 && n.every(s => p.includes(`\n${s.n}: ${s.title}`)), 'the question lists every part and wire');
+  const a = X.photoAnswer('```json\n' + JSON.stringify({ usable: true, found: [n[0].n, n[1].n, 999], problems: [{ step: n[1].n, kind: 'wrong hole', seen: 'leg in f12', sure: 'low' }, { step: n[2].n, seen: 'missing', sure: 'high' }, { step: 4 }] }) + '\n```', L);
+  ok(a.problems.length === 2 && a.problems[0].step === n[2].n && a.found.length === 1 && a.unclear.length === n.length - 3 && a.total === n.length, 'steps the model did not mention count as not checked');
+  let threw = 0; try { X.photoAnswer('I cannot see it', L); } catch (e) { threw = 1; } ok(threw, 'no JSON: a clear error');
+}
+
 console.log(failed ? `\n${failed} FAILED, ${passed} passed` : `\nAll ${passed} checks passed`); process.exit(failed ? 1 : 0);

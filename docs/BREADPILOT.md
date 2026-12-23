@@ -26,7 +26,13 @@ part to go to its step. **From above** looks straight down, **Finished** shows t
 - **Parts to buy**: quantities, and which through-hole part or adapter board replaces a surface-mount part. You can save
   the list as CSV, or save the build guide: one page to print, with a picture for every step.
 - **Check**: the result of the comparison with the schematic, things to know before you build, and a table of the holes
-  that must beep with each other on a multimeter.
+  that must beep with each other on a multimeter. It also has two tests of the real board:
+  - **Test with the microcontroller** makes an Arduino program that tries every part the microcontroller can reach: LEDs, buttons,
+    buzzers, transistors, I2C chips, and the voltage at analog pins compared with the simulated one. It prints PASS or FAIL.
+    Pins without a test are listed with the reason.
+  - **Check with the camera** sends a photo of your board and the drawing to the AI model you have selected, and lists possible
+    mistakes with their step. It needs a model that can read pictures. It can miss mistakes, so use the multimeter before you
+    switch on. The photo goes to the provider of that model.
 - **Arrange**: choose the breadboard size, try another arrangement, or leave parts out.
 
 ## How it works

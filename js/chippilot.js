@@ -310,7 +310,9 @@ endmodule
     while ((m = re.exec(text))) out.push({ name: m[1], header: m[4] || '', body: m[5] });
     const used = new Set();
     for (const a of out) for (const b of out) if (a !== b && new RegExp('\\b' + b.name.replace(/\$/g, '\\$') + '\\s+(#\\s*\\(|[A-Za-z_][\\w$]*\\s*\\()').test(a.body)) used.add(b.name);
-    return out.map(x => ({ name: x.name, top: !used.has(x.name), ports: ports(x) }));
+    // "// direct" behind an inout port: in a full chip this pin goes straight to the bond pad, without the 0.5 kohm protection resistor
+    const direct = new Set([...Object.values(files || {}).join('\n').matchAll(/\binout\b[^\n/]*?([A-Za-z_][\w$]*)\s*,?\s*\/\/[^\n]*\bdirect\b/gi)].map(d => d[1]));
+    return out.map(x => ({ name: x.name, top: !used.has(x.name), ports: ports(x).map(p => p.dir === 'inout' && direct.has(p.name) ? Object.assign(p, { direct: true }) : p) }));
   }
   function ports(mod) {
     const out = [], seen = new Set();
@@ -372,7 +374,7 @@ endmodule
       const m = /\[\s*(\d+)\s*:\s*(\d+)\s*\]/.exec(p.width || '');
       if (p.width && !m) { errors.push(`The width of "${p.name}" (${p.width}) uses a parameter. A chip needs a fixed number of pins: write the numbers.`); continue; }
       const hi = m ? Math.max(+m[1], +m[2]) : 0, lo = m ? Math.min(+m[1], +m[2]) : 0;
-      for (let b = lo; b <= hi; b++) sig.push({ port: p.name, bit: m ? b : null, dir: p.dir, inst: 'pad_' + p.name + (m ? '_' + b : ''), kind: p.dir === 'input' ? 'in' : p.dir === 'inout' ? 'analog' : 'out' });   // an inout port is an analog pin
+      for (let b = lo; b <= hi; b++) sig.push({ port: p.name, bit: m ? b : null, dir: p.dir, inst: 'pad_' + p.name + (m ? '_' + b : ''), direct: !!p.direct, kind: p.dir === 'input' ? 'in' : p.dir === 'inout' ? 'analog' : 'out' });   // an inout port is an analog pin
     }
     if (/^(chip_top|bondpad)/.test(mod.name)) errors.push(`Rename the module "${mod.name}": the chip around it is called chip_top.`);
     if (!sig.length && !errors.length) errors.push('The design has no ports, so the chip would have no pins.');
@@ -415,7 +417,7 @@ ${pw},
     );`).join('\n')}
 
     (* keep *) ${mod.name} i_core (
-${Object.keys(groups).map(n => `        .${n}(${n}_core)`).join(',\n')}
+${Object.keys(groups).map(n => `        .${n}(${n}${groups[n][0].direct ? '_PAD' : '_core'})`).join(',\n')}
     );
 endmodule
 \`default_nettype wire
@@ -644,7 +646,7 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
 You work for a user who may not know Verilog. You write the design and its testbench, the tool runs them and gives you the results, and you fix what fails until the simulation passes and the layout builds cleanly.
 
 Rules for the Verilog:
-- Synthesizable Verilog-2005 for the design: no delays, no initial blocks, no $ tasks, a reset for every register, no latches, no inout ports (an inout port becomes an analog pad), fixed port widths written as numbers.
+- Synthesizable Verilog-2005 for the design: no delays, no initial blocks, no $ tasks, a reset for every register, no latches, no inout ports (an inout port becomes an analog pad with about 0.5 kohm of protection resistance in series; write the word "direct" in the comment behind the port for supplies, grounds and strong drivers of analog blocks, which must not have it), fixed port widths written as numbers.
 - One clock named clk unless the user says otherwise. Keep the top module's name stable once chosen. Never name a module chip_top.
 - The testbench goes in a separate file named <top>_tb.v with module <top>_tb. It must: generate the clock, apply reset, drive the inputs, CHECK the outputs with if statements, print lines starting with "PASS" or "FAIL" using $display, call $dumpfile("waves.vcd") and $dumpvars(0, <top>_tb), and end with $finish. Keep it short (it must finish within 20 seconds of simulation run time).
 
@@ -733,7 +735,12 @@ Do not claim that something passed unless the tool's result says so. If a result
     let cur = Object.keys(cfg.files)[0], st = null, job = null, timer = 0, closed = false, png = '', pngFor = '', runsList = [], viewer = null, simBusy = false, chatBusy = null, chatNote = '';
     const base = (typeof AI !== 'undefined' && AI.websiteLocalOrigin) || '';
     const $ = s => root.querySelector(s);
+    let viaPhone = false;                                     // no chip tools here: the paired PC does it (js/chiplink.js)
     async function api(op, body) {
+      const link = typeof ChipLink !== 'undefined' && ChipLink.paired(); if (viaPhone && link) return ChipLink.call(op, body || {});
+      try { return await apiHere(op, body); } catch (e) { if (!e.offline || !link) throw e; viaPhone = true; return ChipLink.call(op, body || {}); }
+    }
+    async function apiHere(op, body) {
       let r;
       try { r = await fetch(base + '/api/chip-tools/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CircuitPilot-App': '1' }, body: JSON.stringify(body || {}) }); }
       catch (e) { const er = new Error(window.PCBgoAndroid ? 'Simulation, layout and building run on a PC, not on a phone. Save the project with ⌥ GitHub and open it in the CircuitPilot Windows app.' : 'The chip tools run on your PC: start the CircuitPilot Windows app on this PC (or python server.py), then try again.'); er.offline = true; throw er; }
@@ -784,6 +791,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         <div class="note">Experimental. A build takes a few minutes for a small design. The first one also downloads the process files.</div>
       </div>
       <div class="card"><h3>Earlier builds</h3><div id="cpRuns" class="note">None yet.</div></div>
+      <div id="cpLink"></div>
       <div class="card"><h3>Layout viewer</h3><button id="cpGds">Open a GDS file…</button><input id="cpGdsFile" type="file" accept=".gds,.gds2,.gdsii" class="hidden"><div class="note">Shows any GDS file from this computer. Nothing is uploaded.</div></div>
     </div>
     <div class="pilot-main" id="cpMainD">
@@ -802,6 +810,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       <div id="cpAny"></div>
       <div id="cpOut"></div>
       <div class="card" id="cpBoard"></div>
+      <div class="card" id="cpTape"></div>
     </div>
     <div class="pilot-side hidden" id="cpSideA"></div><div class="pilot-main hidden" id="cpMainA"></div>`;
     function setMode(m) {
@@ -880,7 +889,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     function drawSetup() {
       const box = $('#cpSetup');
       if (!st) { box.innerHTML = ''; return; }
-      if (st.offline) { box.innerHTML = `<div class="card bad"><h3>Runs on your PC</h3><div>${esc(st.message)}</div><div class="note">You can use the library, write and keep the Verilog, view GDS files, put the chip on a circuit board and make its datasheet here; simulation and building need the CircuitPilot app on a Windows PC (or python server.py with Docker on Mac and Linux).</div></div>`; return; }
+      if (st.offline) { box.innerHTML = `<div class="card bad"><h3>Runs on your PC</h3><div>${esc(st.message)}</div><div class="note">You can use the library, write and keep the Verilog, view GDS files, put the chip on a circuit board and make its datasheet here; simulation and building need the CircuitPilot app on a Windows PC (or python server.py with Docker on Mac and Linux).</div></div><div id="cpPhone"></div>`; if (typeof ChipLink !== 'undefined') ChipLink.phoneCard($('#cpPhone'), P, () => { viaPhone = false; refresh(); }); return; }
       if (st.ready && !st.setting_up) { box.innerHTML = ''; return; }
       const wslOff = st.need === 'wsl', pct = Math.round(st.progress || 0);
       const what = wslOff ? 'One thing first: Windows has its Linux layer (WSL) switched off on this PC. Press Turn on WSL, allow the Windows prompt, restart the PC, then press Set up.'
@@ -907,7 +916,8 @@ Do not claim that something passed unless the tool's result says so. If a result
       } else box.innerHTML = '';
     }
     // from the chip to a circuit board, and the datasheet
-    const filesKey = () => { let h = 5381; for (const ch of JSON.stringify(cfg.files)) h = (h * 33 ^ ch.charCodeAt(0)) >>> 0; return h; };
+    const filesKey = () => ChipTape.filesKey(cfg.files);
+    const tapeState = () => { const key = filesKey(); return { key, sim: cfg.simPass === key, same: cfg.built && job && cfg.built.id === job.id ? cfg.built.key === key : undefined }; };
     const onBoard = (ref, key) => { const c = Model.comp && Model.comp(ref); return !!c && c.dbfp === key; };
     function drawBoard() {
       const box = $('#cpBoard'); if (!box) return;
@@ -917,9 +927,11 @@ Do not claim that something passed unless the tool's result says so. If a result
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0"><button class="primary" id="cpToPcb">${there ? 'Update the chip on the board' : 'Put it on a circuit board'}</button><button id="cpSheet">Open the datasheet</button><button id="cpSheetDl">Download the datasheet</button></div>
         <details><summary class="small muted">Package and pins</summary><div style="max-width:460px;margin-top:6px">${ChipBoard.pinSvg(pin, {})}</div></details>
         <div class="note">On the board: the chip with its symbol and footprint, a capacitor at every supply pin, a 1.2 V regulator, bias and reference parts for the analog pins, and a pin header. Then place and route the board in CircuitPilot as usual.</div>`}`;
+      const tape = $('#cpTape'); if (tape) { tape.classList.toggle('hidden', !!pin.error); if (!pin.error && typeof ChipTape !== 'undefined') ChipTape.panel({ box: tape, cfg, P, api, save, job: () => job && (job.top === cfg.top || job.full) ? job : null, state: tapeState }); }
     }
     const sheetHtml = async () => {
       const o = { sim: cfg.simPass === filesKey(), analog: cfg.analog, netlists: {} };
+      if (typeof ChipTape !== 'undefined') { const st = tapeState(); o.measured = ChipTape.measuredHtml(cfg, ChipTape.testPlan(cfg, { job, analog: cfg.analog, vectors: cfg.vectors && cfg.vectors.key === st.key ? cfg.vectors.v : null })); }
       try { if (job && (job.files || []).includes('png')) o.png = 'data:image/png;base64,' + (await api('file', { id: job.id, kind: 'png' })).b64; } catch (e) { }
       try { for (const b of (await api('blocks', { netlists: ChipBoard.analogParts(cfg, o).map(x => x.name) })).blocks) if (b.netlist) o.netlists[b.name] = b.netlist; } catch (e) { }
       try { o.rtl = await api('rtl', { files: designOnly(cfg.files), top: cfg.top }); } catch (e) { o.rtlError = e.message; }
@@ -1011,7 +1023,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         const r = await api('build', { files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk === 'own' ? cfg.ownPdk : cfg.pdk, util: +cfg.util || 40, die: die && cfg.kind === 'core' ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top,
           chip: chip ? { verilog: chip.verilog, sdc: chip.sdc, pads: chip.pads, die: chip.die, core: chip.core, clockPort: chip.clockPort, clockNet: chip.clockNet } : null, flow: cfg.kind === 'mine' && !to ? 'Chip' : '', magic_drc: !!cfg.magicDrc,
           own: cfg.pdk === 'own' ? { root: cfg.ownRoot, pdk: cfg.ownPdk, scl: cfg.ownScl, pad: cfg.ownPad } : null, folder: cfg.folder || '', extra });
-        cfg.last = r.id; save(); png = ''; pngFor = '';
+        cfg.last = r.id; cfg.built = { id: r.id, key: filesKey() }; save(); png = ''; pngFor = '';
         job = await api('job', { id: r.id });
         drawAll(); if (!timer) timer = setInterval(tick, 1500);
       } catch (e) { P.toast(e.message, 6000); refresh(); }
@@ -1085,6 +1097,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     }
     function showSim(tb, r) {
       const box = $('#cpSimOut'), v = verdict(r); if (v.pass && cfg.simPass !== filesKey()) { cfg.simPass = filesKey(); save(); }
+      if (v.pass && typeof ChipTape !== 'undefined') { const w = ChipTape.vectors(r.waves, ChipBoard.pinout(cfg)); cfg.vectors = w ? { key: filesKey(), v: w } : null; save(); drawBoard(); }
       box.innerHTML = `<div class="card${v.bad ? ' bad' : ''}"><h3>Simulation · ${esc(tb.top)} · ${r.seconds} s</h3><div style="margin-bottom:6px"><b style="color:var(${v.bad ? '--bad' : v.pass ? '--ok, #3ecf8e' : '--text'})">${esc(v.text)}</b></div>
         <pre class="small" style="max-height:220px;overflow:auto;white-space:pre-wrap;margin:0 0 8px">${esc(r.output || '(the testbench printed nothing)')}</pre>
         ${r.waves && r.waves.signals.length ? `<canvas id="cpWave" style="width:100%;display:block;border:1px solid var(--line);border-radius:6px"></canvas><div class="note">${r.waves.signals.length} signals over ${(t => +(r.waves.end * t.k).toPrecision(4) + ' ' + t.unit)(timeUnit(r.waves.timescale, r.waves.end))}. Buses are shown in hex.</div>` : '<div class="note">No waveforms: add $dumpfile("waves.vcd"); $dumpvars(0, ' + esc(tb.top) + '); to the testbench.</div>'}</div>`;
@@ -1169,7 +1182,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       e.preventDefault(); const a = e.target, s = a.selectionStart; a.setRangeText('    ', s, a.selectionEnd, 'end'); a.dispatchEvent(new Event('input'));
     });
     $('#cpAsk').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#cpSend').click(); } });
-    drawTabs(); drawDesign(); drawChat(); refresh();
+    drawTabs(); drawDesign(); drawChat(); refresh(); if (typeof ChipLink !== 'undefined') ChipLink.hostCard($('#cpLink'), P);
     if (cfg.mode === 'analog') setMode('analog');
     return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }

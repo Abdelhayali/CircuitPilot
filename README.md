@@ -28,7 +28,7 @@ Six tools work on the design that is open (press **Tools** in the app). Each kee
 - **PowerPilot**: battery life from the parts and the share of time asleep, sampling and transmitting, with the changes that would help most. It can also read a USB current meter.
 - **CostPilot**: cost per unit at 10, 100 and 1000 pieces across parts, board, assembly, case and battery, and which lines drive the cost. Board and assembly figures are estimates.
 - **AppPilot**: a phone or web app for your device under your own name, with live plots, recording and firmware update over BLE.
-- **BreadPilot**: your schematic on a 3D breadboard, built one step at a time. It places the parts, adds the wires and shows which leg goes in which hole. With a shopping list, a multimeter check and a printable guide. See [the guide](docs/BREADPILOT.md).
+- **BreadPilot**: your schematic on a 3D breadboard, built one step at a time. It places the parts, adds the wires and shows which leg goes in which hole. With a shopping list, a multimeter check, a test program for the microcontroller, a photo check by AI and a printable guide. See [the guide](docs/BREADPILOT.md).
 - **ChipPilot** (beta): chip design, analog and digital. See [ChipPilot](#chippilot-beta) below and the [ChipPilot guide](docs/CHIPPILOT.md).
 
 ## ChipPilot (beta)
@@ -45,9 +45,12 @@ ChipPilot designs chips: analog blocks and digital logic, up to a full chip layo
 | Library | 50 analog blocks (op-amps, comparators, ADCs, references, oscillators, on-off keying radio …) and 40 digital blocks (RISC-V microcontroller, UART, SPI, I2C, memories, neural network accelerators …): [the list](docs/CHIP_LIBRARY.md). |
 | Analog and digital together | A test can run your Verilog together with the transistors, for example a complete SAR ADC. |
 | Block layout | Draws the block from its netlist and runs DRC and LVS, then gives you its GDS and LEF to use in the Verilog design. |
+| After layout, corners, yield | Runs the tests again with the resistance and capacitance of the wires, at slow and fast devices, temperatures and supplies, and with random device variation (Monte Carlo) for the yield. |
 | Digital logic | Verilog editor, testbench simulation with waveforms (Icarus Verilog), synthesis, placement and routing with LibreLane (Yosys, OpenROAD, Magic, KLayout). |
 | Full chip | Analog blocks and logic inside one pad ring with bond pads, power ring, metal fill and seal ring; DRC, LVS, antenna, density and timing checks. |
 | Circuit board and datasheet | Puts the finished chip into a CircuitPilot schematic as a packaged part with the parts it needs around it, and writes its datasheet with the schematics of everything. |
+| To the foundry and back | Bonding diagram for the package, a list of what is missing before tape-out, and a test plan with a test program for a Pico or ESP32; measured values go into the datasheet. |
+| From the phone | Simulate and build on your own PC from the phone, encrypted, through your own GitHub repository. |
 | AI assistant | Writes the netlist, Verilog and tests from a prompt, sizes the circuit until the targets pass, and fixes layout errors. Drive it from the chat or from MCP clients with the `chip_*` tools. Use a local model for a process under NDA. |
 | Your own process | Private process profiles on your PC (models, device names, layout rules, KLayout or Calibre checks), never uploaded: [Process profiles](docs/PROCESS_PROFILE.md). |
 

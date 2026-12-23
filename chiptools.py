@@ -844,6 +844,19 @@ def _drc_cells(jid):
     return out
 
 
+def bond_pads(text):
+    """the bond pads of a finished chip, from its DEF: {"pads": [{inst, x, y}] (centre, µm from the lower left corner), "die": [w, h]}"""
+    u = re.search(r"UNITS DISTANCE MICRONS (\d+)", text or "")
+    a = re.search(r"DIEAREA \( (-?\d+) (-?\d+) \) \( (-?\d+) (-?\d+) \)", text or "")
+    if not u or not a:
+        return {}
+    k, x0, y0 = int(u.group(1)), int(a.group(1)), int(a.group(2))
+    half = lambda cell: (float((re.search(r"_(\d+)x\d+$", cell) or [0, 70])[1]) / 2)
+    pads = [{"inst": m.group(1), "x": round((int(m.group(3)) - x0) / k + half(m.group(2)), 3), "y": round((int(m.group(4)) - y0) / k + half(m.group(2)), 3)}
+            for m in re.finditer(r"^\s*- IO_BOND_(\S+) (bondpad\w*) .*?(?:FIXED|PLACED) \( (-?\d+) (-?\d+) \)", text, re.M)]
+    return {"pads": pads, "die": [(int(a.group(3)) - x0) / k, (int(a.group(4)) - y0) / k]} if pads else {}
+
+
 def job(b):
     jid = str(b.get("id") or _state["job"] or "")
     d = _dir(jid)
@@ -864,6 +877,8 @@ def job(b):
     if state != "running":
         out["cells"] = _cells(jid)
         out["drc_cells"] = _drc_cells(jid)
+        if "def" in files and out.get("full"):
+            out["bond"] = bond_pads(_read(_find(jid, "def"), "") or "")
         out["warnings"] = [l for l in (_read(os.path.join(d, "runs", "run", "warning.log"), "") or "").splitlines() if l.strip()][:40]
     return out
 
@@ -1514,6 +1529,9 @@ def analog(b):
         raise ValueError("no netlist to simulate")
     if len(netlist) > MAX_NETLIST:
         raise ValueError("the netlist is too large for this tool")
+    source = netlist
+    if b.get("wires"):
+        netlist = with_wires(netlist, b.get("top"))
     own, own_problems = own_tests(b.get("own"))
     tests = [t for t in (b.get("tests") if isinstance(b.get("tests"), list) else A_TESTS) if t in A_TESTS]
     if not tests and not own:
@@ -1695,9 +1713,12 @@ def analog(b):
         checked = [r for r in rows if r["pass"] is not None]
         missing = [k for k in (targets or {}) if (k in A_MEASURES and A_MEASURES[k][3] in tests and k not in vals) or
                    (k not in A_MEASURES and own and k not in vals and ((targets[k] or {}).get("min") not in (None, "") or (targets[k] or {}).get("max") not in (None, "")))]
+        ok_all = bool(checked) and all(r["pass"] for r in checked) and not failed and not missing
+        if b.get("wires") and checked:
+            keep_check(source, b.get("top"), "wired", {"all_pass": ok_all, "misses": [r["key"] for r in checked if not r["pass"]][:12]})
         return {"ok": not failed, "digital": logic, "rows": rows, "values": vals, "plots": plots, "logs": logs, "warnings": warnings, "failed": failed, "missing": missing,
-                "all_pass": bool(checked) and all(r["pass"] for r in checked) and not failed and not missing,
-                "tests": tests, "own_tests": [t["name"] for t in own], "conditions": c, "process": proc["id"], "top": chk["top"], "seconds": round(time.time() - t0, 1), "mismatch_used": mm}
+                "all_pass": ok_all,
+                "tests": tests, "own_tests": [t["name"] for t in own], "conditions": c, "process": proc["id"], "top": chk["top"], "seconds": round(time.time() - t0, 1), "mismatch_used": mm, "wires": bool(b.get("wires"))}
     finally:
         _analog_lock.release()
 
@@ -1887,6 +1908,206 @@ def analog_tune(b):
     return {"ok": True, "state": "running"}
 
 
+# ---------- analog: the spread of a real process: corners, supply and temperature, and chip-to-chip variation (Monte Carlo) ----------
+_spread = {"state": "idle"}
+# IHP keeps the variation of the process (one value per chip) and the mismatch between devices in two model sets: this joins them
+MC_LIB = r"""import re
+B = "/pdk/ihp-sg13g2/libs.tech/ngspice/models/"
+out = []
+for f, sec in (("cornerMOSlv", "mos_tt_stat"), ("cornerMOShv", "mos_tt_stat"), ("cornerRES", "res_typ_stat"), ("cornerCAP", "cap_typ_stat"), ("cornerHBT", "hbt_typ_stat"), ("cornerDIO", "dio_tt_stat")):
+    t = open(B + f + ".lib").read()
+    m = re.search(r"(?ims)^\.lib\s+" + sec + r"\s*$(.*?)^\.endl", t)
+    if not m:
+        continue
+    for l in m.group(1).splitlines():
+        i = re.match(r"(?i)\s*\.include\s+(\S+)", l)
+        if i:
+            n = i.group(1).strip("'\"")
+            mm = n.replace("_mod.lib", "_mod_mismatch.lib")
+            try:
+                open(B + mm).close()
+                n = mm
+            except OSError:
+                pass
+            l = ".include " + B + n
+            if n.endswith("_mod_mismatch.lib"):
+                q = B + n.replace("_mod_mismatch.lib", "_mismatch.lib")
+                try:
+                    open(q).close()
+                    out.append(".include " + q)
+                except OSError:
+                    pass
+        out.append(l)
+open("mc.lib", "w").write("\n".join(out) + "\n")
+"""
+SUPPLY = re.compile(r"^(v\S*\s+(?:[a-z]*vdd\w*|vcc\w*|vbat)\s+(?:0|gnd|vss)\s+(?:dc\s+)?)(\d*\.?\d+)(?=\s|$)")
+
+
+def supply_scaled(tests, k):
+    """own tests with their supply voltage changed by the factor k (sources to a net called vdd, avdd, vdd33 …)"""
+    return [dict(t, circuit=[SUPPLY.sub(lambda m: m.group(1) + "%g" % (float(m.group(2)) * k), l) for l in t["circuit"]]) for t in tests]
+
+
+def spread_points(kind, c, corners, n=50, temps=(-20, 85), supply=0.1):
+    """the runs: [{corner, temp, supply (factor), seed}]"""
+    if kind == "mc":
+        return [{"corner": c["corner"], "temp": c["temp"], "supply": 1.0, "seed": i + 1} for i in range(n)]
+    out = [{"corner": c["corner"], "temp": c["temp"], "supply": 1.0}]
+    for k in corners:
+        for t in temps:
+            for v in ((1 - supply, 1 + supply) if supply else (1.0,)):
+                out.append({"corner": k, "temp": float(t), "supply": round(v, 4)})
+    return out
+
+
+def spread_summary(kind, points, vals, targets):
+    """the table: for every target its lowest, typical and highest value over the runs, which run was the worst and how many passed"""
+    rows, good = [], [True] * len(points)
+    num = lambda x: None if x in (None, "") else float(x)
+    for k, t in (targets or {}).items():
+        lo, hi = num((t or {}).get("min")), num((t or {}).get("max"))
+        if lo is None and hi is None:
+            continue
+        v = [x.get(k) for x in vals]
+        have = [(x, i) for i, x in enumerate(v) if x is not None]
+        ok = [x is not None and (lo is None or x >= lo) and (hi is None or x <= hi) for x in v]
+        good = [a and b for a, b in zip(good, ok)]
+        if not have:
+            rows.append({"key": k, "min": lo, "max": hi, "passed": 0, "runs": len(v), "missing": len(v)})
+            continue
+        xs = sorted(x for x, _ in have)
+        mean = sum(xs) / len(xs)
+        worst = max(have, key=lambda q: max(-1e99 if lo is None else lo - q[0], -1e99 if hi is None else q[0] - hi))
+        rows.append({"key": k, "min": lo, "max": hi, "low": xs[0], "high": xs[-1], "mean": mean, "median": xs[len(xs) // 2], "sigma": math.sqrt(sum((x - mean) ** 2 for x in xs) / max(1, len(xs) - 1)),
+                     "typical": v[0] if kind == "corners" else None, "passed": sum(ok), "runs": len(v), "missing": len(v) - len(have), "worst": dict(points[worst[1]], value=worst[0]), "values": v if kind == "mc" else None})
+    n = sum(good)
+    res = {"kind": kind, "rows": rows, "runs": len(points), "good": n, "all_pass": bool(rows) and n == len(points)}
+    if kind == "mc" and points:         # the share of good chips, with the range that this number of samples allows (95 %)
+        p, z, m = n / len(points), 1.96, len(points)
+        c_, w_ = (p + z * z / (2 * m)) / (1 + z * z / m), z * math.sqrt(p * (1 - p) / m + z * z / (4 * m * m)) / (1 + z * z / m)
+        res["yield"] = {"pct": round(100 * p, 1), "low": round(100 * max(0, c_ - w_), 1), "high": round(100 * min(1, c_ + w_), 1)}
+    if kind == "corners":
+        res["bad"] = [dict(points[i], misses=[r["key"] for r in rows if (lambda x: x is None or (r["min"] is not None and x < r["min"]) or (r["max"] is not None and x > r["max"]))(vals[i].get(r["key"]))]) for i in range(len(points)) if not good[i]]
+    return res
+
+
+def _spread_batch(nl, own, tests, points, c, proc, kind, limit):
+    d = os.path.join(DATA, "chip", "analog")
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+
+    def put(name, text):
+        with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+    put("design.sp", nl + "\n")
+    chk, runs = analog_check(nl, None, free=not tests), []
+    mc = (proc.get("sim") or {}).get("monte_carlo")
+    if kind == "mc":
+        proc = dict(proc, sim=dict(proc["sim"], lib=[".include mc.lib"] if proc.get("builtin") else list(mc)))
+        put("mc.py", MC_LIB)
+    for i, p in enumerate(points):
+        ci = dict(c, corner=p["corner"], temp=p["temp"], vdd=c["vdd"] * p["supply"])
+        seed = f".option seed={p['seed']}\n" if p.get("seed") else ""
+        add = lambda text: text.replace("\n", "\n" + seed, 1)
+        for t in tests:
+            put(f"r{i}_{t}.sp", add(analog_deck(t, chk, ci, "design.sp", proc)))
+            runs.append(f"r{i}_{t}")
+        for t in supply_scaled(own, p["supply"]):
+            put(f"r{i}_o_{t['key']}.sp", add(own_deck(dict(t, plots=[]), ci, "design.sp", proc)))
+            runs.append(f"r{i}_o_{t['key']}")
+    put(".spiceinit", "\n".join(["set num_threads=1"] + [str(l) for l in (proc.get("sim") or {}).get("init") or []]) + "\n")
+    mounts = {"/sim": d}
+    md = str((proc.get("sim") or {}).get("models_dir") or "").strip()
+    if md:
+        mounts["/models"] = md
+    pre = "python3 mc.py; " if kind == "mc" and proc.get("builtin") else ""
+    try:
+        subprocess.run(_argv("cp-chip-analog", mounts, "/sim", pre + _spice_cmd(runs, limit), ANALOG_IMAGE), capture_output=True, timeout=limit * len(runs) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+    except subprocess.TimeoutExpired:
+        if _engine()["how"] == "docker":
+            _call(["kill", "cp-chip-analog"], 10)
+    out = []
+    for i, p in enumerate(points):
+        vals = {}
+        for t in [*tests, *("o_" + t["key"] for t in own)]:
+            log = _plain(_read(os.path.join(d, f"r{i}_{t}.log"), "") or "")
+            if "Transient op started" in log or not re.search(r"\[exit [01]\]\s*$", log):
+                continue
+            v = _values(log)
+            vals.update(_tune_values(t, v, dict(c, vdd=c["vdd"] * p["supply"])) if t in tests else v)
+        out.append({k: v for k, v in vals.items() if isinstance(v, (int, float)) and math.isfinite(v)})
+    return out
+
+
+def _spread_run(nl, own, tests, points, targets, c, proc, kind, limit, src=None):
+    st = _spread
+    try:
+        vals, size = [], max(1, min(30, (os.cpu_count() or 4) - 3)) * 2
+        for i in range(0, len(points), size):
+            vals += _spread_batch(nl, own, tests, points[i:i + size], c, proc, kind, limit)
+            st.update(done=len(vals), result=spread_summary(kind, points[:len(vals)], vals, targets))
+            if st.get("stop"):
+                break
+        st["state"] = "done"
+        if src and not st.get("stop") and st.get("result"):
+            keep_check(src[0], src[1], kind, dict({k: v for k, v in st["result"].items() if k in ("runs", "good", "all_pass", "yield")}, wires=bool(st.get("wires"))))
+    except Exception as e:
+        st.update(state="failed", error=str(e)[:400])
+    finally:
+        st["seconds"] = round(time.time() - st["t0"], 1)
+        _analog_lock.release()
+
+
+def analog_spread(b):
+    """corners or Monte Carlo of the block against its targets: action start {kind: corners | mc, runs, temps [low, high], supply_pct, wires} / state / stop"""
+    act = b.get("action") or "start"
+    if act == "state":
+        return {k: v for k, v in _spread.items() if k != "t0"}
+    if act == "stop":
+        _spread["stop"] = True
+        return {"ok": True}
+    kind = "mc" if b.get("kind") == "mc" else "corners"
+    nl = str(b.get("netlist") or "").replace("\r", "")
+    if not nl.strip() or len(nl) > MAX_NETLIST:
+        raise ValueError("no netlist to simulate")
+    free = bool(b.get("tests") == [] or not b.get("tests"))
+    own, problems = own_tests(b.get("own"))
+    tests = [t for t in (b.get("tests") or []) if t in A_TESTS]
+    mods = ccosim.modules({str(k): str(v) for k, v in ((b.get("digital") or {}).get("files") or {}).items()})
+    slow = {k for ks in ccosim.used(own, [m for m in mods if m.lower() not in spice_subckts(nl)]).values() for k in ks}
+    words = lambda ts: {w for t in ts for l in t["control"] for w in re.findall(r"[a-z_]\w*", l.lower())}
+    skip = words([t for t in own if t["key"] in slow]) - words([t for t in own if t["key"] not in slow])
+    own = [t for t in own if t["key"] not in slow]
+    chk = analog_check(nl, b.get("top"), free=free)
+    if chk["problems"] or problems:
+        raise ValueError(" ".join(chk["problems"] + problems))
+    if not own and not tests:
+        raise ValueError("there is no test to run" + (" (tests with the logic in them take minutes each and are left out here)" if slow else ""))
+    targets = {k: v for k, v in (b.get("targets") or {}).items() if k.lower() not in skip}
+    if not any((t or {}).get(x) not in (None, "") for t in targets.values() for x in ("min", "max")):
+        raise ValueError("there is no target to compare with")
+    proc = cproc.get(DATA, b.get("process"))
+    if kind == "mc" and not proc.get("builtin") and not (proc.get("sim") or {}).get("monte_carlo"):
+        raise ValueError(f"the profile of {proc['id']} names no statistical models (sim.monte_carlo: the .lib lines of its Monte Carlo section)")
+    c, src = _cond(b.get("conditions"), proc), (nl, b.get("top"))
+    if b.get("wires"):
+        nl = with_wires(nl, b.get("top"))
+    temps = [float(t) for t in (b.get("temps") or (-20, 85))][:3]
+    sup = max(0.0, min(0.3, float(10 if b.get("supply_pct") in (None, "") else b["supply_pct"]) / 100))
+    if any(not -55 <= t <= 150 for t in temps):
+        raise ValueError("the temperature is -55 to 150 °C")
+    points = spread_points(kind, c, list(proc["sim"]["corners"]), max(10, min(1000, int(b.get("runs") or 50))), temps, sup)
+    e = _engine(True)
+    if not e["ready"] or not e["analog"]:
+        raise ValueError("the analog tools are not set up yet")
+    if not _analog_lock.acquire(blocking=False):
+        raise ValueError("an analog simulation is already running")
+    _spread.clear()
+    _spread.update(state="running", kind=kind, done=0, total=len(points), wires=bool(b.get("wires")), left_out=sorted(slow), t0=time.time())
+    threading.Thread(target=_spread_run, args=(nl, own, tests, points, targets, c, proc, kind, max(10, min(300, int(b.get("seconds") or 90))), src), daemon=True).start()
+    return {"ok": True, "state": "running", "total": len(points)}
+
+
 # ---------- analog: the layout of a block (GDS and LEF), checked with the foundry's DRC and LVS decks ----------
 BLOCKS = os.path.join(DATA, "chip", "blocks")       # finished blocks, seen by a chip build as /blocks
 KL = "/pdk/ihp-sg13g2/libs.tech/klayout"
@@ -2019,6 +2240,107 @@ def analog_lef(info, digital=None):
     return "\n".join(L)
 
 
+WIRE_R = {"sheet": {"Metal1": 0.110, "Metal2": 0.088, "Metal3": 0.088, "Metal4": 0.088, "Metal5": 0.088}, "via": 9.0, "contact": 15.0}     # ohm: IHP SG13G2, typical
+
+
+def wire_netlist(netlist, top, wires, caps, ground, rr=None):
+    """the block with its wiring: every device terminal gets its own node, joined to its net by the resistance of its wire,
+    and the capacitances found in the layout are added. -> (netlist, [{net, c, r}] largest first)
+    wires: where the generator drew every wire (info.json); caps: [[net, net or "0", farad]]; ground: the net of the substrate"""
+    rr = dict(WIRE_R, **(rr or {}))
+    sheet, via, cont, TW = dict(WIRE_R["sheet"], **(rr.get("sheet") or {})), float(rr["via"]), float(rr["contact"]), float(wires["width"])
+    order = ["Metal1", "Metal2", "Metal3", "Metal4", "Metal5"]
+    WD = wires.get("wide") or {}        # {net: [width, vias side by side]}
+    wd, nv = (lambda n: float((WD.get(n) or [TW])[0])), (lambda n: int((WD.get(n) or [0, 1])[1]))
+    res, nodes, mid, term, far = [], {}, {}, {}, {}
+
+    def new(net):
+        nodes[net] = nodes.get(net, 0) + 1
+        return f"{net}__{nodes[net]}"
+
+    def rs(a, b, v):
+        res.append((a, b, max(v, 1e-3)))
+    spine = {n: [] for n in wires["spine"]}
+    single = {}
+    for row in wires["rows"]:
+        for net, (ty, _x0, _x1) in row["tracks"].items():
+            pts = []
+            for dev, t, n, px, ay, layer, jog in row["terms"]:
+                if n == net:
+                    a, b = sorted((order.index(layer), order.index("Metal3"))) if layer in order else (2, 2)
+                    v = via * (b - a) + (cont if t == "g" else 0) + sheet["Metal2"] * jog / TW + sheet["Metal3"] * abs(ty - ay) / TW + via / nv(net)
+                    k, tn = new(net), new(net)
+                    rs(tn, k, v)
+                    term[(dev, t)] = tn
+                    pts.append((px, k, v))
+            if net in wires["spine"]:
+                k = new(net)
+                pts.append((wires["spine"][net][0], k, 0))
+                spine[net].append((ty, k))
+            pts.sort()
+            for p, q in zip(pts, pts[1:]):
+                rs(p[1], q[1], sheet["Metal4"] * (q[0] - p[0]) / wd(net))
+            single[net] = pts[len(pts) // 2][1]
+            far[net] = max(far.get(net, 0), max(v for _, _, v in pts) + sheet["Metal4"] * (pts[-1][0] - pts[0][0]) / wd(net))
+    name = {}
+    for net, pts in spine.items():
+        x, y0, y1, pin = wires["spine"][net]
+        pts.sort()
+        line = [(y, new(net)) for y, _ in pts]
+        for (y, a), (_, b) in zip(line, pts):
+            rs(a, b, via / nv(net) ** 2)
+        for p, q in zip(line, line[1:]):
+            rs(p[1], q[1], sheet["Metal3"] * (q[0] - p[0]) / wd(net))
+        mid[net] = line[len(line) // 2][1]
+        far[net] += via / nv(net) ** 2 + sheet["Metal3"] * (y1 - y0) / wd(net)
+        if pin:
+            rs(net, line[0][1], sheet["Metal3"] * (line[0][0] - y0) / wd(net))
+        else:
+            name[mid[net]] = net            # a net inside the block keeps its name in the middle of its wire
+    for net, k in single.items():
+        if net not in spine:
+            mid[net] = k
+            name[k] = net
+    nn = lambda k: name.get(k, k)
+    at = lambda n: ground if n == "0" else nn(mid.get(n, n))
+    total, L = {}, []
+    for i, (a, b, f) in enumerate(caps):
+        a, b = a or "0", b or "0"
+        if at(a) == at(b) or f < 1e-18:
+            continue
+        L.append(f"Cwire{i} {at(a)} {at(b)} {f:.4g}")
+        for n in (a, b):
+            total[n] = total.get(n, 0) + f
+    L += [f"Rwire{i} {nn(a)} {nn(b)} {v:.4g}" for i, (a, b, v) in enumerate(res)]
+    out, inside, copies = [], False, {}
+    for (dev, _t) in term:
+        copies.setdefault(re.sub(r"_\d+$", "", dev), set()).add(dev)
+    for l in spice_lines(netlist):
+        w = l.split()
+        if w[0] == ".subckt":
+            inside = len(w) > 1 and w[1] == top
+        if inside and w[0] == ".ends":
+            out += ["* the wiring of the layout"] + L
+            inside = False
+        args = [i for i, x in enumerate(w) if "=" not in x]
+        if not inside or w[0].startswith(".") or w[0][0] not in "xmrcdq":
+            out.append(l)
+            continue
+        head = re.match(r"\S+(?:\s+(?!\S*=)[^\s=]+(?!\s*=))*", l).group(0).split()      # name, nodes, device
+        rest, pins = l[len(re.match(r"\S+(?:\s+(?!\S*=)[^\s=]+(?!\s*=))*", l).group(0)):], head[1:-1]
+        devs = [w[0]] if any(k[0] == w[0] for k in term) else sorted(copies.get(w[0], ()), key=lambda d: int(d.rsplit("_", 1)[1]))
+        if not devs:
+            out.append(l)
+            continue
+        order_ = wires.get("pins", {}).get(head[-1]) or []
+        for d in devs:
+            ns = [nn(term[(d, t)]) if (d, t) in term else n for t, n in zip(order_, pins)] if len(order_) == len(pins) else pins
+            tail = re.sub(r"(?<![a-z_])(m|mult|nr)\s*=\s*('[^']*'|\{[^}]*\}|\S+)", "m=1" if wires.get("m", {}).get(head[-1], "m") == "m" else wires["m"][head[-1]] + "=1", rest) if d != w[0] else rest
+            out.append(" ".join([d, *ns, head[-1]]) + " " + tail.strip())
+    rows = sorted(({"net": n, "c": round(total.get(n, 0) * 1e15, 2), "r": round(far.get(n, 0), 1)} for n in far), key=lambda x: -x["c"])
+    return "\n".join(["* " + top + " with the resistance and capacitance of its layout"] + out) + "\n", rows
+
+
 def _drc_report(path, info, limit=8):
     """the violations of a KLayout report: [{rule, text, count, where: [{x, y, near}]}]"""
     s = _read(path, "") or ""
@@ -2033,6 +2355,74 @@ def _drc_report(path, info, limit=8):
                 near = next((w[0] for w in info.get("where", []) if w[1] - 1 <= n[0] <= w[3] + 1 and w[2] - 1 <= n[1] <= w[4] + 1), "the wiring")
                 r["where"].append({"x": round(n[0], 2), "y": round(n[1], 2), "near": near})
     return sorted(rules.values(), key=lambda r: -r["count"])
+
+
+def with_wires(netlist, top=""):
+    """the same block with the wiring of its layout, when the layout on this PC was made from this very netlist"""
+    name = analog_check(netlist, top, free=True)["top"]
+    d = os.path.join(BLOCKS, name) if re.fullmatch(r"[a-z_]\w{0,40}", name or "") else ""
+    same = lambda t: [re.sub(r"\s+", " ", l) for l in spice_lines(t)]
+    old, text = (_read(os.path.join(d, name + x), "") or "" for x in (".sp", "_wires.sp")) if d else ("", "")
+    if not old:
+        raise ValueError("make the layout first: the wiring comes from it")
+    if same(old) != same(netlist):
+        raise ValueError("the netlist has changed since the layout was made: make the layout again")
+    if not text:
+        raise ValueError("the wiring of this layout was not measured: make the layout again")
+    return text
+
+
+def _same_netlist(name):
+    """a mark of the netlist a finished block was laid out from"""
+    return hashlib.sha256("\n".join(re.sub(r"\s+", " ", l) for l in spice_lines(_read(os.path.join(BLOCKS, name, name + ".sp"), "") or "")).encode()).hexdigest()
+
+
+def keep_check(netlist, top, key, value):
+    """what a simulation said about a finished block (wiring, corners, yield), kept beside its layout for the tape-out check"""
+    try:
+        name = analog_check(netlist, top, free=True)["top"]
+        if not re.fullmatch(r"[a-z_]\w{0,40}", name or "") or not os.path.isfile(os.path.join(BLOCKS, name, name + ".sp")):
+            return
+        same = lambda t: [re.sub(r"\s+", " ", l) for l in spice_lines(t)]
+        if same(netlist) != same(_read(os.path.join(BLOCKS, name, name + ".sp"), "") or ""):
+            return
+        p, mark = os.path.join(BLOCKS, name, "checks.json"), _same_netlist(name)
+        try:
+            old = json.loads(_read(p, "") or "{}")
+        except ValueError:
+            old = {}
+        if old.get("mark") != mark:
+            old = {"mark": mark}
+        if key == "wired":
+            old["wired"] = value
+        else:
+            old.setdefault("spread", {})[key] = value
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(old, f)
+    except OSError:
+        pass
+
+
+def _checks(name):
+    try:
+        c = json.loads(_read(os.path.join(BLOCKS, name, "checks.json"), "") or "{}")
+    except ValueError:
+        return {}
+    return {k: v for k, v in c.items() if k != "mark"} if c.get("mark") == _same_netlist(name) else {}
+
+
+def floor_plan(netlist):
+    """what the netlist says about its layout, in comments:
+      * rows: XC1 XM1 XM2 | XC2 XM3 XM4        devices of a row, left to right, bottom row first; devices that are not named are placed by the program
+      * wide: vdd=4u vss=4u out=3u             nets that carry current get wider wires with more vias"""
+    rows, wide = [], {}
+    for l in str(netlist).splitlines():
+        m = re.match(r"\s*\*+\s*(rows|wide)\s*:\s*(.*)$", l, re.I)
+        if m and m.group(1).lower() == "rows":
+            rows += [r.split() for r in m.group(2).split("|") if r.split()]
+        elif m:
+            wide.update({k.lower(): float(v) for k, v in re.findall(r"([\w.]+)\s*=\s*(\d*\.?\d+)\s*u?m?\b", m.group(2))})
+    return {"rows": rows, "wide": wide}
 
 
 def layout(b):
@@ -2070,9 +2460,16 @@ def layout(b):
             spec["tech"] = {"layers": (proc.get("layout") or {}).get("layers") or {}, "rules": (proc.get("layout") or {}).get("rules") or {}}
         if isinstance(b.get("rows"), list):
             spec["rows"] = [[str(n) for n in r] for r in b["rows"] if isinstance(r, list)]
+        plan = floor_plan(netlist)
+        spec.update({k: v for k, v in plan.items() if v and k not in spec})
         if b.get("gap"):
             spec["gap"] = max(3.0, min(50.0, float(b["gap"])))
-        for n, t in (("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f, proc)), (name + ".sp", netlist.replace("\r", ""))):
+        lay_ = proc.get("layout") or {}
+        wcfg = dict(lay_.get("wires") or {}, layers=dict(chiplayout.LAYERS, **{k: list(v) for k, v in (lay_.get("layers") or {}).items() if isinstance(v, (list, tuple))}), texts=[["Metal3.text", "Metal3"], ["Metal4.text", "Metal4"]])
+        if proc.get("builtin"):
+            wcfg["table"] = "/pdk/ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech"
+        pex = bool(wcfg.get("table") or wcfg.get("coeff"))
+        for n, t in (("pex.py", chiplayout.PEX), ("pex.json", json.dumps(wcfg)), ("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f, proc)), (name + ".sp", netlist.replace("\r", ""))):
             with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(t)
         checks = proc.get("checks") or {}
@@ -2082,6 +2479,7 @@ def layout(b):
         cmd = (f"export KLAYOUT_PATH={KL}; T={KL}/tech; "
                f"klayout -zz -r gen.py -rd spec=spec.json -rd out={name}.gds -rd info=info.json > gen.log 2>&1 || exit 0; "
                f"klayout -zz -r render.py -rd gds={name}.gds -rd png={name}.png -rd w=1500 -rd h=1200 > render.log 2>&1; "
+               + (f"klayout -b -r pex.py -rd gds={name}_pex.gds -rd top={name} -rd spec=pex.json -rd out=caps.json > pex.log 2>&1; " if pex else "")
                + (f"klayout -b -r $T/lvs/sg13g2.lvs -rd input=/work/{name}.gds -rd topcell={name} -rd schematic=/work/{name}.cdl -rd report=/work/lvs.lvsdb "
                   f"-rd target_netlist=/work/{name}_extracted.cir -rd run_mode=flat -rd combine_devices=true -rd top_lvl_pins=true > lvs.log 2>&1; " if ihp_lvs else "")
                + (f"python3 $T/drc/run_drc.py --path=/work/{name}.gds --topcell={name} --run_dir=/work/drc --no_density --mp=4 > drc.log 2>&1; " if ihp_drc else "") + "true")
@@ -2134,6 +2532,19 @@ def layout(b):
                 res["drc"]["log"] = _plain(dlog)[-800:]
         res["checked"] = {"drc": tool["drc"] if drc else "", "lvs": tool["lvs"]}
         res["clean"] = bool(tool["lvs"] and lvs["match"] and (b.get("drc") is False or (drc and res["drc"]["ran"] and res["drc"]["count"] == 0)))
+        res["wires"] = {"ok": False, "why": "this process has no wire values in its profile (layout.wires)"}
+        if pex:
+            try:
+                caps = json.loads(_read(os.path.join(d, "caps.json"), "") or "")["caps"]
+                devs_ = proc.get("devices") or {}
+                wi = dict(info["wires"], pins={k: [str(x) for x in v.get("pins") or []] for k, v in devs_.items() if isinstance(v, dict)}, m={k: str((v.get("params") or {}).get("mult") or "m").lower() for k, v in devs_.items() if isinstance(v, dict)})
+                gnd = next((p_ for p_ in f["pins"] if A_PORTS.get(p_) == "vss"), "0")
+                text, rows_ = wire_netlist(netlist, name, wi, caps, gnd, wcfg)
+                with open(os.path.join(d, name + "_wires.sp"), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(text)
+                res["wires"] = {"ok": True, "nets": rows_[:40]}
+            except (ValueError, KeyError, StopIteration) as ex:
+                res["wires"] = {"ok": False, "why": "the wiring could not be measured: " + str(ex)[:160] + " " + _plain(_read(os.path.join(d, "pex.log"), "") or "")[-200:]}
         p = res["files"].get("png")
         if p and b.get("picture") is not False and os.path.getsize(p) < 3_000_000:
             with open(p, "rb") as fh:
@@ -2197,7 +2608,7 @@ def blocks(b=None):
     for n in sorted(os.listdir(BLOCKS)) if os.path.isdir(BLOCKS) else []:
         try:
             r = json.loads(_read(os.path.join(BLOCKS, n, "result.json"), "") or "")
-            out.append({"name": r["name"], "width": r["width"], "height": r["height"], "clean": r.get("clean"), "pins": r.get("pins"), "block": r.get("block"), **({"netlist": _read(os.path.join(BLOCKS, n, n + ".sp"), "") or ""} if r["name"] in want else {})})
+            out.append({"name": r["name"], "width": r["width"], "height": r["height"], "clean": r.get("clean"), "pins": r.get("pins"), "block": r.get("block"), "checks": _checks(n), **({"netlist": _read(os.path.join(BLOCKS, n, n + ".sp"), "") or ""} if r["name"] in want else {})})
         except (ValueError, KeyError):
             pass
     return {"blocks": out}
@@ -2223,6 +2634,8 @@ def api(op, body=None):
         return analog(b)
     if op == "rtl":
         return rtl(b)
+    if op == "analog_spread":
+        return analog_spread(b)
     if op == "analog_tune":
         return analog_tune(b)
     if op == "analog_check":

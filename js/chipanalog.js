@@ -250,6 +250,7 @@ The netlist (one file):
 - No .control, .include, .lib, .tran, .ac, .op or .end lines: the tool adds models and analyses. The tool's instance is named x1; a top-level ".nodeset v(x1.node)=0.6 …" line helps the DC solution and is needed for nodes held only by pseudo-resistors.
 %%DEVICES%%
 - A pin that carries a logic signal to or from the digital part of the chip is named in a comment line: "* digital: rst in, cmp out" (in = driven by the logic, out = drives the logic).
+- Two more comment lines steer the layout. "* wide: vdd=4u vss=4u out=4u" gives nets that carry more than about 1 mA wide wires with several vias (a normal wire is 0.3 um: about 100 ohm along a block). "* rows: XC1 XM1 XM2 | XC2 XM3" gives the devices of each row, bottom row first: use it when a circuit works before layout and fails with its wiring, for example one row per stage of a high-gain amplifier so that the output does not couple back into the input, or short rows for the nodes of a fast oscillator.
 - A parameter named mismatch (default 0) that makes the two input halves unequal, for example m={m_cin*(1+mismatch)} on one input capacitor, lets the tool measure a realistic CMRR.
 
 What usually matters for a low-frequency biomedical amplifier: flicker (1/f) noise dominates, so the input pair and above all the mirror load need a large gate area and the load a long channel; input capacitors must be larger than the gate capacitance of the input pair; the bias current sets the thermal floor; the pseudo-resistors and the feedback capacitor set the high-pass corner.
@@ -289,6 +290,7 @@ NEXT: ask        (you need an answer from the user, or the work is done)
 
 The layout: the tool draws every device with the foundry's generators, places them in rows and wires them, then checks with the foundry's DRC and LVS decks. You can set the floor plan with one line per row, bottom row first, devices left to right by their instance names: "ROW: xm1 xm2" (devices you leave out are placed automatically; a transistor with m copies moves as one name). Keep matched devices in the same row next to each other. If the result lists DRC violations near a device, change that device (size, ng, m) or the floor plan and draw again; if LVS does not match, compare the extracted netlist with yours. Never say the layout is clean unless the tool's result says CLEAN.
 
+Three more checks before a block is finished. "NEXT: corners" runs every process corner, cold and hot, with a low and a high supply, and says which targets fail where. "NEXT: montecarlo" runs 50 chips with the foundry's random variation and gives the yield. "NEXT: wires" (after a layout of this very netlist) repeats the tests with the resistance and capacitance of the drawn wiring. Give a target some room at the typical corner so that it also holds at the others.
 Change a few parameters per round, by a factor you can justify, and read the results before the next change. Never claim a target is met unless the tool's result says so. When all targets pass, give the user the main figures and the cost (current, capacitor and transistor area) in three or four sentences and end with NEXT: ask. If a target cannot be met, say what it would cost and ask.`;
   // the instructions for one process: its name and its devices, as the profile describes them
   function aiSystem(proc) {
@@ -313,7 +315,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
     t = t.replace(/^[ \t]*CORNER:[ \t]*(tt|ss|ff|sf|fs)\b[^\n]*$/gim, (m, v) => { out.set.corner = v.toLowerCase(); return ''; });
     t = t.replace(/^[ \t]*ROW:[ \t]*([A-Za-z_][\w \t]*)$/gm, (m, v) => { (out.rows = out.rows || []).push(v.trim().toLowerCase().split(/\s+/)); return ''; });
     t = t.replace(/^[ \t]*TEMPLATE:[ \t]*[`*]*([a-z_]\w*)[ \t`*.]*$/gim, (m, v) => { out.template = v.toLowerCase(); return ''; });
-    t = t.replace(/^[ \t]*NEXT:[ \t]*([^\n]*)$/gm, (m, v) => { const w = (/^[`*]*(simulate|tune|layout|ask)/i.exec(v.trim()) || [])[1]; if (w) { out.next = w.toLowerCase(); return ''; } return m; });
+    t = t.replace(/^[ \t]*NEXT:[ \t]*([^\n]*)$/gm, (m, v) => { const w = (/^[`*]*(simulate|tune|layout|corners|montecarlo|wires|ask)/i.exec(v.trim()) || [])[1]; if (w) { out.next = w.toLowerCase(); return ''; } return m; });
     out.say = t.replace(/\n{3,}/g, '\n\n').trim();
     return out;
   }
@@ -349,6 +351,28 @@ Change a few parameters per round, by a factor you can justify, and read the res
     if (!r.lvs.match) L.push('LVS: ' + (r.lvs.log || 'the extracted netlist differs'), '--- extracted from the layout ---', String(r.lvs.extracted || '').slice(0, 2500));
     return L.join('\n');
   }
+  // the result of the corners or the Monte Carlo run, as text
+  const pointText = p => p ? `${p.corner}, ${p.temp} °C${p.supply && p.supply !== 1 ? ', supply ' + Math.round(p.supply * 100) + ' %' : ''}${p.seed ? ', chip ' + p.seed : ''}` : '';
+  function spreadText(q) {
+    if (!q || !q.rows) return 'No spread yet.';
+    const L = [q.kind === 'mc' ? `MONTE CARLO RESULT (${q.runs} chips): ${q.good} pass every target, yield ${q.yield.pct} % (95 % sure it is ${q.yield.low} to ${q.yield.high} %)` : `CORNERS RESULT (${q.runs} runs): ${q.good} pass every target`];
+    for (const x of q.rows) L.push(`- ${(LABELS[x.key] || [x.key])[0]}: ` + (x.low == null ? 'never measured' : `${fmtVal(x.low, 4)} to ${fmtVal(x.high, 4)}${q.kind === 'mc' ? `, mean ${fmtVal(x.mean, 4)}, sigma ${fmtVal(x.sigma, 3)}` : `, typical ${fmtVal(x.typical, 4)}`}`) + `   target ${targetText(x)}: ${x.passed} of ${x.runs} pass${x.missing ? `, ${x.missing} not measured` : ''}${x.worst ? `; worst at ${pointText(x.worst)}` : ''}`);
+    return L.join('\n');
+  }
+  // how the values of one measure are spread over the chips: a bar chart with the limits
+  function histogramSvg(x, W = 230, H = 64) {
+    const v = (x.values || []).filter(y => y != null); if (v.length < 5 || !(x.high > x.low)) return '';
+    const lims = [x.min, x.max].filter(y => y != null && y > x.low - (x.high - x.low) && y < x.high + (x.high - x.low)), a = Math.min(x.low, ...lims), b = Math.max(x.high, ...lims), n = 16, bins = Array(n).fill(0), px = y => 4 + (y - a) / (b - a) * (W - 8);
+    for (const y of v) bins[Math.min(n - 1, Math.floor((y - a) / (b - a) * n))]++;
+    const top = Math.max(...bins), bw = (W - 8) / n;
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="spread of ${x.key}">` + bins.map((c, i) => c ? `<rect x="${(4 + i * bw + 1).toFixed(1)}" y="${(H - 4 - c / top * (H - 14)).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${(c / top * (H - 14)).toFixed(1)}" rx="1.5" fill="var(--accent)"><title>${c} chips</title></rect>` : '').join('')
+      + `<line x1="4" x2="${W - 4}" y1="${H - 4}" y2="${H - 4}" stroke="var(--line)"/>` + lims.map(y => `<line x1="${px(y).toFixed(1)}" x2="${px(y).toFixed(1)}" y1="4" y2="${H - 4}" stroke="var(--bad)" stroke-width="1.5" stroke-dasharray="4 3"><title>limit ${fmtVal(y, 4)}</title></line>`).join('') + '</svg>';
+  }
+  // before and after layout, measure by measure
+  function wiredRows(before, after) {
+    const m = Object.fromEntries((before || []).map(x => [x.key, x.value]));
+    return (after || []).filter(x => x.pass != null || (LABELS[x.key] && m[x.key] != null)).map(x => ({ key: x.key, label: x.label, unit: x.unit, digits: x.digits, before: m[x.key], after: x.value, pass: x.pass, min: x.min, max: x.max, change: m[x.key] ? (x.value - m[x.key]) / Math.abs(m[x.key]) * 100 : null }));
+  }
   const transcript = (chat, max = 14) => (chat || []).slice(-max).map(m => (m.role === 'user' ? 'USER' : m.role === 'tool' ? 'TOOL RESULT' : 'ASSISTANT') + ':\n' + String(m.text).slice(0, m.role === 'tool' ? 5000 : 3000)).join('\n\n');
   // a short report (Markdown) of the last run
   function report(a, r) {
@@ -361,6 +385,9 @@ Change a few parameters per round, by a factor you can justify, and read the res
       L.push('', `Noise is integrated from ${c.f1} to ${c.f2} Hz. CMRR is measured at ${c.fmains} Hz with the input capacitors ${c.mismatch_pct} % unequal${r.mismatch_used ? ' (the worse of the two directions)' : ' (the netlist has no mismatch parameter, so the number is that of a perfectly equal pair)'}. The ECG test applies a ${c.ecg_mv} mV R wave on a ${c.offset_mv} mV electrode offset with ${c.hum_mv} mV of ${c.fmains} Hz on both inputs.`);
       if ((r.warnings || []).length) L.push('', 'Warnings:', ...r.warnings.map(w => '- ' + w));
     }
+    if (a.spread && a.spread.corners) L.push('', '## Corners', '', spreadText(a.spread.corners));
+    if (a.spread && a.spread.mc) L.push('', '## Monte Carlo', '', spreadText(a.spread.mc));
+    if (a.wired) L.push('', '## With the wiring of the layout', '', '| Measure | Before layout | With the wiring | |', '|---|---|---|---|', ...a.wired.rows.map(x => `| ${x.label} | ${fmtVal(x.before, x.digits)} | ${fmtVal(x.after, x.digits)} ${x.unit} | ${x.pass == null ? '' : x.pass ? 'pass' : 'FAIL'} |`));
     L.push('', '## Sizes', '', Object.entries(p).map(([k, v]) => `${k} = ${v}`).join(', '), '', '## Netlist', '', '```spice', String(a.netlist || '').trim(), '```', '');
     return L.join('\n');
   }
@@ -574,7 +601,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
         <details class="small" style="margin-top:6px"${(a.own || '').trim() ? ' open' : ''}><summary>Own tests</summary>
           <textarea id="caOwn" spellcheck="false" placeholder="=== TEST: delay ===&#10;Vdd vdd 0 1.2&#10;X1 inp inn out vdd 0 comp&#10;tran 5n 12u&#10;meas tran t_out when v(out)=0.6 rise=1&#10;plot v(out)&#10;=== END ===" style="width:100%;height:150px;box-sizing:border-box;font:11px ui-monospace,Consolas,monospace;white-space:pre"></textarea>
           <div class="note">For circuits the built-in amplifier tests do not fit. A test is ngspice text: supplies, sources, the block as <code>X1</code>, an analysis (op, dc, ac, tran, noise), <code>meas</code> / <code>print</code> for numbers and <code>plot</code> for curves. Every printed <code>name = value</code> becomes a measure you can give a target. The assistant writes these for you.<br><b>Analog and digital together:</b> a test can use a Verilog module of the Digital page like any other block, for example <code>XD clk rst_n cmp d3 d2 d1 d0 my_logic</code> (the ports in order, a bus from its highest bit down). The tool turns the Verilog into gates and simulates them together with the transistors.</div></details>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button id="caRun" class="primary">Run the tests</button><button id="caTune" title="Changes the sizes by itself, a dozen variants per round, until every target passes">Auto-size</button><button id="caLayBtn" title="Draws the block with the foundry's device generators and checks it with the foundry's DRC and LVS rules">Make the layout (GDS + LEF)</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button id="caRun" class="primary">Run the tests</button><button id="caTune" title="Changes the sizes by itself, a dozen variants per round, until every target passes">Auto-size</button><button id="caCorners" title="Every process corner, cold and hot, low and high supply: does each target still hold?">Corners</button><button id="caMc" title="50 chips with the random variation of the process: how many work?">Monte Carlo</button><button id="caLayBtn" title="Draws the block with the foundry's device generators and checks it with the foundry's DRC and LVS rules">Make the layout (GDS + LEF)</button></div>
+        <label class="small muted" id="caWiresBox" style="display:block;margin-top:6px"><input type="checkbox" id="caWires"> Corners and Monte Carlo with the wiring of the layout</label>
         <div class="note" id="caRunNote">All six tests take about 20 seconds.</div>
       </div>`;
     main.innerHTML = `<div id="caSetup"></div>
@@ -584,6 +612,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         <label class="small muted" style="display:block;margin-top:4px"><input type="checkbox" id="caAuto"${a.chatAuto === false ? '' : ' checked'}> Let it simulate and change sizes by itself until the targets pass</label>
       </div>
       <div class="card" id="caResCard"><h3>Results</h3><div id="caRes"></div></div>
+      <div class="card hidden" id="caSprCard"><h3>Corners and yield</h3><div id="caSpr"></div></div>
       <div class="card" id="caLayCard"><h3>Layout</h3><div id="caLay"></div></div>
       <div class="card" style="padding-bottom:6px"><div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><h3 id="caFileName" style="margin:0"></h3><div class="seg" id="caView"><button data-v="net" class="on">Netlist</button><button data-v="sch">Schematic</button></div><button id="caSchDl" class="small hidden">Download SVG</button></div>
         <div id="caSch" class="hidden" style="overflow:auto;max-height:560px;border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--panel2)"></div>
@@ -657,6 +686,52 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const c = res.conditions || cond();
       plots = order.map(k => { const cv = box.querySelector(`[data-plot="${k}"]`), p = Object.assign({}, ps[k], k === 'ac' || k === 'noise' ? { bands: [c.f1, c.f2] } : {}); drawPlot(cv, p); cv.onmousemove = e => drawPlot(cv, p, e.offsetX); cv.onmouseleave = () => drawPlot(cv, p); return [cv, p]; });
     }
+    function wiresHtml() {
+      const w = lay.wires; if (!w) return '';
+      if (!w.ok) return `<div class="note">Wiring: ${esc(w.why || 'not measured')}.</div>`;
+      const q = a.wired, tb = 'style="border-collapse:collapse;margin-top:6px"', td = 'style="padding:3px 14px 3px 0;text-align:right;white-space:nowrap"';
+      return `<div style="margin:10px 0"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button id="caWired"${busy ? ' disabled' : ''}>Simulate with the wiring</button><span class="small muted">Repeats the tests with the resistance and capacitance of the drawn wires.</span></div>
+        ${q ? `<div class="small" style="margin-top:8px"><b style="color:var(${q.all_pass ? '--good' : '--bad'})">${q.all_pass ? '✓ All targets still pass with the wiring' : '✗ With the wiring not all targets pass'}</b> <span class="muted">· ${esc(q.when || '')}</span></div>
+        <div style="overflow-x:auto"><table class="small" ${tb} id="caWiredTable"><tr class="muted"><td></td><td ${td}>before layout</td><td ${td}>with the wiring</td><td ${td}>change</td><td></td></tr>${q.rows.map(x => `<tr style="border-top:1px solid var(--line)"><td style="padding:3px 14px 3px 0">${esc(x.label)}</td><td ${td}>${x.before == null ? '–' : fmtVal(x.before, x.digits)}</td><td ${td}><b>${fmtVal(x.after, x.digits)}</b> <span class="muted">${esc(x.unit)}</span></td><td ${td}>${x.change == null ? '' : (x.change > 0 ? '+' : '') + x.change.toFixed(1) + ' %'}</td><td>${x.pass == null ? '' : x.pass ? '<span style="color:var(--good)">✓</span>' : '<span style="color:var(--bad)">✗ ' + esc(targetText(x)) + '</span>'}</td></tr>`).join('')}</table></div>` : ''}
+        <details class="small" style="margin-top:6px"><summary class="muted">Capacitance and resistance of the ${w.nets.length} nets</summary><table ${tb}><tr class="muted"><td>net</td><td ${td}>fF</td><td ${td}>Ω, longest way</td></tr>${w.nets.map(n => `<tr style="border-top:1px solid var(--line)"><td style="padding:2px 14px 2px 0"><code>${esc(n.net)}</code></td><td ${td}>${n.c}</td><td ${td}>${n.r}</td></tr>`).join('')}</table><div class="note">From the drawn shapes and the foundry's typical values. Not included: the wells, and the resistance of long gates.</div></details></div>`;
+    }
+    function drawSpread() {
+      const box = $('#caSpr'), all = a.spread || {}; $('#caSprCard').classList.toggle('hidden', !spreading && !all.corners && !all.mc);
+      const td = 'style="padding:3px 14px 3px 0;text-align:right;white-space:nowrap"', one = q => {
+        if (!q || !q.rows) return '';
+        const mc = q.kind === 'mc', ok = q.all_pass;
+        return `<div style="margin-bottom:14px"><div><b style="color:var(${ok ? '--good' : '--bad'})">${mc ? `${ok ? '✓' : '✗'} Yield ${q.yield.pct} %` : ok ? '✓ All targets hold at every corner' : `✗ ${q.runs - q.good} of ${q.runs} corner runs miss a target`}</b> <span class="muted">· ${mc ? `${q.good} of ${q.runs} chips; with this many chips the true yield is between ${q.yield.low} and ${q.yield.high} %` : `${q.runs} runs: every corner, cold and hot, low and high supply`}${q.wires ? ' · with the wiring' : ''} · ${esc(q.when || '')}</span></div>
+          <div style="overflow-x:auto"><table class="small" style="border-collapse:collapse;margin-top:6px"><tr class="muted"><td></td><td ${td}>lowest</td><td ${td}>${mc ? 'mean' : 'typical'}</td><td ${td}>highest</td><td ${td}>target</td><td ${td}>pass</td><td>${mc ? 'spread' : 'worst at'}</td></tr>${q.rows.map(x => `<tr style="border-top:1px solid var(--line)"><td style="padding:3px 14px 3px 0">${esc((LABELS[x.key] || [x.key])[0])}</td><td ${td}>${fmtVal(x.low, 4)}</td><td ${td}>${fmtVal(mc ? x.mean : x.typical, 4)}</td><td ${td}>${fmtVal(x.high, 4)}</td><td ${td} class="muted">${esc(targetText(x))}</td><td ${td}><span style="color:var(${x.passed === x.runs ? '--good' : '--bad'})">${x.passed} / ${x.runs}</span></td><td class="muted" style="white-space:nowrap">${mc ? histogramSvg(x) : x.worst && x.passed < x.runs ? esc(pointText(x.worst)) : ''}</td></tr>`).join('')}</table></div>
+          ${(q.left_out || []).length ? `<div class="note">Left out because they take minutes each: ${esc(q.left_out.join(', '))}.</div>` : ''}</div>`;
+      };
+      box.innerHTML = (spreading ? `<div class="muted" id="caSprNote" style="margin-bottom:8px">${esc(spreading)}</div>` : '') + one(all.corners) + one(all.mc) + (all.mc ? '<div class="note">Monte Carlo uses the foundry\'s statistical models: one draw for the whole chip and one for every device. The dashed lines are your targets.</div>' : '');
+    }
+    let spreading = '';
+    async function spread(kind) {
+      if (busy || spreading) return null;
+      a.netlist = $('#caCode').value; save();
+      const c = check(a.netlist, !(a.tests || []).length); if (c.problems.length) { P.toast(c.problems[0], 6000); return null; }
+      const btn = $(kind === 'mc' ? '#caMc' : '#caCorners'), label = btn.textContent, wires = $('#caWires').checked;
+      busy = true; spreading = 'Starting…'; btn.textContent = 'Stop'; drawDesign(); drawSpread();
+      try {
+        await api('analog_spread', { action: 'start', kind, wires, netlist: a.netlist, own: a.own || '', tests: a.tests, targets: a.targets, conditions: cond(), process: proc().id, digital: digitalOf(a, host.verilog && host.verilog()) });
+        let s; for (;;) { await new Promise(r => setTimeout(r, 1200)); if (closed) return null; s = await api('analog_spread', { action: 'state' }); if (s.state !== 'running') break; spreading = `${kind === 'mc' ? 'Monte Carlo' : 'Corners'}: ${s.done} of ${s.total} runs…`; const n = $('#caSprNote'); if (n) n.textContent = spreading; if (chatBusy) { chatNote = spreading; drawChat(); } }
+        if (s.state === 'failed') throw new Error(s.error || 'The runs stopped.');
+        const q = Object.assign({}, s.result, { wires, left_out: s.left_out, when: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) });
+        a.spread = Object.assign({}, a.spread, { [kind]: q }); save(); return q;
+      } catch (e) { P.toast(e.message, 7000); if (e.offline) await host.refresh(); throw e; }
+      finally { busy = false; spreading = ''; btn.textContent = label; drawSpread(); drawDesign(); }
+    }
+    async function runWired() {
+      if (busy) return null;
+      if (!res || !(res.rows || []).length) { if (!await run()) return null; }
+      a.netlist = $('#caCode').value; busy = true; drawLay(); const b = $('#caWired'); if (b) b.textContent = 'Simulating with the wiring…';
+      try {
+        const r = await api('analog', { netlist: a.netlist, wires: true, conditions: cond(), targets: a.targets, tests: a.tests, own: a.own || '', process: proc().id, digital: digitalOf(a, host.verilog && host.verilog()) });
+        a.wired = { rows: wiredRows(res.rows, r.rows), all_pass: r.all_pass, missing: r.missing, warnings: r.warnings, when: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }; save(); return a.wired;
+      } catch (e) { P.toast(e.message, 7000); throw e; }
+      finally { busy = false; drawLay(); drawDesign(); }
+    }
     function drawLay() {
       const box = $('#caLay'); $('#caLayBtn').disabled = layBusy;
       if (layBusy) { box.innerHTML = '<div class="muted">Drawing the layout and checking it with the foundry rules (about two minutes)…</div>'; return; }
@@ -666,6 +741,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       box.innerHTML = `<div style="margin-bottom:8px"><b style="color:var(${lay.clean ? '--good' : '--bad'})">${lay.clean ? '✓ Clean' : '✗ Not clean yet'}</b> <span class="muted">· ${esc(lay.name)} · ${lay.width} × ${lay.height} µm · ${lay.devices} devices · ${esc(lay.when || '')}${lay.seconds ? ' · ' + lay.seconds + ' s' : ''}</span></div>
         <div class="small">${drc.ran ? (drc.count ? bad(drc.count + ' DRC violations') : good('DRC: 0 violations')) : bad('DRC did not run')} &nbsp; ${lay.lvs && lay.lvs.match ? good('LVS: layout matches the netlist') : bad('LVS: layout does not match the netlist')} <span class="muted">&nbsp; (density is checked with the whole chip)</span></div>
         ${(drc.rules || []).map(r => `<div class="warnbox" style="margin:4px 0"><b>${esc(r.rule)}</b> × ${r.count}: ${esc(r.text)}<br><span class="muted">${esc(r.where.slice(0, 4).map(w => `(${w.x}, ${w.y}) near ${w.near}`).join(' · '))}</span></div>`).join('')}
+        ${wiresHtml()}
         ${lay.lvs && !lay.lvs.match ? `<details class="small" style="margin:4px 0"><summary>What the LVS extracted from the layout</summary><pre style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc((lay.lvs.log || '') + '\n' + (lay.lvs.extracted || ''))}</pre></details>` : ''}
         ${lay.picture ? `<img src="${lay.picture}" alt="layout" style="max-width:100%;border:1px solid var(--line);border-radius:6px;margin-top:8px;background:#fff">` : '<div class="note">The picture is shown after a layout made in this session.</div>'}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button data-layfile="gds">Download GDS</button><button data-layfile="lef">Download LEF</button><button data-layfile="netlist">Download LVS netlist</button><button id="caUse" class="${lay.clean ? 'primary' : ''}">Use in the digital design</button></div>
@@ -680,7 +756,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       try {
         const r = await api('layout', { netlist: a.netlist, rows: a.rows || undefined, process: proc().id });
         r.when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        lay = r; a.lay = Object.assign({}, r, { picture: undefined }); save();
+        lay = r; a.wired = null; a.lay = Object.assign({}, r, { picture: undefined }); save();
         P.toast(r.ok ? (r.clean ? 'Layout ready: DRC clean, LVS matches' : 'Layout drawn, but not clean yet') : 'The layout failed', 6000);
         return r;
       } catch (e) { P.toast(e.message, 8000); if (e.offline) await host.refresh(); drawSetup(); throw e; }
@@ -714,7 +790,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         await api('analog_tune', { action: 'start', netlist: a.netlist, own: a.own || '', tests: a.tests, targets: a.targets, conditions: cond(), process: proc().id, digital: digitalOf(a, host.verilog && host.verilog()), tune: tuneRanges(a.netlist, a.tune || {}) });
         let s; for (;;) { await new Promise(r => setTimeout(r, 1500)); if (closed) return null; s = await api('analog_tune', { action: 'state' }); if (s.state !== 'running') break; note(`Automatic sizing: round ${s.round} of ${s.rounds}, ${s.runs} variants${s.score != null ? s.score === 0 ? ', all targets pass' : `, distance to the targets ${s.score}` : ''}…`); }
         if (s.state === 'failed') throw new Error(s.error || 'The sizing stopped.');
-        const before = params(a.netlist); a.netlist = s.netlist; $('#caCode').value = a.netlist; lay = null; a.lay = null; save(); drawLay();
+        const before = params(a.netlist); a.netlist = s.netlist; $('#caCode').value = a.netlist; lay = null; a.lay = null; a.wired = null; a.spread = null; save(); drawLay();
         const after = params(a.netlist), changed = Object.keys(after).filter(k => before[k] !== after[k]).map(k => `${k} ${before[k]} → ${after[k]}`);
         busy = false; const r = await run();
         note(`${s.ok ? 'All targets pass' : 'Not every target passes; these are the best sizes found'} after ${s.runs} variants (${Math.round(s.seconds)} s). ${changed.length ? 'Changed: ' + changed.join(', ') + '.' : 'No size had to change.'}`);
@@ -749,8 +825,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
           const prompt = chatContext(a, { ready, proc: proc(), verilog: (digitalOf(a, host.verilog && host.verilog()) || {}).files }) + (res ? '\n\nLAST ' + resultText(res) : '') + '\n\nCONVERSATION SO FAR:\n' + transcript(a.chat) + '\n\nAnswer now in the required form.';
           const r = parseReply(await AI.complete(aiSystem(proc()), prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
           const notes = [];
-          if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.rows = null; a.own = ''; for (const k of Object.keys(a.targets || {})) if (!MEASURE_TEST[k]) delete a.targets[k]; drawRes(); drawLay(); }      // another block: results, layout, own tests and their targets start empty
-          if (r.template) { const t = fromTemplate(r.template); if (t) { Object.assign(a, t); $('#caOwn').value = a.own; res = null; a.last = null; lay = null; a.lay = null; a.rows = null; drawLay(); notes.push('template: ' + TEMPLATES[r.template].label); } else notes.push('no template called ' + r.template); }
+          if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; a.own = ''; for (const k of Object.keys(a.targets || {})) if (!MEASURE_TEST[k]) delete a.targets[k]; drawRes(); drawLay(); }      // another block: results, layout, own tests and their targets start empty
+          if (r.template) { const t = fromTemplate(r.template); if (t) { Object.assign(a, t); $('#caOwn').value = a.own; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; drawLay(); notes.push('template: ' + TEMPLATES[r.template].label); } else notes.push('no template called ' + r.template); }
           if (r.builtin) { a.tests = r.builtin; for (const k of Object.keys(a.targets || {})) if (MEASURE_TEST[k] && !r.builtin.includes(MEASURE_TEST[k])) delete a.targets[k]; notes.push('built-in tests: ' + (r.builtin.join(', ') || 'none')); }
           if (r.netlist != null) { a.netlist = r.netlist; if (r.name) a.name = /\.\w+$/.test(r.name) ? r.name : r.name + '.sp'; notes.push('wrote ' + a.name); }
           const known = params(a.netlist), changed = [], unknown = [];
@@ -772,6 +848,15 @@ Change a few parameters per round, by a factor you can justify, and read the res
             continue;
           }
           const c = check(a.netlist, !(a.tests || []).length); if (c.problems.length) { say('tool', 'THE TOOL REFUSED TO RUN: ' + c.problems.join(' ')); continue; }
+          if (r.next === 'corners' || r.next === 'montecarlo') {
+            let q; try { q = await spread(r.next === 'corners' ? 'corners' : 'mc'); } catch (e) { say('tool', 'THE RUNS DID NOT START: ' + e.message); continue; }
+            if (q) say('tool', spreadText(q)); continue;
+          }
+          if (r.next === 'wires') {
+            chatNote = 'Simulating with the wiring…'; drawChat();
+            let q; try { q = await runWired(); } catch (e) { say('tool', 'THE SIMULATION WITH THE WIRING DID NOT RUN: ' + e.message); continue; }
+            if (q) say('tool', `WITH THE WIRING OF THE LAYOUT: ${q.all_pass ? 'ALL TARGETS PASS' : 'NOT ALL TARGETS PASS'}\n` + q.rows.map(x => `- ${x.label}: ${fmtVal(x.before, x.digits)} → ${fmtVal(x.after, x.digits)} ${x.unit}${x.pass == null ? '' : `   target ${targetText(x)}: ${x.pass ? 'PASS' : 'FAIL'}`}`).join('\n')); continue;
+          }
           if (r.next === 'layout') {
             chatNote = 'Drawing the layout and running DRC and LVS…'; drawChat();
             let lr; try { lr = await makeLayout(); } catch (e) { say('tool', 'THE LAYOUT DID NOT RUN: ' + e.message); continue; }
@@ -798,7 +883,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       a.netlist = t ? t.netlist : v === 'empty' ? '* my amplifier\n.param w_in=10u l_in=1u\n\n.subckt amp inp inn out vdd vss vref ibias\n\n.ends\n' : v === 'sized' ? Object.entries(SIZED).reduce((x, [k, y]) => setParam(x, k, y), ECG_DRAFT) : ECG_DRAFT;
       a.name = t ? t.name : v === 'empty' ? 'amp.sp' : 'ecg_amp.sp';
       a.tests = t ? t.tests.slice() : Object.keys(TESTS); a.own = t ? t.own : ''; a.cond = t ? Object.assign({}, t.cond) : {}; a.targets = JSON.parse(JSON.stringify(t ? t.targets : TARGETS));
-      res = null; a.last = null; lay = null; a.lay = null; a.rows = null; $('#caOwn').value = a.own; $('#caOwn').closest('details').open = !!a.own; drawLay(); drawCond();
+      res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; $('#caOwn').value = a.own; $('#caOwn').closest('details').open = !!a.own; drawLay(); drawCond();
       $('#caCode').value = a.netlist; save(); drawDesign(); drawRes();
     });
     side.addEventListener('change', e => {
@@ -806,7 +891,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       if (t.dataset.param) { a.netlist = setParam($('#caCode').value, t.dataset.param, t.value.trim() || '0'); $('#caCode').value = a.netlist; save(); drawDesign(); }
       else if (t.dataset.cond) { if (t.value === '' || !isFinite(+t.value)) { delete a.cond[t.dataset.cond]; t.value = COND[t.dataset.cond]; } else a.cond[t.dataset.cond] = +t.value; save(); }
       else if (t.id === 'caCorner') { a.cond.corner = t.value; save(); }
-      else if (t.id === 'caProc') { a.process = t.value; res = null; a.last = null; lay = null; a.lay = null; save(); drawProc(); drawDesign(); drawRes(); drawLay(); }
+      else if (t.id === 'caProc') { a.process = t.value; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; save(); drawProc(); drawDesign(); drawRes(); drawLay(); }
       else if (t.dataset.tmin || t.dataset.tmax) { const k = t.dataset.tmin || t.dataset.tmax, w = t.dataset.tmin ? 'min' : 'max'; a.targets = a.targets || {}; a.targets[k] = a.targets[k] || {}; if (t.value === '' || !isFinite(+t.value)) delete a.targets[k][w]; else a.targets[k][w] = +t.value; save(); }
       else if (t.dataset.test) { a.tests = [...side.querySelectorAll('[data-test]')].filter(i => i.checked).map(i => i.dataset.test); save(); drawDesign(); drawCond(); }
     });
@@ -818,6 +903,8 @@ Change a few parameters per round, by a factor you can justify, and read the res
     });
     $('#caRun').addEventListener('click', () => run().catch(() => { }));
     $('#caTune').addEventListener('click', () => { if (tuning) { api('analog_tune', { action: 'stop' }).catch(() => { }); $('#caRunNote').textContent = 'Stopping after this round…'; } else autosize().catch(() => { }); });
+    const stopSpread = kind => { if (!spreading) return spread(kind).catch(() => { }); api('analog_spread', { action: 'stop' }).catch(() => { }); spreading = 'Stopping after this group of runs…'; drawSpread(); };
+    $('#caCorners').addEventListener('click', () => stopSpread('corners')); $('#caMc').addEventListener('click', () => stopSpread('mc'));
     side.addEventListener('click', e => { if (e.target.id !== 'caLogic') return; e.preventDefault(); const l = (TEMPLATES[a.template] || {}).logic; if (l && host.addVerilog) { host.addVerilog(l.name, l.text); P.toast(`${l.name} is now among the Verilog files of the Digital page.`, 5000); } });
     $('#caLayBtn').addEventListener('click', () => makeLayout().catch(() => { }));
     main.addEventListener('click', async e => {
@@ -831,6 +918,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
           const u = URL.createObjectURL(new Blob([u8])), l = document.createElement('a'); l.href = u; l.download = f.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); } catch (er) { P.toast(er.message, 6000); }
       }
       else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ width: lay.width, height: lay.height, digital: lay.digital || {} }, lay.block), lay.pins || []); }
+      else if (id === 'caWired') runWired().catch(() => { });
       else if (id === 'caRowsGo') { const rows = $('#caRows').value.split('\n').map(l => l.trim().toLowerCase().split(/\s+/).filter(Boolean)).filter(r => r.length); a.rows = rows.length ? rows : null; save(); makeLayout().catch(() => { }); }
       else if (id === 'caRowsAuto') { a.rows = null; save(); makeLayout().catch(() => { }); }
       else if (e.target.closest('#caView button')) setView(e.target.closest('#caView button').dataset.v);
@@ -843,10 +931,10 @@ Change a few parameters per round, by a factor you can justify, and read the res
     const onResize = () => plots.forEach(([cv, p]) => drawPlot(cv, p));
     if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
 
-    drawSetup(); drawDesign(); drawCond(); drawRes(); drawLay(); drawChat();
+    drawSetup(); drawDesign(); drawCond(); drawRes(); drawLay(); drawSpread(); drawChat();
     return { status: () => { drawSetup(); drawProc(); }, redraw: onResize, close() { closed = true; clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
   }
 
-  return { mount, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES, FAMILIES, fromTemplate, digitalOf, tuneRanges };
+  return { mount, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, spreadText, histogramSvg, wiredRows, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES, FAMILIES, fromTemplate, digitalOf, tuneRanges };
 })();
 if (typeof module !== 'undefined') module.exports = ChipAnalog;

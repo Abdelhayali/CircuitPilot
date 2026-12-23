@@ -23,6 +23,8 @@ to a foundry.
 - [From analog block to full chip](#from-analog-block-to-full-chip)
 - [From the chip to a circuit board](#from-the-chip-to-a-circuit-board)
 - [The datasheet](#the-datasheet)
+- [Bonding, tape-out list and test plan](#bonding-tape-out-list-and-test-plan)
+- [From the phone](#from-the-phone)
 - [The AI assistant](#the-ai-assistant)
 - [MCP tools](#mcp-tools)
 - [Processes](#processes)
@@ -140,6 +142,37 @@ Only synthesizable Verilog can be used, and the gate delays are a fixed typical 
   `* digital: rst in, cmp out` in the netlist mark the pins that talk to the logic.
 - The chip build sizes the die from the blocks, places them as macros and runs the full-chip checks.
 
+Two comment lines in the netlist steer the layout:
+
+```
+* wide: vdd=4u vss=4u out=4u
+* rows: XC1 XM1 XM2 | XC2 XM3 XM4 | XC3 XM5 XM6
+```
+
+- `wide` gives a net wider wires with several vias. A normal wire is 0.3 µm wide, about 100 Ω along a block: too much for a
+  supply that carries more than about 1 mA, or for the output of a driver.
+- `rows` gives the devices of each row, bottom row first. Use one row per stage in an amplifier with much gain, so that the
+  output does not couple back into the input, and short rows for the nodes of a fast oscillator.
+
+An `inout` port of the chip becomes an analog pad with about 0.5 kΩ of protection resistance in series. Write the word
+`direct` in the comment behind the port for supplies, grounds and strong drivers of analog blocks:
+`inout wire avdd, // direct: supply of the amplifier, 1.2 V`.
+
+### With the wiring of the layout
+
+After **Make the layout**, press **Simulate with the wiring**. ChipPilot measures the resistance and capacitance of every wire
+in the layout, adds them to the netlist and runs the same tests again, next to the values from before the layout.
+
+### Corners and Monte Carlo
+
+- **Corners** runs the tests at slow, typical and fast devices, three temperatures and three supply voltages (21 runs).
+- **Monte Carlo** varies every device at random, as the foundry's models describe it, and gives the yield with its range.
+  With 40 runs the range is wide: 40 of 40 good runs mean a yield of at least about 91 %.
+- Tick **with the wiring** to use the finished layout for both.
+
+A block that passes at the typical corner often fails at another one. That is normal for a first version: change the sizes,
+the bias or the target.
+
 ## From the chip to a circuit board
 
 After a full chip, press **Put it on a circuit board**. ChipPilot adds the chip to the schematic of the project:
@@ -174,6 +207,35 @@ of the Verilog modules are missing. Make the final datasheet on a PC.
 The texts come from your comments: the lines above the top module and the comment behind each port. The datasheet is marked
 preliminary until the chip has been measured.
 
+## Bonding, tape-out list and test plan
+
+The card **To the foundry and back** appears for a full chip.
+
+- **Bonding diagram** draws the die in its package with a wire from every bond pad to its pin, and checks that no wires cross,
+  that none is too long and that the die fits. After a build it uses the real pad positions. Print it, or save the table (CSV).
+  The packaging company has to accept it.
+- **Ready for tape-out?** lists what has to be true before you send the GDS: testbench, build from the files that are open now,
+  DRC, LVS, antenna, density, timing, seal ring, metal fill, bonding, and for each analog block its layout, wiring, corners and
+  yield. A check that did not run counts as open, not as passed. Five points only people can confirm; they belong to one build.
+- **Test plan** says what to measure when the chip comes back, in order: shorts, supplies, current, logic, highest clock, and
+  the figures of the analog blocks with their limits. The test sketch for a Raspberry Pi Pico or an ESP32 plays your testbench on the real chip and prints
+  PASS or FAIL. Type the measured values in: they go into the datasheet.
+
+## From the phone
+
+Simulate and build on your own PC from the PCBgo app or pcbgo.site on the phone.
+
+1. On the PC and on the phone, sign in under **⌥ GitHub** with the same account. On the PC choose your designs repository; it should be private.
+2. On the PC: **ChipPilot → Use from my phone → Pair a phone**.
+3. Scan the code with the phone, or paste it in ChipPilot on the phone.
+
+The PC must be on, with CircuitPilot open. An answer takes about 10 to 20 seconds longer than on the PC.
+
+How it is protected: every request and answer is one encrypted message (AES-256-GCM) on a short-lived branch `cp-jobs/…` in
+your repository, removed after reading. The key is made on the PC and goes to the phone in the code, never to GitHub. A phone can
+simulate, lay out, build and read results. It cannot install anything, delete builds, or use folders and processes of your own. **Remove**
+on the PC ends the pairing at once. Whoever has the pairing code and access to your repository can use the PC like the phone, so treat the code like a password.
+
 ## The AI assistant
 
 ChipPilot has a chat in each mode. Describe the block or the chip; the assistant:
@@ -207,6 +269,8 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 | `chip_analog_layout` | Make the block layout with DRC and LVS |
 | `chip_to_board` | Put the finished chip into the schematic with the parts around it |
 | `chip_datasheet` | Write the datasheet of the chip |
+| `chip_analog_spread` | Corners or Monte Carlo of the analog block, with the yield |
+| `chip_finish` | Bonding diagram, tape-out list, test plan with test sketch, measured values |
 
 ## Processes
 
@@ -244,7 +308,9 @@ Checked:
 
 Not yet:
 
-- No simulation after layout (no parasitic extraction).
+- The wiring model counts the capacitance to neighbours and ground and the resistance of each wire. It has been compared with hand
+  calculation, not with a foundry extraction tool or with silicon.
+- The wires between the blocks and the pads of a full chip are not in the analog simulation.
 - Analog blocks are black boxes in the chip-level LVS.
 - Analog and Verilog simulated together use typical gate delays, not the delays of the finished layout.
 - Analog blocks take their supply through signal wires from analog pads; a proper analog supply network is still to

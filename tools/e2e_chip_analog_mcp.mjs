@@ -53,6 +53,8 @@ try {
     ok(r.all_pass === true && row(r, 'hyst_mv').pass === true && row(r, 'delay_ns').value < 50, 'the comparator passes: hysteresis ' + row(r, 'hyst_mv').value + ' mV, delay ' + row(r, 'delay_ns').value + ' ns' + (r.error ? ' ' + r.error : ''));
     const l = await call('chip_analog_layout', { use_in_chip: true });
     ok(l.clean === true && l.lvs === 'matches' && l.drc.violations === 0 && l.size_um[0] > 20 && /comp\.gds$/.test(l.files.gds) && fs.existsSync(l.files.gds) && fs.existsSync(l.files.lef), 'its layout is clean (DRC 0, LVS matches), ' + l.size_um.join(' x ') + ' um in ' + l.seconds + ' s' + (l.error ? ' ' + l.error : ''));
+    r = await call('chip_analog_sim', { with_wiring: true }); ok(r.results && r.results.length > 2 && !r.error, 'simulated with the wiring of the layout: hysteresis ' + row(r, 'hyst_mv').value + ' mV');
+    r = await call('chip_analog_spread', { kind: 'corners' }); for (let k = 0; k < 40 && /running/.test(JSON.stringify(r).slice(0, 300)); k++) r = await call('chip_analog_spread', { kind: 'corners', wait: true }); ok(/21/.test(JSON.stringify(r)), 'corners over MCP: ' + JSON.stringify(r).slice(0, 300));
     const dd = await call('chip_get_design');
     ok(/\(\* blackbox \*\)\nmodule comp \(inout wire inp, inout wire inn, output wire out/.test((dd.files || {})['comp_block.v'] || ''), 'and the block is in the digital design as a module');
   } else console.log('  (the analog tools are not set up: simulations skipped)');

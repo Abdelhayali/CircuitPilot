@@ -1,5 +1,10 @@
 """The scripts ChipPilot runs inside KLayout (in the chip tools' Linux) to draw an analog block and to picture it."""
 
+LAYERS = {"Activ": (1, 0), "GatPoly": (5, 0), "Cont": (6, 0), "nSD": (7, 0), "Metal1": (8, 0), "pSD": (14, 0), "Via1": (19, 0), "Metal2": (10, 0),
+          "Via2": (29, 0), "Metal3": (30, 0), "Via3": (49, 0), "Metal4": (50, 0), "Via4": (66, 0), "Metal5": (67, 0), "TopVia1": (125, 0),
+          "TopMetal1": (126, 0), "NWell": (31, 0), "ThickGateOx": (44, 0), "Metal3.pin": (30, 2), "Metal3.text": (30, 25), "prBoundary": (189, 0),
+          "Metal1.pin": (8, 2), "MIM": (36, 0), "Metal4.text": (50, 25)}
+
 GEN = r'''# Analog block layout for IHP SG13G2, run inside KLayout (batch):  klayout -zz -r gen.py -rd spec=spec.json -rd out=block.gds -rd info=info.json
 # Devices come from the PDK's own generators (PCells). They are placed in rows; every terminal gets a vertical Metal3
 # stub to the channel above its row, where every net has its own horizontal Metal4 track; nets that appear in several
@@ -17,7 +22,7 @@ ly.dbu = 0.001
 LAYERS = {"Activ": (1, 0), "GatPoly": (5, 0), "Cont": (6, 0), "nSD": (7, 0), "Metal1": (8, 0), "pSD": (14, 0), "Via1": (19, 0), "Metal2": (10, 0),
           "Via2": (29, 0), "Metal3": (30, 0), "Via3": (49, 0), "Metal4": (50, 0), "Via4": (66, 0), "Metal5": (67, 0), "TopVia1": (125, 0),
           "TopMetal1": (126, 0), "NWell": (31, 0), "ThickGateOx": (44, 0), "Metal3.pin": (30, 2), "Metal3.text": (30, 25), "prBoundary": (189, 0),
-          "Metal1.pin": (8, 2), "MIM": (36, 0)}
+          "Metal1.pin": (8, 2), "MIM": (36, 0), "Metal4.text": (50, 25)}
 # a process profile may give its own layer numbers and rule values (um); these defaults are IHP SG13G2
 TECH = spec.get("tech") or {}
 for _k, _v in (TECH.get("layers") or {}).items():
@@ -355,6 +360,32 @@ if cur:
     rows.append(cur)
 
 PITCH, TW = R["pitch"], R["wire"]   # track pitch and wire width in the channels and the spine
+WIDE = {k: snap(max(TW, min(12.0, float(v)))) for k, v in (spec.get("wide") or {}).items()}   # nets that carry current: wider wires, more vias
+wd = lambda n: WIDE.get(n, TW)
+slots = lambda n: 1 + int(math.ceil((wd(n) - TW) / PITCH - 1e-6))       # how many tracks a net takes
+VP = max(0.5, 2.7 * R["via"])         # distance of the vias in a group
+cuts = lambda n: 1 if wd(n) <= TW else max(1, int((wd(n) - R["pad"][0]) / VP) + 1)
+
+
+def lines(nets, start, step):
+    """the middle of the wire of every net, one after the other"""
+    out_, k = {}, 0
+    for n_ in nets:
+        out_[n_] = snap(start + step * (k + (slots(n_) - 1) / 2.0))
+        k += slots(n_)
+    return out_, k
+
+
+def group(x, y, nx, ny):
+    """nx by ny vias between Metal3 and Metal4"""
+    gx, gy = (nx - 1) * VP / 2 + PW / 2, (ny - 1) * VP / 2 + PH / 2
+    for m_ in ("Metal3", "Metal4"):             # one plate: no gaps between the pads
+        box(m_, x - gx, y - gy, x + gx, y + gy)
+    for i in range(nx):
+        for j in range(ny):
+            stack(snap(x + (i - (nx - 1) / 2.0) * VP), snap(y + (j - (ny - 1) / 2.0) * VP), "Metal3", "Metal4")
+
+
 pins = [p for p in spec["pins"]]
 where, y = [], 0.0
 row_info = []
@@ -368,7 +399,7 @@ for r, row in enumerate(rows):
     nets = sorted({t[0][1] for t in terms})
     ch0 = y + h + 1.5           # first track of the channel above this row
     row_info.append({"terms": terms, "nets": nets, "ch0": ch0, "width": x})
-    y = ch0 + len(nets) * PITCH + 1.5
+    y = ch0 + lines(nets, 0, PITCH)[1] * PITCH + 1.5
 total_h = y
 width = max(r["width"] for r in row_info)
 
@@ -381,11 +412,14 @@ spine = [n for n in sorted(count) if count[n] > 1 or n in pins]
 for p in pins:
     if p not in count:
         raise RuntimeError("pin %s is not connected to any device" % p)
-sx = {n: -3.0 - i * PITCH for i, n in enumerate(spine)}
-left_edge = -3.0 - len(spine) * PITCH - 1.5
+sx, used_ = lines(spine, -3.0, -PITCH)
+left_edge = -3.0 - used_ * PITCH - 1.5
 
+wires = {"rows": [], "spine": {}, "width": TW, "wide": {n: [WIDE[n], cuts(n)] for n in WIDE if n in count}}        # where every wire runs: the resistance of the wiring is worked out from this
+marks = {}                      # a spot on the wire of every net, for the names in the extraction file
 for r in row_info:
-    ty = {n: r["ch0"] + i * PITCH for i, n in enumerate(r["nets"])}
+    wires["rows"].append({"terms": [], "tracks": {}})
+    ty = lines(r["nets"], r["ch0"], PITCH)[0]
     xs = {}
     used = []
     for (name, net, ax, ay, layer), dev in sorted(r["terms"], key=lambda t: t[0][2]):
@@ -400,28 +434,33 @@ for r in row_info:
             stack(px, ay, "Metal2", "Metal3")
         else:
             stack(px, ay, layer, "Metal3")
-        box("Metal3", px - TW / 2, ay, px + TW / 2, ty[net] + PH / 2)
-        stack(px, ty[net], "Metal3", "Metal4")
+        box("Metal3", px - TW / 2, ay, px + TW / 2, ty[net] + max(PH, wd(net)) / 2)
+        group(px, ty[net], 1, cuts(net))
         xs.setdefault(net, []).append(px)
+        wires["rows"][-1]["terms"].append([dev, name, net, px, ay, layer, snap(abs(px - ax))])
     for net, lst in xs.items():
         x0 = min(lst) - PW / 2
         if net in sx:
-            x0 = sx[net] - PW / 2
-            stack(sx[net], ty[net], "Metal3", "Metal4")
+            x0 = sx[net] - max(PW, wd(net)) / 2
+            group(sx[net], ty[net], cuts(net), cuts(net))
         x1 = max(max(lst) + PW / 2, x0 + 0.8)
-        box("Metal4", x0, ty[net] - TW / 2, x1, ty[net] + TW / 2)
+        box("Metal4", x0, ty[net] - wd(net) / 2, x1, ty[net] + wd(net) / 2)
+        wires["rows"][-1]["tracks"][net] = [snap(ty[net]), snap(x0), snap(x1)]
+        marks.setdefault(net, ((x0 + x1) / 2, ty[net]))
     r["ty"] = ty
 
 pin_info = {}
 bottom = -4.0
 for n in spine:
     ys = [r["ty"][n] for r in row_info if n in r["ty"]]
-    y0 = bottom if n in pins else min(ys) - PH / 2
-    box("Metal3", sx[n] - TW / 2, y0, sx[n] + TW / 2, max(max(ys) + PH / 2, y0 + 0.8))
+    ph, w2 = max(PH, wd(n)) / 2, wd(n) / 2
+    y0 = bottom if n in pins else min(ys) - ph
+    box("Metal3", sx[n] - w2, y0, sx[n] + w2, max(max(ys) + ph, y0 + 0.8))
+    wires["spine"][n] = [sx[n], y0, max(max(ys) + ph, y0 + 0.8), n in pins]
     if n in pins:
-        box("Metal3.pin", sx[n] - TW / 2, bottom, sx[n] + TW / 2, bottom + 1.0)
+        box("Metal3.pin", sx[n] - w2, bottom, sx[n] + w2, bottom + 1.0)
         top.shapes(L["Metal3.text"]).insert(pya.DText(n, pya.DTrans(pya.DVector(snap(sx[n]), snap(bottom + 0.5)))))
-        pin_info[n] = [snap(sx[n] - TW / 2), snap(bottom), snap(sx[n] + TW / 2), snap(bottom + 1.0)]
+        pin_info[n] = [snap(sx[n] - w2), snap(bottom), snap(sx[n] + w2), snap(bottom + 1.0)]
 
 bx0, by0, bx1, by1 = snap(left_edge), snap(bottom), snap(width + 1.0), snap(total_h)
 box("prBoundary", bx0, by0, bx1, by1)
@@ -430,7 +469,18 @@ ox0, oy0 = bx0, by0
 pin_info = {k: [snap(v[0] - bx0), snap(v[1] - by0), snap(v[2] - bx0), snap(v[3] - by0)] for k, v in pin_info.items()}
 bx1, by1, bx0, by0 = snap(bx1 - bx0), snap(by1 - by0), 0.0, 0.0
 ly.write(out)                           # noqa: F821
-json.dump({"top": spec["top"], "box": [bx0, by0, bx1, by1], "pins": pin_info, "layer": "Metal3", "rows": len(rows),
+# a second file for the extraction of the wire capacitance: the same shapes, with the name of every net on its wire
+for n, (mx, my) in marks.items():
+    if n not in pins:
+        top.shapes(L["Metal4.text"]).insert(pya.DText(n, pya.DTrans(pya.DVector(snap(mx - ox0), snap(my - oy0)))))
+# flat, and only with texts on the 5 nm grid: a text between grid points (some device generators write their name so)
+# makes Magic change its grid while reading, and then the capacitances come out many times too large
+top.flatten(True)
+for li in ly.layer_indexes():
+    for sh in [sh for sh in top.shapes(li).each() if sh.is_text() and (sh.text.x % 5 or sh.text.y % 5)]:
+        sh.delete()
+ly.write(out[:-4] + "_pex.gds")         # noqa: F821
+json.dump({"wires": wires, "top": spec["top"], "box": [bx0, by0, bx1, by1], "pins": pin_info, "layer": "Metal3", "rows": len(rows),
            "devices": len(items), "nets": len(count), "where": [[w[0], snap(w[1] - ox0), snap(w[2] - oy0), snap(w[3] - ox0), snap(w[4] - oy0)] for w in where],
            "row_names": [list(dict.fromkeys(it["base"] for it in row)) for row in rows]}, open(info, "w"))   # noqa: F821
 print("layout written: %.1f x %.1f um, %d devices in %d rows, %d nets" % (bx1 - bx0, by1 - by0, len(items), len(rows), len(count)))
@@ -446,4 +496,180 @@ lv.set_config("grid-visible", "false")
 lv.set_config("text-visible", "false")
 lv.zoom_fit()
 lv.save_image(png, int(w), int(h))    # noqa: F821
+'''
+
+# the capacitance of the wiring, worked out in KLayout:  klayout -b -r pex.py -rd gds=x_pex.gds -rd top=x -rd spec=pex.json -rd out=caps.json
+# Three parts, each with the foundry's own coefficient: plates above each other (aF/um2), the field from an edge to what
+# lies beside and below it (aF/um) and wires side by side (aF/um, divided by the distance). The coefficients come from the
+# process profile or, for IHP, from the table the open PDK ships. (Magic with the same table is not used: version 8.3.623
+# gives edges at a crossing a thousand times too much.)
+PEX = r'''import json
+import re
+import pya
+
+cfg = json.load(open(spec))            # noqa: F821
+NUM = {k: tuple(v) for k, v in cfg["layers"].items()}
+MET = [m for m in ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5", "TopMetal1") if m in NUM]
+VIA = {("Metal1", "Metal2"): "Via1", ("Metal2", "Metal3"): "Via2", ("Metal3", "Metal4"): "Via3", ("Metal4", "Metal5"): "Via4", ("Metal5", "TopMetal1"): "TopVia1"}
+co = cfg.get("coeff") or {}
+if not co:
+    names = {"allpoly": "GatPoly", "allm1": "Metal1", "allm2": "Metal2", "allm3": "Metal3", "allm4": "Metal4", "allm5": "Metal5", "allm6": "TopMetal1", "pwell": "sub"}
+    co = {"side": {}, "area": {}, "edge": {}}
+    for l in open(cfg["table"], encoding="utf-8", errors="replace"):
+        w = l.split()
+        if not w or w[0] not in ("defaultsidewall", "defaultoverlap", "defaultsideoverlap"):
+            continue
+        a = names.get(w[1].split(",")[0])
+        if w[0] == "defaultsidewall":
+            if a:
+                co["side"].setdefault(a, [float(w[3]), float(w[4]) if len(w) > 4 else 0.0])      # the first one: the nominal values
+            continue
+        b = names.get(w[3].split(",")[0])
+        if a and b:
+            co["area" if w[0] == "defaultoverlap" else "edge"].setdefault(a + ">" + b, float(w[5]))
+ly = pya.Layout()
+ly.read(gds)                           # noqa: F821
+cell = ly.cell(top)                    # noqa: F821
+U = ly.dbu
+lay = lambda n: pya.Region(cell.begin_shapes_rec(ly.layer(*NUM[n]))).merged() if n in NUM else pya.Region()
+metal = {m: lay(m) for m in MET}
+# which shapes belong together: metal through the vias; a name on any of them names the net
+nodes, parent = [], []
+
+
+def find(i):
+    while parent[i] != i:
+        parent[i] = parent[parent[i]]
+        i = parent[i]
+    return i
+
+
+for m in MET:
+    for pg in metal[m].each():
+        nodes.append((m, pg))
+        parent.append(len(parent))
+index = {}
+for m in MET:
+    index[m] = [i for i, n in enumerate(nodes) if n[0] == m]
+
+
+def cells(box, step=20000):
+    return [(a, b) for a in range(box.left // step, box.right // step + 1) for b in range(box.bottom // step, box.top // step + 1)]
+
+
+grid = {m: {} for m in MET}
+for m in MET:
+    for i in index[m]:
+        for c in cells(nodes[i][1].bbox()):
+            grid[m].setdefault(c, []).append(i)
+
+
+def at(m, p):
+    for i in grid[m].get((p.x // 20000, p.y // 20000), []):
+        if nodes[i][1].bbox().contains(p) and nodes[i][1].inside(p):
+            return i
+    return None
+
+
+for (a, b), v in VIA.items():
+    if a in MET and b in MET and v in NUM:
+        for pg in lay(v).each():
+            c = pg.bbox().center()
+            i, j = at(a, c), at(b, c)
+            if i is not None and j is not None:
+                parent[find(i)] = find(j)
+label = {}
+for tl, m in cfg["texts"]:
+    if tl in NUM:
+        it = cell.begin_shapes_rec(ly.layer(*NUM[tl]))
+        while not it.at_end():
+            s = it.shape()
+            if s.is_text():
+                t = s.text.transformed(it.trans())
+                i = at(m, pya.Point(t.x, t.y))
+                if i is not None:
+                    label.setdefault(find(i), t.string)
+            it.next()
+net = [label.get(find(i), "") for i in range(len(nodes))]
+reg = {}                               # (metal, net) -> Region
+for i, (m, pg) in enumerate(nodes):
+    reg.setdefault((m, net[i]), pya.Region()).insert(pg)
+# gate poly outside the transistors: it belongs to the net its contact brings it to
+poly = lay("GatPoly") - lay("Activ")
+cont = lay("Cont")
+for pg in lay("GatPoly").each():
+    hit = None
+    for q in (cont & pya.Region(pg)).each():
+        i = at("Metal1", q.bbox().center())
+        if i is not None:
+            hit = net[i]
+            break
+    if hit is not None:
+        reg.setdefault(("GatPoly", hit), pya.Region()).insert(pg)
+for k in [k for k in reg if k[0] == "GatPoly"]:
+    reg[k] = (reg[k].merged() & poly)
+LV = ["GatPoly"] + MET
+per = {l: {n: r for (m, n), r in reg.items() if m == l and not r.is_empty()} for l in LV}
+full = {l: (poly if l == "GatPoly" else metal[l]) for l in LV}
+mim = lay("MIM")
+activ = lay("Activ")
+cap = {}
+
+
+def add(a, b, f):
+    if a != b and f > 0:
+        k = (a, b) if a < b else (b, a)
+        cap[k] = cap.get(k, 0.0) + f
+
+
+def near(r, other):
+    """the nets of `other` ({net: region}) that come near the region r"""
+    bb = r.bbox()
+    return [(n, q) for n, q in other.items() if q.bbox().touches(bb)]
+
+
+F = int(round(float(cfg.get("reach", 1.0)) / U))       # how far beside an edge its field is shared out
+um2, um = U * U, U
+for hi in range(len(LV)):
+    A = LV[hi]
+    for n, r in per[A].items():
+        # downwards: every level below that nothing in between hides, then the substrate
+        rest = r - mim if A == "TopMetal1" else r
+        ring = (r.sized(F) - full[A])                   # what the edges see: a band beside them, up to the neighbours
+        length = r.perimeter() * um
+        band = max(1, r.sized(F).area() - r.area())
+        for lo in range(hi - 1, -1, -1):
+            B = LV[lo]
+            ka, ke = co["area"].get(A + ">" + B, 0), co["edge"].get(A + ">" + B, 0)
+            for q, o in near(rest.sized(F), per[B]):
+                add(n, q, ka * (rest & o).area() * um2 + ke * length * (ring & o).area() / band)
+            rest = rest - full[B]
+            ring = ring - full[B]
+        if A == "Metal1":                               # metal over its own source or drain: part of the transistor's model
+            rest = rest - activ
+        add(n, "0", co["area"].get(A + ">sub", 0) * rest.area() * um2 + co["edge"].get(A + ">sub", 0) * length * ring.area() / band)
+        # upwards: from the edges of this wire to a wire above it
+        ring = (r.sized(F) - r)
+        for up in range(hi + 1, len(LV)):
+            B = LV[up]
+            ke = co["edge"].get(A + ">" + B, 0)
+            if ke:
+                for q, o in near(ring, per[B]):
+                    add(n, q, ke * length * (ring & o).area() / band)
+            ring = ring - full[B]
+        # side by side
+        ks = co["side"].get(A)
+        if ks:
+            H = int(round(float(cfg.get("side_reach", 4.0)) / U))
+            big = r.sized(H)
+            for q, o in near(big, per[A]):
+                if q > n:                               # every pair once
+                    for e in r.separation_check(o, H, False, pya.Region.Projection).each():
+                        l = (e.first.length() + e.second.length()) / 2 * um
+                        d = e.distance() * um
+                        # hidden behind a third wire: not counted
+                        box = pya.Region(e.polygon(0)) & (full[A] - r - o)
+                        if box.is_empty() and d > 0:
+                            add(n, q, ks[0] * l / max(0.05, d + ks[1]))
+json.dump({"caps": [[a, b, round(f * 1e-18, 22)] for (a, b), f in sorted(cap.items())], "nets": sorted(set(net)), "coeff": co}, open(out, "w"))   # noqa: F821
 '''

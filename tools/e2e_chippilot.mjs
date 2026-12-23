@@ -68,7 +68,8 @@ try {
   // full chip: pad ring, own process, own blocks
   await ev(`(() => { const s = document.querySelector('#cpSample'); s.value = 'counter'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(600);
   await ev(`(() => { const s = document.querySelector('#cpKind'); s.value = 'chip'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(600);
-  ok((await ev(`document.querySelector('#cpPdk').value`)) === 'ihp-sg13g2', 'Full chip switches to the process that has pads');
+  ok((await ev(`document.querySelector('#cpPdk').value`)) === 'sky130A' && /1.8 V/.test(await text('#cpChipNote')), 'Full chip stays on the chosen process, which has its own pads');
+  await ev(`(() => { const s = document.querySelector('#cpPdk'); s.value = 'ihp-sg13g2'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(500);
   let note = await text('#cpChipNote');
   ok(/16 pads/.test(note) && /12 digital/.test(note) && /4 supply/.test(note) && /1060 x 1060 µm/.test(note) && /seal ring/.test(note), 'the pad ring is described: ' + note.slice(0, 90));
   ok(!!(await ev(`document.querySelector('#cpDrive')`)) && !(await ev(`document.querySelector('#cpUtil')`)), 'pad drive replaces fill and die');

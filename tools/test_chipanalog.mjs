@@ -117,5 +117,19 @@ const calls = [], g = new Proxy({}, { get: (o, k) => k === 'measureText' ? () =>
 const cv = { clientWidth: 500, clientHeight: 220, getContext: () => g };
 ok(A.drawPlot(cv, { x: [1, 10, 100, 1000], y: [40, 40, 37, 20], logx: true, title: 'Gain', bands: [0.5, 150] }, 200).points === 4 && calls.includes('stroke'), 'a log chart with a hover read-out draws');
 ok(A.drawPlot(cv, { x: [1], y: [1] }) === null && A.drawPlot(cv, { x: [0, 1, 2], y: [0, -1, 2], logy: true }) === null, 'too few (or non-positive on a log axis) points draw nothing');
+// every ready block moved to the two other open processes: only devices of that process, nothing below its smallest size
+{
+  const { execFileSync } = await import('node:child_process'), P = JSON.parse(execFileSync('python', ['-c', 'import json,chipprocess as p; print(json.dumps({k: p.public(v) for k, v in p.load("no-such-folder").items()}))'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' }));
+  const um = v => { const m = /^([\d.]+)u$/.exec(v || ''); return m ? +m[1] : null; };
+  for (const id of ['sky130A', 'gf180mcuD']) {
+    const D = Object.fromEntries(P[id].devices.map(q => [q.name, q])), bad = []; let n = 0;
+    for (const [k, t] of Object.entries(A.TEMPLATES)) {
+      const r = A.retarget(t.netlist, P['ihp-sg13g2'], P[id], t.own), par = A.params(r.netlist);
+      if (/sg13_|\brppd\b|cap_cmim/.test(r.netlist.replace(/^\s*\*.*$/gm, ''))) bad.push(k + ': an IHP device is left');
+      for (const l of r.netlist.split('\n')) { if (/^\s*\*/.test(l)) continue; const w = l.trim().split(/\s+/), q = w.map(x => D[x]).find(Boolean); if (!q || !/mos/.test(q.type)) continue; n++; const m = new RegExp('\\b' + q.params.l + '=(\\S+)', 'i').exec(l), v = m && um(par[m[1].replace(/[{}']/g, '').toLowerCase()] || m[1]); if (v != null && v < q.limits.lmin - 1e-9) bad.push(`${k}: ${w[0]} l=${v}`); }
+    }
+    ok(n > 40 && !bad.length, `${id}: ${n} transistors of the library moved: ${bad.slice(0, 5).join('; ')}`);
+  }
+}
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

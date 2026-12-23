@@ -9,7 +9,9 @@ const ChipBoard = (() => {
   const AN = () => typeof ChipAnalog !== 'undefined' ? ChipAnalog : typeof require !== 'undefined' ? require('./chipanalog.js') : null;
   const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const SIZES = [[16, 3], [20, 4], [24, 4], [28, 5], [32, 5], [40, 6], [48, 7], [56, 8], [64, 9], [80, 10], [100, 12]];      // QFN, 0.5 mm pitch: pins, body (mm)
-  const RAIL = { vdd: '+1V2', iovdd: '+3V3', vss: 'GND', iovss: 'GND' };
+  // the supplies of a chip by its process: the core voltage, and whether it has a rail of its own on the board
+  const CORE = { 'ihp-sg13g2': 1.2, sky130A: 1.8, gf180mcuD: 3.3 }, REG = { 1.2: ['C69446', 'TLV70012'], 1.8: ['C79924', 'TLV70018'] };
+  const railOf = v => v === 3.3 ? '+3V3' : '+' + String(v.toFixed(1)).replace('.', 'V'), rails = v => ({ vdd: railOf(v), iovdd: '+3V3', vdda: '+3V3', vss: 'GND', iovss: 'GND', vssa: 'GND' });
   const E24 = [10, 11, 12, 13, 15, 16, 18, 20, 22, 24, 27, 30, 33, 36, 39, 43, 47, 51, 56, 62, 68, 75, 82, 91];
   const res = x => { const d = Math.floor(Math.log10(x)) - 1, m = E24.reduce((a, b) => Math.abs(b - x / 10 ** d) < Math.abs(a - x / 10 ** d) ? b : a), v = m * 10 ** d; return v >= 1e6 ? +(v / 1e6).toPrecision(3) + 'M' : v >= 1e3 ? +(v / 1e3).toPrecision(3) + 'k' : String(+v.toPrecision(3)); };
 
@@ -38,25 +40,25 @@ const ChipBoard = (() => {
     const die = Array.isArray(ch.die) ? ch.die[0] : +ch.die, notes = portNotes(cfg.files, cfg.top), k0 = Math.max(...Object.values(ch.pads).map(l => l.length));
     // the exposed pad must carry the die: (k - 1) x 0.5 mm - 0.4 mm wide
     const size = SIZES.find(([n]) => n / 4 >= k0 && (n / 4 - 1) * 0.5 - 0.4 >= die / 1000 + 0.15); if (!size) return { error: 'This chip has too many pins for a QFN package.' };
-    const n = size[0], k = n / 4, pins = [];
+    const n = size[0], k = n / 4, pins = [], vcore = CORE[cfg.pdk] || 1.2;
     // pin 1 is at the top left and the numbers run down, so the bond wires do not cross: west from the top, south, east from the bottom, north from the right
-    [ch.pads.west.slice().reverse(), ch.pads.south, ch.pads.east, ch.pads.north.slice().reverse()].forEach((list, s) => {
+    [ch.pads.west.slice().reverse(), ch.pads.south, ch.pads.east, ch.pads.north.slice().reverse()].map(l => l.filter(x => !/^pad_link_/.test(x))).forEach((list, s) => {
       const at = Math.floor((k - list.length) / 2);
       for (let i = 0; i < k; i++) {
-        const inst = list[i - at], num = String(s * k + i + 1), pw = inst && /^pad_(vdd|vss|iovdd|iovss)_\d+$/.exec(inst);
+        const inst = list[i - at], num = String(s * k + i + 1), pw = inst && /^pad_(vdd|vss|iovdd|iovss|vdda|vssa|link)_\d+$/.exec(inst);
         if (!inst) { pins.push({ num, name: 'NC', kind: 'nc', note: 'Not connected' }); continue; }
-        if (pw) { pins.push({ num, name: pw[1].toUpperCase(), kind: /vss/.test(pw[1]) ? 'ground' : 'power', supply: pw[1], inst, note: { vdd: 'Core supply, 1.2 V', vss: 'Core ground', iovdd: 'Supply of the pins, 3.3 V', iovss: 'Ground of the pins' }[pw[1]] }); continue; }
+        if (pw) { pins.push({ num, name: pw[1].toUpperCase(), kind: /vss/.test(pw[1]) ? 'ground' : 'power', supply: pw[1], inst, note: { vdd: vcore === 3.3 ? 'Supply of the logic and the pins, 3.3 V' : `Core supply, ${vcore} V`, vss: 'Core ground', iovdd: 'Supply of the pins, 3.3 V', iovss: 'Ground of the pins', vdda: 'Analog supply of the pins, 3.3 V', vssa: 'Analog ground of the pins' }[pw[1]] }); continue; }
         const p = mod.ports.find(q => inst === 'pad_' + q.name || (q.width && inst.startsWith('pad_' + q.name + '_') && /^\d+$/.test(inst.slice(5 + q.name.length)))), bit = p && p.width ? inst.slice(5 + p.name.length) : '';
         pins.push({ num, name: p ? p.name + bit : inst.slice(4), port: p && p.name, kind: p && p.dir === 'input' ? 'in' : p && p.dir === 'output' ? 'out' : 'analog', inst, note: notes[p && p.name] || (p && p.name === cfg.clock ? 'Clock' : p && /^(n?rst|n?reset)_?n?$/i.test(p.name) ? 'Reset' + (/n$|^n/i.test(p.name) ? ', active low' : '') : '') });
       }
     });
     pins.push({ num: String(n + 1), name: 'EP', kind: 'ground', supply: 'vss', note: 'Exposed pad under the chip: ground' });
-    return { name: cfg.top, package: `QFN-${n}-EP`, count: n, body: size[1], die, pins, pads: ch.signals + ch.supplies, process: cfg.pdk, clock: cfg.clock || '' };
+    return { name: cfg.top, package: `QFN-${n}-EP`, count: n, body: size[1], die, pins, pads: ch.signals + ch.supplies, process: cfg.pdk, clock: cfg.clock || '', vcore };
   }
 
   // the board around the chip: { nets: { net: ['U.pin', …] }, parts: [{ ref, type, value, footprint, pins, a, b, why }], header: [net …], notes }
   function circuit(pin) {
-    const nets = {}, parts = [], notes = [], add = (net, p) => { (nets[net] = nets[net] || []).push(p); };
+    const vc = pin.vcore || 1.2, V12 = railOf(vc), RAIL = rails(vc), nets = {}, parts = [], notes = [], add = (net, p) => { (nets[net] = nets[net] || []).push(p); };
     const two = (pre, type, value, a, b, why, footprint = '0402') => { const id = pre + (parts.filter(p => p.pre === pre).length + 1); parts.push({ id, pre, type, value, footprint, why }); add(a, id + '.1'); add(b, id + '.2'); };
     const sig = [], num = (t, re) => { const m = re.exec(t || ''); return m ? +m[1] * ({ n: 1e-9, u: 1e-6, 'µ': 1e-6, 'μ': 1e-6, m: 1e-3 }[m[2]] || 1) : NaN; };
     let avdd = null;
@@ -68,7 +70,7 @@ const ChipBoard = (() => {
       if (p.kind === 'analog' && /^(a?vdd|avcc|vdda)$/.test(nm)) { avdd = 'AVDD'; add('AVDD', 'U.' + p.num); two('C', 'capacitor', '100nF', 'AVDD', 'GND', `next to pin ${p.num} (${p.name})`); continue; }
       const net = p.name.toUpperCase(); add(net, 'U.' + p.num); p.net = net; sig.push(p);
     }
-    if (avdd) { two('R', 'resistor', '10', '+1V2', 'AVDD', 'keeps the noise of the logic out of the analog supply'); two('C', 'capacitor', '1uF', 'AVDD', 'GND', 'analog supply'); }
+    if (avdd) { two('R', 'resistor', '10', V12, 'AVDD', 'keeps the noise of the logic out of the analog supply'); two('C', 'capacitor', '1uF', 'AVDD', 'GND', 'analog supply'); }
     for (const p of sig) {
       const nm = p.name.toLowerCase();
       if (p.kind === 'in' && /^(n?rst|n?reset|rst_?n|reset_?n|resetn|por_n)$/.test(nm)) {
@@ -77,14 +79,14 @@ const ChipBoard = (() => {
         const i = num(p.note, /([\d.]+)\s*([nuµμm])A\b/), I = i > 0 ? i : 1e-6; two('R', 'resistor', res(0.6 / I), p.net, 'GND', `bias current of about ${+(I * 1e6).toPrecision(2)} µA (the pin is near 0.6 V); set it with this resistor`);
         if (!(i > 0)) notes.push(`${p.name}: the current is not in the Verilog comment, so 1 µA was taken. Check it.`);
       } else if (p.kind === 'analog' && /^v?ref|^vcm|^v_?ref|^vlo$|^vhi$/.test(nm)) {
-        const v = num(p.note, /([\d.]+)\s*(m?)V\b/), V = v > 0 && v < 1.15 ? v : 0.6, from = avdd || '+1V2'; two('R', 'resistor', res(1e5 * (1.2 - V) / V), from, p.net, `${V} V for ${p.name}, from the supply`); two('R', 'resistor', '100k', p.net, 'GND', `${V} V for ${p.name}`); two('C', 'capacitor', '100nF', p.net, 'GND', `keeps ${p.name} quiet`);
-        if (!(v > 0)) notes.push(`${p.name}: the voltage is not in the Verilog comment, so 0.6 V was taken. Check it.`);
+        const v = num(p.note, /([\d.]+)\s*(m?)V\b/), V = v > 0 && v < vc - 0.05 ? v : vc / 2, from = avdd || V12; two('R', 'resistor', res(1e5 * (vc - V) / V), from, p.net, `${V} V for ${p.name}, from the supply`); two('R', 'resistor', '100k', p.net, 'GND', `${V} V for ${p.name}`); two('C', 'capacitor', '100nF', p.net, 'GND', `keeps ${p.name} quiet`);
+        if (!(v > 0)) notes.push(`${p.name}: the voltage is not in the Verilog comment, so ${vc / 2} V was taken. Check it.`);
       }
     }
-    two('C', 'capacitor', '1uF', '+3V3', 'GND', 'supply input', '0603'); two('C', 'capacitor', '1uF', '+1V2', 'GND', 'output of the regulator', '0603');
+    two('C', 'capacitor', '1uF', '+3V3', 'GND', 'supply input', '0603'); if (V12 !== '+3V3') two('C', 'capacitor', '1uF', V12, 'GND', 'output of the regulator', '0603');
     if (pin.clock) notes.push(`${pin.clock}: the clock comes in on the header. Add an oscillator if the board has to run alone.`);
     const header = ['+3V3', 'GND', ...sig.map(p => p.net)];
-    return { nets, parts, header, signals: sig, notes };
+    return { nets, parts, header, signals: sig, notes, core: V12, vcore: vc };
   }
 
   const partInput = pin => ({ name: pin.name + ' (' + pin.package + ')', value: pin.name, prefix: 'U', footprint: pin.package,
@@ -107,8 +109,10 @@ const ChipBoard = (() => {
     map.U = (await put([{ lcsc: made.key }]))[0];
     const refs = await put(c.parts.map(p => ({ type: p.type, value: p.value, footprint: p.footprint }))); c.parts.forEach((p, i) => { map[p.id] = refs[i]; });
     // 3.3 V in, 1.2 V for the core. Without the parts database the 1.2 V come in on the header.
-    let reg = null; try { reg = (await put([{ lcsc: 'C69446' }]))[0]; await exec('connect', { connections: [{ net: '+3V3', pins: [reg + '.IN', reg + '.EN'] }, { net: 'GND', pins: [reg + '.GND'] }, { net: '+1V2', pins: [reg + '.OUT'] }] }); }
-    catch (e) { if (reg) { try { await exec('remove_components', { refs: [reg] }); } catch (x) { } reg = null; } c.header.splice(1, 0, '+1V2'); notes.push('The 1.2 V regulator could not be loaded from the parts database: 1.2 V come in on the header. You can add a TLV70012 (C69446) later.'); }
+    let reg = null; const R = REG[c.vcore];
+    if (c.core !== '+3V3' && !R) { c.header.splice(1, 0, c.core); notes.push(`The core needs ${c.vcore} V: it comes in on the header. Add a small ${c.vcore} V regulator (IN and EN to +3V3, OUT to ${c.core}) for a board that runs alone.`); }
+    if (R) try { reg = (await put([{ lcsc: R[0] }]))[0]; await exec('connect', { connections: [{ net: '+3V3', pins: [reg + '.IN', reg + '.EN'] }, { net: 'GND', pins: [reg + '.GND'] }, { net: c.core, pins: [reg + '.OUT'] }] }); }
+    catch (e) { if (reg) { try { await exec('remove_components', { refs: [reg] }); } catch (x) { } reg = null; } c.header.splice(1, 0, c.core); notes.push(`The ${c.vcore} V regulator could not be loaded from the parts database: ${c.vcore} V come in on the header. You can add a ${R[1]} (${R[0]}) later.`); }
     const per = 20, hs = []; for (let i = 0; i < c.header.length; i += per) { const l = c.header.slice(i, i + per); hs.push(l); }
     const hrefs = await put(hs.map(l => ({ type: 'connector', value: pin.name + ' pins', footprint: 'PinHeader_1x' + l.length, pins: l.map((n, i) => ({ num: String(i + 1), name: n })) })));
     hs.forEach((l, k) => l.forEach((n, i) => (c.nets[n] = c.nets[n] || []).push(`@${hrefs[k]}.${i + 1}`)));
@@ -158,8 +162,8 @@ const ChipBoard = (() => {
     // the supply: header, regulator, and what is left
     const y2 = yb + 66, rest = c.parts.filter(p => !done.has(p.id)), W0 = wl + CW + wr; T(6, y2 - 22, 'Supply and header', 'start', muted, 11, 600); let x = 20; const Y = y2 + 24, at = n => rest.filter(p => p.type === 'capacitor' && ends(p).includes(n));
     T(x - 14, Y + 3.5, '+3V3', 'start', '#b91c1c', 10.5, 600); L(`M${x + 20} ${Y}H${x + 150}`); at('+3V3').forEach((p, i) => { vert(x + 50 + i * GAP, Y, p, 'GND'); done.add(p.id); });
-    o.push(`<rect x="${x + 150}" y="${Y - 22}" width="110" height="60" fill="#f8fafc" stroke="${ink}" stroke-width="1.4"/>`); T(x + 205, Y - 27, 'TLV70012, 1.2 V', 'middle', ink, 10, 600); T(x + 155, Y + 3.5, 'IN'); T(x + 155, Y + 21, 'EN'); T(x + 255, Y + 3.5, 'OUT', 'end'); T(x + 205, Y + 34, 'GND', 'middle', ink, 9.5); L(`M${x + 150} ${Y + 17}h-12v-17`); dot(x + 138, Y); gnd(x + 205, Y + 38);
-    x += 260; L(`M${x} ${Y}h${120}`); at('+1V2').filter(p => !done.has(p.id)).forEach((p, i) => { vert(x + 40 + i * GAP, Y, p, 'GND'); done.add(p.id); }); T(x + 124, Y + 3.5, '+1V2', 'start', '#b91c1c', 10.5, 600); x += 180;
+    if (c.core !== '+3V3') { o.push(`<rect x="${x + 150}" y="${Y - 22}" width="110" height="60" fill="#f8fafc" stroke="${ink}" stroke-width="1.4"/>`); T(x + 205, Y - 27, `Regulator, ${c.vcore || 1.2} V`, 'middle', ink, 10, 600); T(x + 155, Y + 3.5, 'IN'); T(x + 155, Y + 21, 'EN'); T(x + 255, Y + 3.5, 'OUT', 'end'); T(x + 205, Y + 34, 'GND', 'middle', ink, 9.5); L(`M${x + 150} ${Y + 17}h-12v-17`); dot(x + 138, Y); gnd(x + 205, Y + 38);
+    x += 260; L(`M${x} ${Y}h${120}`); at(c.core).filter(p => !done.has(p.id)).forEach((p, i) => { vert(x + 40 + i * GAP, Y, p, 'GND'); done.add(p.id); }); T(x + 124, Y + 3.5, c.core, 'start', '#b91c1c', 10.5, 600); x += 180; } else x += 170;
     for (const p of c.parts.filter(q => !done.has(q.id))) { const [a, b] = ends(p); T(x, Y + 3.5, a, 'start', '#b91c1c', 10.5, 600); L(`M${x + 38} ${Y}h14${[2.5, 5, 5, 5, 5, 2.5].map((q, i) => `l${q} ${[-5, 10, -10, 10, -10, 5][i]}`).join('')}h14`); T(x + 66, Y - 10, p.id + '  ' + val(p), 'middle', ink, 10); T(x + 96, Y + 3.5, b, 'start', '#b91c1c', 10.5, 600); x += 150; }
     const hy = Y + 78, cw = 54; T(6, hy + 15, 'J1'); c.header.forEach((n, i) => { const q = i % 14, r = Math.floor(i / 14), hx = 28 + q * cw, yy = hy + r * 38; o.push(`<rect x="${hx}" y="${yy}" width="${cw}" height="30" fill="#f8fafc" stroke="${ink}"/>`); T(hx + cw / 2, yy + 11, i + 1, 'middle', muted, 8.5); T(hx + cw / 2, yy + 24, n, 'middle', tag, n.length > 7 ? 7.5 : 9.5); });
     const W = Math.max(W0, x + 10, 34 + Math.min(14, c.header.length) * cw), HH = hy + Math.ceil(c.header.length / 14) * 38 + 4;
@@ -179,10 +183,10 @@ const ChipBoard = (() => {
     const c = circuit(pin), m = (job && job.metrics) || {}, done = job && (job.state === 'done' || (job.files || []).includes('gds')), s = done ? C.summary(m, job) : {}, A = typeof ChipAnalog !== 'undefined' ? ChipAnalog : null;
     const about = o.about || intro(cfg.files, cfg.top), model = C.blockModel(C.designOnly(cfg.files), cfg.top), dia = C.blockSvg(C.designOnly(cfg.files), cfg.top, { ink: '#1f2937', muted: '#6b7280' }), notes = portNotes(cfg.files, cfg.top);
     const ana = o.analog && o.analog.last && (o.analog.last.rows || []).length && new RegExp('\\.subckt\\s+(' + Object.keys(Object.fromEntries((cfg.blocks || []).map(b => [b.name, 1]))).concat('\\0').join('|') + ')\\b', 'i').test(o.analog.netlist || '') ? o.analog : null;
-    const per = +cfg.period > 0 ? 1000 / cfg.period : null, f = (v, d = 2) => +(+v).toFixed(d), proc = { 'ihp-sg13g2': 'IHP SG13G2, 130 nm' }[cfg.pdk] || cfg.pdk;
+    const per = +cfg.period > 0 ? 1000 / cfg.period : null, f = (v, d = 2) => +(+v).toFixed(d), proc = { 'ihp-sg13g2': 'IHP SG13G2, 130 nm', sky130A: 'SkyWater SKY130, 130 nm', gf180mcuD: 'GlobalFoundries GF180MCU, 180 nm' }[cfg.pdk] || cfg.pdk;
     const signals = pin.pins.filter(p => !p.supply && p.kind !== 'nc'), feat = [];
     if (model) for (const b of model.blocks) feat.push(`${b.analog ? 'Analog block' : 'Logic block'} <b>${esc(b.module)}</b>`);
-    feat.push(`${signals.filter(p => p.kind !== 'analog').length} digital and ${signals.filter(p => p.kind === 'analog').length} analog pins`, 'Supplies: 1.2 V for the core, 3.3 V for the pins');
+    feat.push(`${signals.filter(p => p.kind !== 'analog').length} digital and ${signals.filter(p => p.kind === 'analog').length} analog pins`, pin.vcore === 3.3 ? 'One supply: 3.3 V' : `Supplies: ${pin.vcore} V for the core, 3.3 V for the pins`);
     if (cfg.clock) feat.push(`Clock <b>${esc(cfg.clock)}</b>${notes[cfg.clock] ? ': ' + esc(notes[cfg.clock]) : per ? `, built for ${f(per, 1)} MHz` : ''}`);
     feat.push(`${pin.package}, ${pin.body} × ${pin.body} mm, 0.5 mm pitch`, `Process: ${esc(proc)}`);
     const rows = [], row = (name, min, typ, max, unit, src) => rows.push(`<tr><td>${name}</td><td>${min ?? ''}</td><td>${typ ?? ''}</td><td>${max ?? ''}</td><td>${unit}</td><td>${src}</td></tr>`);
@@ -213,7 +217,7 @@ h2.page{break-before:page}h2.sub{font-size:14px;color:#1f2937;margin:16px 0 4px}
 ${dia ? `<h2>Block diagram</h2><figure>${dia}</figure>` : ''}
 <h2>Pin configuration</h2><figure>${pinSvg(pin)}</figure>
 <h2>Pin description</h2><table><tr><th>Pin</th><th>Name</th><th>Type</th><th>Description</th></tr>${Object.values(group).map(g => `<tr><td>${g.map(p => p.num).join(', ')}</td><td><b>${esc(g[0].name)}</b></td><td>${kind[g[0].kind]}</td><td>${esc(g[0].note || '')}</td></tr>`).join('')}</table>
-<h2>Recommended operating conditions</h2><table><tr><th>Parameter</th><th>Min</th><th>Typical</th><th>Max</th><th>Unit</th></tr><tr><td>Core supply VDD</td><td>1.08</td><td>1.2</td><td>1.32</td><td>V</td></tr><tr><td>Supply of the pins IOVDD</td><td>3.0</td><td>3.3</td><td>3.6</td><td>V</td></tr><tr><td>Digital input, low</td><td>0</td><td></td><td>0.8</td><td>V</td></tr><tr><td>Digital input, high</td><td>2.0</td><td></td><td>IOVDD</td><td>V</td></tr>${per ? `<tr><td>Clock frequency (the design was built for)</td><td></td><td></td><td>${f(per, 1)}</td><td>MHz</td></tr>` : ''}</table>
+<h2>Recommended operating conditions</h2><table><tr><th>Parameter</th><th>Min</th><th>Typical</th><th>Max</th><th>Unit</th></tr><tr><td>Core supply VDD</td><td>${+(pin.vcore * .9).toFixed(2)}</td><td>${pin.vcore}</td><td>${+(pin.vcore * 1.1).toFixed(2)}</td><td>V</td></tr><tr><td>Supply of the pins IOVDD</td><td>3.0</td><td>3.3</td><td>3.6</td><td>V</td></tr><tr><td>Digital input, low</td><td>0</td><td></td><td>0.8</td><td>V</td></tr><tr><td>Digital input, high</td><td>2.0</td><td></td><td>IOVDD</td><td>V</td></tr>${per ? `<tr><td>Clock frequency (the design was built for)</td><td></td><td></td><td>${f(per, 1)}</td><td>MHz</td></tr>` : ''}</table>
 <p class="muted" style="margin:4px 0 0">Supply ranges are the usual ±10 % of the process; the input levels are typical 3.3 V CMOS levels. Confirm both with the foundry's documents.</p>
 ${rows.length ? `<h2>Electrical characteristics</h2><table><tr><th>Parameter</th><th>Min</th><th>Typical</th><th>Max</th><th>Unit</th><th>Source</th></tr>${rows.join('')}</table>` : ''}
 ${o.measured || ''}

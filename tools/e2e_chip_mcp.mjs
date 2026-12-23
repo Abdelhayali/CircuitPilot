@@ -26,6 +26,12 @@ try {
   ok(typeof st.ready === 'boolean' && typeof st.next === 'string', 'chip_status: ready ' + st.ready + (st.how ? ' (' + st.how + ')' : '') + ', next: ' + st.next);
   const p = await call('create_project', { name: 'MCP chip test' });
   ok(!!(p.id || p.project || p.name), 'a project to work in: ' + JSON.stringify(p).slice(0, 80));
+  const pr = await call('chip_process'), ps = pr.processes || [];
+  ok(pr.chosen === null && ['ihp-sg13g2', 'sky130A', 'gf180mcuD'].every(k => ps.some(q => q.id === k && q.full_chip_with_pads && q.analog_layout)), 'chip_process lists the processes, none chosen yet');
+  const g = await call('chip_process', { process: 'gf180mcuD' }); await call('chip_analog_set', { template: 'comp' }); const ga = await call('chip_analog_get');
+  ok(g.chosen && g.chosen.supply_V === 3.3 && /nfet_03v3/.test(JSON.stringify(ga)) && !/sg13_/.test(JSON.stringify(ga.netlist || ga)) && (await call('chip_process')).chosen === 'gf180mcuD', 'the process is chosen first and a library block comes with its devices: ' + JSON.stringify(g).slice(0, 160));
+  ok(/no process|unknown|not/i.test(JSON.stringify(await call('chip_process', { process: 'nothing' }).catch(e => ({ error: String(e) })))), 'an unknown process is refused');
+  await call('chip_process', { process: 'ihp-sg13g2' });
   const design = `module blink (input wire clk, input wire rst_n, output reg led);
     reg [3:0] n;
     always @(posedge clk or negedge rst_n) begin

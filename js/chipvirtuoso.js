@@ -14,6 +14,8 @@ const ChipVirtuoso = (() => {
   const names = (d, pin) => [...new Set([...(d.type === 'res' && pin === 'b' ? [] : [pin.toUpperCase()]), ...((PIN[isMos(d) ? 'mos' : d.type] || {})[pin] || [])])];
   const wire = d => '(list ' + Object.entries(d.nets).map(([p, n]) => `(list (list ${names(d, p).map(str).join(' ')}) ${str(n)})`).join(' ') + ')';
 
+  // a size that the cell of the other kit has no parameter for must not get lost in silence
+  const lost = (list, mult) => list.flatMap(d => { const q = d.param || {}, n = isMos(d) ? d.ng || 1 : d.b || 0, f = isMos(d) ? q.fingers : q.bends, one = isMos(d) ? 1 : 0; return [...(!f && n > one ? [`(cpWarn ${str(d.name)} ${str(`${n} ${isMos(d) ? 'fingers' : 'bends'} are not set: the cell has no parameter for them`)})`] : []), ...(mult && !q.mult && (d.m || 1) > 1 ? [`(cpWarn ${str(d.name)} ${str(`${d.m} in parallel are not set: the cell has no multiplier, place it ${d.m} times`)})`] : [])]; }).map(l => l + '\n').join('');
   // the settings at the top of both scripts: what differs between kits
   function head(x, o, what) {
     const kinds = [...new Map(x.devices.map(d => [d.kind, d])).values()];
@@ -27,7 +29,7 @@ const ChipVirtuoso = (() => {
 (setq cpCell ${str(x.top)})
 ; model in the netlist, cell in the PDK library, names of width, length, fingers (a resistor: bends), multiplier in the CDF ("" = the cell has none)
 (setq cpMap (list
-${kinds.map(d => { const q = d.param || {}; return `  (list ${[d.kind, d.cell || d.kind, q.w || 'w', q.l || 'l', isMos(d) ? q.fingers || '' : q.bends || '', q.mult || ''].map(str).join(' ')})`; }).join('\n')}))
+${kinds.map(d => { const q = d.param || {}; return `  (list ${[d.kind, d.cell || d.kind, q.w == null ? 'w' : q.w, q.l == null ? 'l' : q.l, isMos(d) ? q.fingers || '' : q.bends || '', q.mult || ''].map(str).join(' ')})`; }).join('\n')}))
 
 ; ----- from here on nothing has to be changed -----
 (setq cpBad 0)
@@ -88,7 +90,7 @@ ${L.join('\n')}))
     (dbSave cv)
     (printf "ChipPilot: %s/%s/schematic made with %d devices, %d warnings. Check the parameters of one device in the property form.\\n" cpLib cpCell (length cpDevices) cpBad)
     cv))
-(cpSchematic)
+${lost(D, true)}(cpSchematic)
 `;
   }
 
@@ -136,7 +138,7 @@ ${L.join('\n')}))
     (dbSave cv)
     (printf "ChipPilot: %s/%s/%s made with %d devices, %d warnings\\n" cpLib cpCell cpView (length cpUnits) cpBad)
     cv))
-(cpFloorplan)
+${lost(x.devices, false)}(cpFloorplan)
 `;
   }
 
@@ -158,6 +160,8 @@ ${L.join('\n')}))
   function files(x, o, { place = null, gds = null, lef = null } = {}) {
     o = Object.assign({}, o, { lib: plain(o.lib, 'Your library'), pdk: plain(o.pdk, 'Device library') });
     if (!x.devices.length) throw new Error('The block has no devices.');
+    // the names of another kit: o.map = { model: { cell, w, l, fingers, mult } }; an empty name = the cell has no such parameter
+    if (o.map) x = Object.assign({}, x, { devices: x.devices.map(d => { const q = o.map[d.kind]; if (!q) return d; const pick = k => q[k] == null ? (d.param || {})[k] : String(q[k]).trim(); return Object.assign({}, d, { cell: q.cell ? plain(q.cell, 'Cell for ' + d.kind) : d.cell, param: { w: pick('w'), l: pick('l'), fingers: pick('fingers'), bends: isMos(d) ? '' : q.fingers == null ? (d.param || {}).bends : q.fingers, mult: pick('mult') } }); }) });
     const n = x.top, f = [{ name: n + '_schematic.il', data: schematic(x, o) }, { name: n + '.cdl', data: x.cdl }];
     if (gds) f.push({ name: n + '.gds', data: gds }); if (lef) f.push({ name: n + '.lef', data: lef });
     if (place) f.push({ name: n + '_floorplan.il', data: floorplan(x, o, place) });

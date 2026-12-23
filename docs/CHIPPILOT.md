@@ -63,13 +63,37 @@ foundry's device models with OpenVAF-reloaded.
 Everything runs on your PC. On the website the pages work, but simulation and builds need the Windows app or a
 CircuitPilot server on your PC.
 
+## First: choose the process
+
+A new chip starts with the choice of the factory process. Everything after it follows: the library, the simulation, the analog
+layout, the logic, the pads and the seal ring.
+
+| | SkyWater 130 nm | GlobalFoundries 180 nm | IHP 130 nm |
+|---|---|---|---|
+| Supply of the logic | 1.8 V | 3.3 V | 1.2 V |
+| Supply of the pads | 3.3 V | 3.3 V | 3.3 V |
+| Shortest channel | 0.15 µm | 0.28 µm | 0.13 µm |
+| Analog devices | 1.8 V and 5 V transistors, MIM capacitor, poly resistor | 3.3 V and 6 V transistors, MIM capacitor, poly resistor | 1.2 V and 3.3 V transistors, MIM capacitor, three resistors |
+| Checks of a block | DRC with Magic and KLayout, LVS with Netgen | DRC with Magic and KLayout, LVS with Netgen | DRC and LVS with KLayout |
+| Wiring in the simulation | not yet | not yet | yes |
+| Full chip | pads, seal ring, fill | pads, seal ring, fill | pads, seal ring, fill |
+
+The analog library was designed on IHP. On another process a block comes with the devices of that process: the same types, no
+size below the smallest allowed, capacitors and resistors with the same value, supply and test voltages adapted. The
+transistors behave differently there, so the targets may not pass at once: press **Auto-size**.
+
+**Change** next to the process moves the circuit of the project to another one. Blocks drawn for the old process are taken out
+of the chip and have to be drawn again.
+
+A process of your own is under **Another process…**: a [profile file](PROCESS_PROFILE.md) for the analog side, a PDK folder for the logic.
+
 ## Digital mode
 
 - **Verilog editor** with several files, a top module and a clock.
 - **Simulation** with Icarus Verilog: the testbench output and a waveform view.
 - **Build** with LibreLane (Yosys, OpenROAD, Magic, KLayout): cell count, fastest clock, power, layout checks and a
   layer-by-layer layout viewer.
-- **Full chip** on IHP SG13G2 (130 nm): pad ring, bond pads, power ring, metal fill and seal ring, then DRC with the
+- **Full chip** on all three open processes: pad ring, bond pads, power ring, metal fill and seal ring, then DRC with the
   foundry's KLayout deck, LVS, antenna and density checks (Magic DRC optional).
 - **Block diagram** of the chip: the analog blocks, the logic and the pads.
 - **Your own process:** a process folder with your own standard cells, IO cells and seal-ring script.
@@ -190,7 +214,8 @@ your PDK, as the Library Manager shows them.
 | `<block>.cdl` | the netlist for LVS |
 | `README.txt` | what to type, step by step |
 
-The scripts make new cellviews only and stop when one exists already. Names of cells and parameters stand at the top of each
+For another PDK, open **Another PDK: names of the devices there** and give the cell and parameter names of your kit. They are kept
+in your browser only. The scripts make new cellviews only and stop when one exists already. Names of cells and parameters stand at the top of each
 script. The scripts were tested against an imitation of the Virtuoso database, **not inside Virtuoso**.
 
 An `inout` port of the chip becomes an analog pad with about 0.5 kΩ of protection resistance in series. Write the word
@@ -312,6 +337,7 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 | `chip_get_design`, `chip_set_design` | Read or write the Verilog files, top module and clock |
 | `chip_simulate` | Run the Verilog testbench |
 | `chip_build` | Build the layout or the full chip |
+| `chip_process` | Choose the process first, or list what each one offers |
 | `chip_job`, `chip_cancel` | Follow or stop a running build |
 | `chip_analog_setup` | Install ngspice and the device models |
 | `chip_analog_get`, `chip_analog_set` | Read or write the netlist, sizes, conditions, targets, tests, process and template |
@@ -330,6 +356,8 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 | Process | State |
 |---|---|
 | IHP SG13G2, 130 nm (open PDK) | Built in. Simulation, block layout, full chip and sign-off checks all work. |
+| SkyWater SKY130, 130 nm (open PDK) | Built in. Simulation, block layout, full chip. |
+| GlobalFoundries GF180MCU, 180 nm (open PDK) | Built in. Simulation, block layout, full chip. |
 | Your own process (for example under NDA) | A private **process profile** on your PC: models, corners, device names, netlist format, layout rules and how DRC and LVS are run (KLayout decks or Calibre). See [Process profiles](PROCESS_PROFILE.md). |
 
 A private profile stays in `%LOCALAPPDATA%\CircuitPilot\chip\processes\`. It is not part of CircuitPilot, of its
@@ -360,10 +388,21 @@ Checked:
 - Full chip with direct pins: the ECG-to-UART example with two direct supply pins and its two analog blocks. Routing, LVS,
   antenna, density and timing are clean, and the two GDS writers agree. The DRC flags are the 12 inside the foundry's pad
   cell, none on the wide wires.
+- SkyWater 130 nm and GlobalFoundries 180 nm: every device type in one test layout passes DRC (Magic and KLayout) and LVS, and
+  planted mistakes are found. The library amplifier moved to each of them passes DRC and LVS.
+- Full chip on GlobalFoundries 180 nm (the counter, 16 pads): LVS, antenna, density and timing are clean. All DRC flags are of one
+  rule (CUP.3, slots in the metal under a bond pad) and all lie on the foundry's own bond pads; ChipPilot reports them as such.
+- Full chip on SkyWater 130 nm (the counter, 19 pads): DRC 0, LVS and antenna clean. The supply pads join their bond metal
+  and their rail inside the cell; the comparison takes these joins from the foundry's own netlist of the pads.
 - Verilog testbenches pass on the chips above.
 
 Not yet:
 
+- Nothing made with ChipPilot on any of the three processes has been manufactured yet.
+- The DRC of a full chip with its metal fill takes 20 to 40 minutes on SkyWater and GlobalFoundries.
+- On SkyWater and GlobalFoundries the wiring of an analog block is not measured from the layout, so the simulation runs without it.
+- The voltage drop of the supply grid is not calculated on SkyWater, because the rails join inside the pad cells.
+- The scripts for Cadence Virtuoso have been tested against an imitation of its functions, not in Virtuoso itself.
 - The wiring model counts the capacitance to neighbours and ground and the resistance of each wire. It has been compared with hand
   calculation, not with a foundry extraction tool or with silicon.
 - The wires between the blocks and the pads of a full chip are not in the analog simulation.

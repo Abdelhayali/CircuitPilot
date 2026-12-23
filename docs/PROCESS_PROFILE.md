@@ -116,7 +116,12 @@ Add any other layer a recipe needs under a name of your choice (for example `"RP
 | `thick_over_active` | thick-oxide marker past the diffusion | 0.62 |
 | `m1_width` | Metal1 strip on a source or drain | 0.16 |
 | `via`, `pad` | cut size; the metal pad `[w, h]` around a cut (large enough for the minimum metal area) | 0.19, [0.38, 0.42] |
+| `pads` | larger metal pads per metal, `{"Metal4": [w, h]}`, for metals with a larger minimum area | as `pad` |
+| `thick_covers_well`, `thick_over_poly` | the thick-oxide marker covers the whole N-well; how far it goes past the poly | off, 0 |
 | `wire`, `pitch`, `stub_space` | wire width, track pitch, and the smallest distance between two vertical wires | 0.3, 0.84, 0.62 |
+
+If the metals have other names in the technology LEF of the process, give them in `layout.lef`:
+`{ "Metal1": "li1", "Metal2": "met1", … }`. The outline file of a block uses these names, and only these metals.
 
 ### Transistors
 

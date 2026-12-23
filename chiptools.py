@@ -45,7 +45,7 @@ WSL_DIR = os.path.join(DATA, "chip", "wsl")
 DOWNLOADS = os.path.join(DATA, "chip", "download")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PDKS = {"sky130A": "sky130_fd_sc_hd", "gf180mcuD": "gf180mcu_fd_sc_mcu7t5v0", "ihp-sg13g2": "sg13g2_stdcell"}
-STOP_AT = {"lint": "Verilator.Lint", "synth": "Yosys.Synthesis", "place": "OpenROAD.DetailedPlacement", "route": "OpenROAD.DetailedRouting", "sta": "OpenROAD.STAPostPNR"}
+STOP_AT = {"lint": "Verilator.Lint", "synth": "Yosys.Synthesis", "grid": "OpenROAD.GeneratePDN", "place": "OpenROAD.DetailedPlacement", "route": "OpenROAD.DetailedRouting", "sta": "OpenROAD.STAPostPNR"}
 MAX_SRC = 2_000_000      # bytes of Verilog per build
 MAX_FILE = 300_000_000   # largest result file sent to the page (a chip with pads is some 40 MB)
 
@@ -537,6 +537,179 @@ CHIP = {"ihp-sg13g2": {"pad": "sg13g2_io", "bond": "bondpad_70x70", "size": 70, 
                                "-r /pdk/ihp-sg13g2/libs.tech/klayout/tech/scripts/bondpad.py -rd diameter=70.0 -rd shape=square "
                                "-rd output=/work/ip/raw/bondpad_70x70.gds && python3 ip/mkbondpad.py ip/raw/bondpad_70x70.gds "
                                "ip/bondpad_70x70.gds && unset KLAYOUT_HOME"}}
+
+
+def pad_stubs(cells):
+    """the pad cells as empty Verilog modules. cells: {name: (inputs, outputs, inouts, supplies)}, each a text with names"""
+    out = ["// The pad cells as black boxes, made by ChipPilot"]
+    for n, (i, o, io, pw) in cells.items():
+        sig = [f"input {x.replace(']', '] ')}" for x in i.split()] + [f"output {x}" for x in o.split()] + [f"inout {x}" for x in io.split()]
+        out += ["(* blackbox *)", f"module {n} (", "`ifdef USE_POWER_PINS", "    " + ", ".join(f"inout {x}" for x in pw.split()) + ("," if sig else ""), "`endif", "    " + ", ".join(sig), ");", "endmodule"]
+    return "\n".join(out) + "\n"
+
+
+_GF = "pdk_dir::libs.ref/gf180mcu_fd_io/"
+_gf = lambda n: "gf180mcu_fd_io__" + n
+_GD, _GV = "pdk_dir::libs.tech/klayout/tech/drc/", {"variant": "D", "metal_level": "5LM", "metal_top": "11K", "mim_option": "B"}
+# the logic runs from 3.3 V like the analog devices and the pads; LibreLane's own setting is 5 V
+_GL = "pdk_dir::libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__"
+PDK_SET = {"gf180mcuD": {# without this the flow skips the layout rules of this process and still ends well; "deep" because the flat mode takes very long with the metal fill
+                         "KLAYOUT_DRC_RUNSET": _GD + "gf180mcu.drc", "KLAYOUT_DRC_DEFINES": dict(_GV, feol="true", beol="true", offgrid="true", conn_drc="true", run_mode="deep"),
+                         "LIB": {f"*_{k}": [f"{_GL}{k}.lib"] for k in ("tt_025C_3v30", "ss_125C_3v00", "ff_n40C_3v60")}, "DEFAULT_CORNER": "nom_tt_025C_3v30",
+                         "STA_CORNERS": [f"{r}_{k}" for r in ("nom", "min", "max") for k in ("tt_025C_3v30", "ss_125C_3v00", "ff_n40C_3v60")]}}
+# GlobalFoundries: LibreLane's settings for this process have no pads yet, so they are given here. The bond pads are part of the pad cells.
+# the outline file of the analog pad leaves out its bond metal, where the flow would put the chip pin: it is placed on the pad's pin here
+GF_PADCFG = """set f [open $::env(SCRIPTS_DIR)/openroad/common/pad_cfg.tcl]
+eval [read $f]
+close $f
+foreach side {PAD_SOUTH PAD_EAST PAD_NORTH PAD_WEST} {
+    if { ![info exists ::env($side)] } { continue }
+    foreach name $::env($side) {
+        set inst [$block findInst $name]
+        if { $inst == "NULL" || [[$inst getMaster] getName] ne "gf180mcu_fd_io__asig_5p0" } { continue }
+        set net [[$inst findITerm ASIG5V] getNet]
+        set u [$block getDbUnitsPerMicron]
+        # on one of the pad's pin strips (Metal2, 8.3 to 10.8 um from the middle, up to 350 um from the edge of the chip): the extraction
+        # knows this pin from the outline file, the bond metal it does not
+        set b [$inst getBBox]
+        set xm [expr {([$b xMin] + [$b xMax]) / 2}]
+        set ym [expr {([$b yMin] + [$b yMax]) / 2}]
+        set p [expr {83 * $u / 10}]
+        set q [expr {108 * $u / 10}]
+        switch $side {
+            PAD_SOUTH { set r [list [expr {$xm + $p}] [expr {[$b yMax] - 5 * $u}] [expr {$xm + $q}] [$b yMax]] }
+            PAD_NORTH { set r [list [expr {$xm + $p}] [$b yMin] [expr {$xm + $q}] [expr {[$b yMin] + 5 * $u}]] }
+            PAD_WEST { set r [list [expr {[$b xMax] - 5 * $u}] [expr {$ym + $p}] [$b xMax] [expr {$ym + $q}]] }
+            PAD_EAST { set r [list [$b xMin] [expr {$ym + $p}] [expr {[$b xMin] + 5 * $u}] [expr {$ym + $q}]] }
+        }
+        foreach term [$net getBTerms] {
+            set pin [odb::dbBPin_create $term]
+            odb::dbBox_create $pin [[$block getTech] findLayer Metal2] {*}$r
+            $pin setPlacementStatus FIRM
+        }
+    }
+}
+"""
+CHIP["gf180mcuD"] = {"padcfg": GF_PADCFG, "pad": "", "bond": "", "open": [_gf("bi_24t")], "opening": {n: (75, 350, 37.5, 35) for n in ("__in_c", "__bi_24t", "__asig_5p0", "__dvdd", "__dvss")}, "site": (0.56, 3.92), "terminals": {_gf("in_c"): "PAD", _gf("bi_24t"): "PAD", _gf("dvdd"): "DVDD", _gf("dvss"): "DVSS"}, "stubs": {_gf("in_c"): ("PU PD", "Y", "PAD", "DVDD DVSS VDD VSS"), _gf("bi_24t"): ("A CS IE OE PD PU SL", "Y", "PAD", "DVDD DVSS VDD VSS"), _gf("asig_5p0"): ("", "", "ASIG5V", "DVDD DVSS VDD VSS"),
+                                       _gf("dvdd"): ("", "", "", "DVDD DVSS VSS"), _gf("dvss"): ("", "", "", "DVDD DVSS VDD"), _gf("cor"): ("", "", "", "DVDD DVSS VDD VSS")}, "config": {
+    "PAD_LEFS": [_GF + "lef/" + _gf(n) + ".lef" for n in ("in_c", "bi_24t", "asig_5p0", "dvdd", "dvss", "cor", "fill10", "fill5", "fill1", "fillnc")],
+    "PAD_GDS": [_GF + "gds/gf180mcu_fd_io.gds"], "PAD_VERILOG_MODELS": ["dir::ip/pads.v"], "PAD_SPICE_MODELS": [_GF + "spice/gf180mcu_fd_io.spice"], "PAD_CDLS": [_GF + "cdl/gf180mcu_fd_io.cdl"],
+    "PAD_LIBS": {"*_tt_025C_3v30": [_GF + "lib/gf180mcu_fd_io__tt_025C_3v30.lib"], "*_ss_125C_3v00": [_GF + "lib/gf180mcu_fd_io__ss_125C_2v97.lib"], "*_ff_n40C_3v60": [_GF + "lib/gf180mcu_fd_io__ff_n40C_3v63.lib"]},
+    "PAD_SITE_NAME": "GF_IO_Site", "PAD_CORNER_SITE_NAME": "GF_COR_Site", "PAD_FAKE_SITES": {"GF_IO_Site": [0.1, 350], "GF_COR_Site": [355, 355]}, "PAD_CORNER": [_gf("cor")],
+    "PAD_FILLERS": [_gf(n) for n in ("fill10", "fill5", "fill1", "fillnc")], "PAD_EDGE_SPACING": 26, "KLAYOUT_SEALRING_SCRIPT": "pdk_dir::libs.tech/klayout/tech/scripts/sealring.py", "PDN_CFG": "dir::ip/pdn_cfg.tcl",
+    "PAD_CFG": "dir::ip/pad_cfg.tcl",
+    # LibreLane leaves these steps out for this process; the foundry's own scripts fit its calls
+    "KLAYOUT_FILLER_SCRIPT": _GD + "filler_generation/fill_all.rb", "KLAYOUT_DENSITY_RUNSET": _GD + "rule_decks/density.drc", "KLAYOUT_DENSITY_DEFINES": _GV, "KLAYOUT_ANTENNA_RUNSET": _GD + "rule_decks/antenna.drc", "KLAYOUT_ANTENNA_DEFINES": _GV},
+    # the supply pins of these pads are on Metal2: the grid recipe has to know how to get from there to the ring
+    "grid": [("Metal2", "Metal4"), ("Metal2", "Metal5")], "direct": {"CUT": 0.26, "GAP": 0.4, "ENC": 0.15, "APART": 0.6, "SHEET": 0.09}}
+# SkyWater's own seal ring generator (Magic) behind the interface that LibreLane calls: the ring fills the outer 6 um of the die
+SKY_SEAL = """import argparse, os, subprocess, sys, tempfile
+import pya
+p = argparse.ArgumentParser()
+for a in ("--input", "--output", "--die-width", "--die-height"):
+    p.add_argument(a)
+a = p.parse_args()
+w, h = float(a.die_width), float(a.die_height)
+d = tempfile.mkdtemp()
+gen = os.path.join(os.environ["PDK_ROOT"], os.environ["PDK"], "libs.tech", "magic", "seal_ring_generator", "sky130_gen_sealring.py")
+r = subprocess.run([sys.executable, gen, str(w - 12), str(h - 12), d, "-force"], cwd=d, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+g = os.path.join(d, "advSeal_6um_gen.gds")
+if not os.path.isfile(g):
+    print(r.stdout[-1500:], r.stderr[-1500:])
+    sys.exit("the seal ring was not made")
+ly = pya.Layout()
+ly.read(a.input)
+top = ly.top_cell()
+s = pya.Layout()
+s.read(g)
+cell = ly.create_cell("sealring")
+cell.copy_tree(s.top_cell())
+b = cell.dbbox_per_layer(ly.layer(65, 20)).enlarged(1.45, 1.45)       # by its diffusion: one mask layer reaches far outside
+print("seal ring %.2f x %.2f um at %.2f, %.2f for a die of %.0f x %.0f um" % (b.width(), b.height(), b.left, b.bottom, w, h))
+if abs(b.width() - w) > 1 or abs(b.height() - h) > 1:
+    sys.exit("the seal ring has the wrong size")
+top.insert(pya.DCellInstArray(cell.cell_index(), pya.DTrans(pya.DVector(-b.left + (w - b.width()) / 2, -b.bottom + (h - b.height()) / 2))))
+ly.write(a.output)
+"""
+# SkyWater's own metal fill (Magic) behind the same interface: klayout -b -zz -r fill.py -rd input=... -rd output=...
+SKY_FILL = """import os, shutil, subprocess, sys, tempfile, glob
+import pya
+d = tempfile.mkdtemp()
+ly, s = pya.Layout(), pya.Layout()
+ly.read(input)                                                  # noqa: F821
+top = ly.top_cell()
+shutil.copyfile(input, os.path.join(d, top.name + ".gds"))      # noqa: F821   (the script loads the cell with the name of the file)
+root = os.environ.get("PDK_ROOT") or "/pdk"
+env = dict(os.environ, PDK_ROOT=root, PDK="sky130A")
+r = subprocess.run(["python3", os.path.join(root, "sky130A", "libs.tech", "magic", "generate_fill.py"), top.name + ".gds", "-dist"], cwd=d, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+g = glob.glob(os.path.join(d, "**", "*fill_pattern.gds*"), recursive=True)
+if not g:
+    print(r.stdout[-2500:], r.stderr[-1500:])
+    raise SystemExit("the metal fill was not made")
+s.read(g[0])
+# the pattern takes no notice of what is there already: where a layer would cover more than the rules allow (60 %, metal 5 76 %), a
+# part of its fill shapes is left out, evenly over the chip
+area = pya.Region(top.begin_shapes_rec(ly.layer(235, 4))).merged().area() or top.dbbox().area() / ly.dbu ** 2
+for name, m, limit in (("li1", 67, 0.6), ("met1", 68, 0.6), ("met2", 69, 0.6), ("met3", 70, 0.6), ("met4", 71, 0.6), ("met5", 72, 0.76)):
+    drawn = pya.Region()
+    for i in ly.layer_infos():
+        if i.layer == m and i.datatype not in (5, 10, 44):
+            drawn += pya.Region(top.begin_shapes_rec(ly.layer(i)))
+    drawn, li, n = drawn.merged().area() / area, s.find_layer(m, 99), 0        # Magic writes the fill on datatype 99 of each metal
+    if li is None:
+        raise SystemExit("the metal fill has no layer " + name)
+    fill = pya.Region(s.top_cell().begin_shapes_rec(li)).merged().area() * (s.dbu / ly.dbu) ** 2 / area
+    keep = min(1.0, max(0.0, (limit - 0.02 - drawn) / fill)) if fill else 1.0
+    if keep < 1:
+        for c in s.each_cell():
+            left = pya.Shapes()
+            for x in c.shapes(li).each():
+                n += 1
+                if int(n * keep) != int((n - 1) * keep):
+                    left.insert(x)
+            c.shapes(li).assign(left)
+    print("%s: %.1f %% drawn, %.1f %% fill, %.0f %% of the fill kept" % (name, drawn * 100, fill * 100, keep * 100))
+cell = ly.create_cell("metal_fill")
+cell.copy_tree(s.top_cell())
+top.insert(pya.DCellInstArray(cell.cell_index(), pya.DTrans()))
+b = cell.dbbox()
+if b.empty() or b.width() < top.dbbox().width() / 2:
+    print(r.stdout[-2500:], r.stderr[-1500:])
+    raise SystemExit("the metal fill is empty")
+print("metal fill %.0f x %.0f um at %.1f, %.1f" % (b.width(), b.height(), b.left, b.bottom))
+ly.write(output)                                                # noqa: F821
+"""
+_SK = "pdk_dir::libs.ref/sky130_fd_io/"
+_sk = lambda n: "sky130_ef_io__" + n
+_SKR = "VCCD VCCHIB VDDIO VDDIO_Q VSWITCH VDDA VSSD VSSA VSSIO VSSIO_Q"
+_SKP = {"vccd_lvc_clamped_pad": "VCCD_PAD", "vssd_lvc_clamped_pad": "VSSD_PAD", "vddio_hvc_clamped_pad": "VDDIO_PAD", "vssio_hvc_clamped_pad": "VSSIO_PAD", "vdda_hvc_clamped_pad": "VDDA_PAD", "vssa_hvc_clamped_pad": "VSSA_PAD"}
+CHIP["sky130A"] = {"pad": "", "bond": "", "open": [_sk("gpiov2_pad_wrapped")], "opening": dict({"__gpiov2_pad_wrapped": (80, 210.965, 42.5, 146.75), "__analog_pad": (75, 200, 37.5, 135.5)}, **{"__" + n: (75, 197.965, 37.5, 133.5) for n in _SKP}), "site": (0.46, 2.72), "terminals": dict({_sk("gpiov2_pad_wrapped"): "PAD", _sk("analog_pad"): "P_PAD"}, **{_sk(k): v for k, v in _SKP.items()}),
+    "stubs": dict({_sk("gpiov2_pad_wrapped"): ("OUT OE_N INP_DIS IB_MODE_SEL SLOW VTRIP_SEL HLD_OVR ANALOG_EN ANALOG_SEL ANALOG_POL ENABLE_VDDIO HLD_H_N ENABLE_H ENABLE_INP_H ENABLE_VDDA_H ENABLE_VSWITCH_H [2:0]DM", "IN IN_H TIE_HI_ESD TIE_LO_ESD", "PAD PAD_A_NOESD_H PAD_A_ESD_0_H PAD_A_ESD_1_H", _SKR),
+                   _sk("analog_pad"): ("", "", "P_PAD P_CORE", _SKR), _sk("connect_vcchib_vccd_and_vswitch_vddio_slice_20um"): ("", "", "", _SKR), _sk("corner_pad"): ("", "", "", _SKR)}, **{_sk(k): ("", "", "", _SKR + " " + v) for k, v in _SKP.items()}),
+    "config": {
+        "PAD_LEFS": [_SK + "lef/sky130_ef_io.lef"], "PAD_GDS": [_SK + "gds/" + n + ".gds" for n in ("sky130_fd_io", "sky130_ef_io", "sky130_ef_io__gpiov2_pad_wrapped", "sky130_ef_io__analog", "sky130_ef_io__connect_vcchib_vccd_and_vswitch_vddio_slice_20um")],
+        "PAD_VERILOG_MODELS": ["dir::ip/pads.v"], "EXTRA_VERILOG_MODELS": ["dir::ip/pads.v"], "PAD_CDLS": [_SK + "cdl/sky130_ef_io.cdl"],
+        "PAD_LIBS": {"*_tt_025C_1v80": [_SK + "lib/sky130_ef_io__gpiov2_pad_wrapped_tt_tt_025C_1v80_3v30.lib"], "*_ss_100C_1v60": [_SK + "lib/sky130_ef_io__gpiov2_pad_wrapped_ss_ss_100C_1v60_3v00.lib"], "*_ff_n40C_1v95": [_SK + "lib/sky130_ef_io__gpiov2_pad_wrapped_ff_ff_n40C_1v95_5v50.lib"]},
+        "PAD_SITE_NAME": "sky130_io_site", "PAD_CORNER_SITE_NAME": "sky130_corner_site", "PAD_FAKE_SITES": {"sky130_io_site": [1, 200], "sky130_corner_site": [200, 204]}, "PAD_CORNER": [_sk("corner_pad")],
+        "PAD_FILLERS": [_sk(f"com_bus_slice_{n}um") for n in (20, 10, 5, 1)], "PAD_EDGE_SPACING": 8, "PAD_CFG": "dir::ip/pad_cfg.tcl", "PDN_CFG": "dir::ip/pdn_cfg.tcl", "KLAYOUT_SEALRING_SCRIPT": "dir::ip/sealring.py", "KLAYOUT_FILLER_SCRIPT": "dir::ip/fill.py",
+                 "KLAYOUT_DRC_DEFINES": {"beol": "1", "feol": "1", "floating_metal": "0", "seal": "1", "offgrid": "1", "thr": "8"},      # the defaults, and the number of threads under the name this deck reads
+                 "KLAYOUT_DENSITY_RUNSET": "pdk_dir::libs.tech/klayout/drc/met_min_ca_density.lydrc", "KLAYOUT_DENSITY_DEFINES": {"top_cell": "chip_top"},
+                 # Magic calls a boundary in SkyWater's own supply pad an error and the flow would stop; the pad is copied as it is, and the XOR against KLayout's layout shows any loss
+                 "MAGIC_CAPTURE_ERRORS": False,
+        # rails that are joined inside the pad cells look open to the power grid check: LVS decides about them
+        "ERROR_ON_PDN_VIOLATIONS": False},
+    "seal": SKY_SEAL, "fill": SKY_FILL, "skip": ["OpenROAD.IRDropReport"],
+    # what the supply pads join inside (the foundry's sky130_ef_io.cdl): "connects P_PAD to VCCD", "connects P_PAD and VDDIO_Q to VDDIO", ...
+    "joined": {_sk("vccd_lvc_clamped_pad"): [["VCCD_PAD", "VCCD"]], _sk("vssd_lvc_clamped_pad"): [["VSSD_PAD", "VSSD"]], _sk("vddio_hvc_clamped_pad"): [["VDDIO_PAD", "VDDIO", "VDDIO_Q"]],
+               _sk("vssio_hvc_clamped_pad"): [["VSSIO_PAD", "VSSIO", "VSSIO_Q"]], _sk("vdda_hvc_clamped_pad"): [["VDDA_PAD", "VDDA"]], _sk("vssa_hvc_clamped_pad"): [["VSSA_PAD", "VSSA"]]},
+    "grid": [("met3", "met4"), ("met3", "met5")],
+    # these cells are drawn with their bond pad on top: the ring turns them round
+    "padcfg": """set f [open $::env(SCRIPTS_DIR)/openroad/common/pad_cfg.tcl]
+set t [read $f]
+close $f
+set t [string map {{-offset $::env(PAD_EDGE_SPACING)} {-offset $::env(PAD_EDGE_SPACING) -rotation_horizontal R180 -rotation_vertical R180 -rotation_corner R180}} $t]
+eval $t
+"""}
 NAME = r"[A-Za-z_][\w$]*"
 
 
@@ -599,7 +772,7 @@ def _config(b, names):
     flow = "Chip" if chip or b.get("flow") == "Chip" else ""
     if chip:                                         # a pad ring made by the page around the design
         if pdk not in CHIP or own:
-            raise ValueError("a generated pad ring is available on the IHP 130 nm process (ihp-sg13g2)")
+            raise ValueError("a generated pad ring is available on: " + ", ".join(CHIP))
         pads = chip.get("pads") or {}
         sides = {}
         for side in ("south", "east", "north", "west"):
@@ -624,10 +797,16 @@ def _config(b, names):
             "GRT_ALLOW_CONGESTION": True,
             "PDN_CORE_RING": True, "PDN_CORE_RING_VWIDTH": 15, "PDN_CORE_RING_HWIDTH": 15, "PDN_CORE_RING_VSPACING": 5, "PDN_CORE_RING_HSPACING": 5,
             "PDN_CORE_RING_CONNECT_TO_PADS": True, "PDN_ENABLE_PINS": False,
-            "EXTRA_GDS": [f"dir::ip/{c['bond']}.gds"], "EXTRA_LEFS": [f"dir::ip/{c['bond']}.lef"], "IGNORE_DISCONNECTED_MODULES": [c["bond"]],
             "MAGIC_EXT_UNIQUE": "notopports",       # several supply pads on one net
             "CLOCK_PERIOD": period,
         })
+        if c["bond"]:
+            cfg.update({"EXTRA_GDS": [f"dir::ip/{c['bond']}.gds"], "EXTRA_LEFS": [f"dir::ip/{c['bond']}.lef"], "IGNORE_DISCONNECTED_MODULES": [c["bond"]]})
+        cfg.update(json.loads(json.dumps(c.get("config") or {})))
+        if c.get("open"):                            # pads that work in one direction only: their other side is open on purpose
+            cfg["IGNORE_DISCONNECTED_MODULES"] = list(c["open"])
+        if c.get("terminals"):
+            cfg["PAD_PLACE_IO_TERMINALS"] = [f"{k}/{v}" for k, v in c["terminals"].items()]
         if cp:
             cfg["CLOCK_PORT"], cfg["CLOCK_NET"] = cp, cn
         else:
@@ -646,6 +825,8 @@ def _config(b, names):
             cfg["DIE_AREA"] = [0, 0, round(float(die[0]), 2), round(float(die[1]), 2)]
         else:
             cfg["FP_CORE_UTIL"] = max(5, min(80, int(float(b.get("util") or 40))))
+    if not own and pdk in PDK_SET:
+        cfg.update(json.loads(json.dumps(PDK_SET[pdk])))
     if flow:
         # the checks stay on; the overlap check Magic reports falsely on pad rings is left out (as the PDK's template does)
         # ... and the picture is taken after the seal ring and the fill, so that it shows the finished chip
@@ -654,9 +835,16 @@ def _config(b, names):
             # Magic's rule check takes very long on pad cells (over an hour on a small chip) and is not the foundry's deck:
             # KLayout DRC is. It runs only when asked for.
             cfg["meta"]["substituting_steps"].update({"Magic.DRC": None, "Checker.MagicDRC": None})
+    if chip and CHIP[pdk].get("joined"):
+        cfg["CP_JOINED_PINS"] = json.dumps(CHIP[pdk]["joined"])
+        cfg["meta"]["substituting_steps"]["+Magic.SpiceExtraction"] = "CircuitPilot.JoinPads"
+    for q in (CHIP[pdk].get("skip") or []) if chip else []:         # steps that cannot work with these pads
+        cfg["meta"]["substituting_steps"][q] = None
     direct = direct_nets(chip.get("verilog")) if chip else []
     if direct:                                       # pads without the series resistor: wide wires straight to the analog blocks
         cfg["CP_DIRECT_NETS"] = direct
+        if CHIP[pdk].get("direct"):
+            cfg["CP_DIRECT_TECH"] = json.dumps(CHIP[pdk]["direct"])
         cfg["meta"]["substituting_steps"]["+OpenROAD.GeneratePDN"] = "CircuitPilot.DirectWires"     # right after the power grid, around it
     extra = b.get("extra")
     if isinstance(extra, dict):     # advanced: any LibreLane variable (own cells, IO, seal ring script ...)
@@ -729,13 +917,24 @@ def build(b):
         if chip:
             c = CHIP[pdk]
             os.makedirs(os.path.join(d, "ip"))
-            rect = "".join(f"      LAYER {l} ;\n        RECT 0 0 {c['size']}.0 {c['size']}.0 ;\n" for l in c["layers"])
-            files_out = {"chip_top.sdc": str(chip.get("sdc") or ""), f"ip/{c['bond']}.lef": BONDPAD_LEF % {"name": c["bond"], "size": f"{c['size']}.0", "pins": rect, "obs": rect.replace("      LAYER", "    LAYER").replace("        RECT", "      RECT")},
-                         "ip/mkbondpad.py": BONDPAD_PY}
+            files_out = {"chip_top.sdc": str(chip.get("sdc") or "")}
+            if c.get("grid"):
+                files_out["ip/pdn_cfg.tcl"] = "source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl\n" + "".join(f'add_pdn_connect -grid stdcell_grid -layers "{a} {z}"\n' for a, z in c["grid"])
+            if c.get("fill"):
+                files_out["ip/fill.py"] = c["fill"]
+            if c.get("seal"):
+                files_out["ip/sealring.py"] = c["seal"]
+            if c.get("padcfg"):
+                files_out["ip/pad_cfg.tcl"] = c["padcfg"]
+            if c.get("stubs"):
+                files_out["ip/pads.v"] = pad_stubs(c["stubs"])
+            if c["bond"]:
+                rect = "".join(f"      LAYER {l} ;\n        RECT 0 0 {c['size']}.0 {c['size']}.0 ;\n" for l in c["layers"])
+                files_out.update({f"ip/{c['bond']}.lef": BONDPAD_LEF % {"name": c["bond"], "size": f"{c['size']}.0", "pins": rect, "obs": rect.replace("      LAYER", "    LAYER").replace("        RECT", "      RECT")}, "ip/mkbondpad.py": BONDPAD_PY})
             for n, t in files_out.items():
                 with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as f:
                     f.write(t)
-            prelude = c["make"] + " && "
+            prelude = c["make"] + " && " if c.get("make") else ""
             if "CircuitPilot." in json.dumps(cfg["meta"]):
                 with open(os.path.join(d, "ip", "librelane_plugin_circuitpilot.py"), "w", encoding="utf-8", newline="\n") as g:
                     g.write(_plugin_text())
@@ -871,12 +1070,20 @@ def _drc_cells(jid):
     for f in glob.glob(os.path.join(_dir(jid), "runs", "run", "*-klayout-drc", "reports", "*.lyrdb"))[:1]:
         if os.path.getsize(f) > 60_000_000:
             break
-        for m in re.finditer(r"<item>.*?<cell>([^<:]*)[^<]*</cell>", _read(f, "") or "", re.S):
-            out[m.group(1)] = out.get(m.group(1), 0) + 1
+        pads = None
+        for m in re.finditer(r"<item>.*?<category>'?([^<']*)'?</category>\s*<cell>([^<:]*)[^<]*</cell>(.*?)</item>", _read(f, "") or "", re.S):
+            cell = m.group(2)
+            if m.group(1).startswith("CUP.") and cell == "chip_top":        # the rules of the slots under a bond pad: the pad's own metal, reported in the top cell
+                if pads is None:
+                    pads = bond_pads(_read(_find(jid, "def"), "") or "", _meta(jid).get("pdk") or "").get("pads") or []
+                at = [(float(x), float(y)) for x, y in re.findall(r"(-?[\d.]+),(-?[\d.]+)", m.group(3))]
+                if at and any(all(abs(x - p["x"]) <= 36 and abs(y - p["y"]) <= 36 for x, y in at) for p in pads):
+                    cell = "gf180mcu_fd_io__bond_pad"
+            out[cell] = out.get(cell, 0) + 1
     return out
 
 
-def bond_pads(text):
+def bond_pads(text, pdk=""):
     """the bond pads of a finished chip, from its DEF: {"pads": [{inst, x, y}] (centre, µm from the lower left corner), "die": [w, h]}"""
     u = re.search(r"UNITS DISTANCE MICRONS (\d+)", text or "")
     a = re.search(r"DIEAREA \( (-?\d+) (-?\d+) \) \( (-?\d+) (-?\d+) \)", text or "")
@@ -886,6 +1093,14 @@ def bond_pads(text):
     half = lambda cell: (float((re.search(r"_(\d+)x\d+$", cell) or [0, 70])[1]) / 2)
     pads = [{"inst": m.group(1), "x": round((int(m.group(3)) - x0) / k + half(m.group(2)), 3), "y": round((int(m.group(4)) - y0) / k + half(m.group(2)), 3)}
             for m in re.finditer(r"^\s*- IO_BOND_(\S+) (bondpad\w*) .*?(?:FIXED|PLACED) \( (-?\d+) (-?\d+) \)", text, re.M)]
+    # processes whose pad cells carry the bond pad themselves: its middle inside the cell (w, h, x, y), turned with the cell
+    for m in re.finditer(r"^\s*- (\S+) (\S+) .*?(?:FIXED|PLACED) \( (-?\d+) (-?\d+) \) (F?[NSWE])\b", text, re.M):
+        at = next((v for q, v in ((CHIP.get(pdk) or {}).get("opening") or {}).items() if m.group(2).endswith(q)), None)
+        if at:
+            w, h, x, y = at
+            o = m.group(5)
+            x, y = {"N": (x, y), "S": (w - x, h - y), "W": (h - y, x), "E": (y, w - x), "FN": (w - x, y), "FS": (x, h - y), "FW": (y, x), "FE": (h - y, w - x)}[o]
+            pads.append({"inst": m.group(1), "x": round((int(m.group(3)) - x0) / k + x, 3), "y": round((int(m.group(4)) - y0) / k + y, 3)})
     return {"pads": pads, "die": [(int(a.group(3)) - x0) / k, (int(a.group(4)) - y0) / k]} if pads else {}
 
 
@@ -910,7 +1125,8 @@ def job(b):
         out["cells"] = _cells(jid)
         out["drc_cells"] = _drc_cells(jid)
         if "def" in files and out.get("full"):
-            out["bond"] = bond_pads(_read(_find(jid, "def"), "") or "")
+            out["bond"] = bond_pads(_read(_find(jid, "def"), "") or "", m.get("pdk") or "")
+        out["skipped"] = sorted(set(re.findall(r"KLayout\.(DRC|Density|Antenna|Filler) may not be supported", _read(os.path.join(d, "runs", "run", "warning.log"), "") or "")))
         out["warnings"] = [l for l in (_read(os.path.join(d, "runs", "run", "warning.log"), "") or "").splitlines() if l.strip()][:40]
         out["direct"] = direct_report(os.path.join(d, "runs", "run"))
     return out
@@ -1330,6 +1546,28 @@ def _cond(c, proc=None):
     return c
 
 
+def sim_netlist(netlist, proc):
+    """the netlist as the models of the process read it: some (SkyWater) take sizes as numbers in micrometres, so 4u becomes 4"""
+    if (proc.get("sim") or {}).get("size_unit") != "um":
+        return netlist
+    out = []
+    for l in str(netlist).replace("\r", "").split("\n"):
+        w = l.split()
+        dev = next((d for x in w[1:] if "=" not in x for d in [cproc.device(proc, x)] if d), None) if w and w[0][0] not in "*.+" else None
+        if dev:
+            for k in ("w", "l"):
+                key = str((dev.get("params") or {}).get(k) or "")
+                if key:
+                    l = re.sub(r"(?i)(?<![\w])" + re.escape(key) + r"\s*=\s*(?:'([^']*)'|\{([^}]*)\}|(\S+))", lambda m: f"{key}={{({m.group(1) or m.group(2) or m.group(3)})*1e6}}", l)
+        out.append(l)
+    return "\n".join(out)
+
+
+def _joined(netlist):
+    """continuation lines joined, everything else as it is"""
+    return re.sub(r"\n[ \t]*\+", " ", str(netlist).replace("\r", ""))
+
+
 def _deck_head(title, c, design, proc):
     """the lines every test starts with: the process' models for the corner, the design, the temperature, the solver options"""
     p = proc or cproc.IHP
@@ -1601,6 +1839,8 @@ def analog(b):
         def put(name, text):
             with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
+        proc = cproc.for_circuit(proc, netlist + str(b.get("own") or ""))
+        netlist = sim_netlist(_joined(netlist), proc)
         put("design.sp", netlist.replace("\r", "") + "\n")
         mm = "mismatch" in spice_params(netlist)
         if mm:
@@ -1820,7 +2060,7 @@ def _tune_batch(nls, own, tests, targets, c, proc, limit):
             f.write(text)
     runs = []
     for i, nl in enumerate(nls):
-        put(f"d{i}.sp", nl + "\n")
+        put(f"d{i}.sp", sim_netlist(_joined(nl), proc) + "\n")
         chk = analog_check(nl, None, free=not tests)
         for t in tests:
             put(f"r{i}_{t}.sp", analog_deck(t, chk, c, f"d{i}.sp", proc))
@@ -1852,6 +2092,7 @@ def _tune_batch(nls, own, tests, targets, c, proc, limit):
 
 
 def _tune_run(nl, own, tests, targets, c, proc, tune, rounds, limit, width):
+    proc = cproc.for_circuit(proc, nl)
     import random
     rnd, st = random.Random(7), _tune
     try:
@@ -2044,11 +2285,19 @@ def _spread_batch(nl, own, tests, points, c, proc, kind, limit):
     def put(name, text):
         with open(os.path.join(d, name), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+    proc = cproc.for_circuit(proc, nl)
+    nl = sim_netlist(_joined(nl), proc)
     put("design.sp", nl + "\n")
     chk, runs = analog_check(nl, None, free=not tests), []
     mc = (proc.get("sim") or {}).get("monte_carlo")
     if kind == "mc":
-        proc = dict(proc, sim=dict(proc["sim"], lib=[".include mc.lib"] if proc.get("builtin") else list(mc)))
+        ihp = proc["id"] == "ihp-sg13g2"
+        lib = [".include mc.lib"] if ihp else list(mc or [])
+        if not lib:                         # the statistical models are switched on inside the usual files
+            lib = list(proc["sim"]["lib"])
+            for a_, b_ in proc["sim"].get("mc") or []:
+                lib = [q.replace(a_, b_) for q in lib]
+        proc = dict(proc, sim=dict(proc["sim"], lib=lib))
         put("mc.py", MC_LIB)
     for i, p in enumerate(points):
         ci = dict(c, corner=p["corner"], temp=p["temp"], vdd=c["vdd"] * p["supply"])
@@ -2065,7 +2314,7 @@ def _spread_batch(nl, own, tests, points, c, proc, kind, limit):
     md = str((proc.get("sim") or {}).get("models_dir") or "").strip()
     if md:
         mounts["/models"] = md
-    pre = "python3 mc.py; " if kind == "mc" and proc.get("builtin") else ""
+    pre = "python3 mc.py; " if kind == "mc" and proc["id"] == "ihp-sg13g2" else ""
     try:
         subprocess.run(_argv("cp-chip-analog", mounts, "/sim", pre + _spice_cmd(runs, limit), ANALOG_IMAGE), capture_output=True, timeout=limit * len(runs) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
     except subprocess.TimeoutExpired:
@@ -2156,6 +2405,7 @@ def analog_spread(b):
 # ---------- analog: the layout of a block (GDS and LEF), checked with the foundry's DRC and LVS decks ----------
 BLOCKS = os.path.join(DATA, "chip", "blocks")       # finished blocks, seen by a chip build as /blocks
 KL = "/pdk/ihp-sg13g2/libs.tech/klayout"
+LYP = {"ihp-sg13g2": KL + "/tech/sg13g2.lyp", "sky130A": "/pdk/sky130A/libs.tech/klayout/tech/sky130A.lyp", "gf180mcuD": "/pdk/gf180mcuD/libs.tech/klayout/tech/gf180mcu.lyp"}
 _SUF = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15, "a": 1e-18}
 _layout_lock = threading.Lock()
 
@@ -2215,7 +2465,7 @@ def analog_flatten(netlist, top="", proc=None):
         if len(nodes) != len(pins):
             problems.append(f"{w[0]}: {kind} has the pins {' '.join(pins)}, but {len(nodes)} nodes are given.")
             continue
-        d = {"name": w[0], "kind": kind, "type": dev["type"], "thick": bool(dev.get("thick")), "nets": dict(zip(pins, nodes)), "m": 1}
+        d = {**{k: float(v) * 1e-6 for k, v in (dev.get("fixed") or {}).items()}, "name": w[0], "kind": kind, "type": dev["type"], "thick": bool(dev.get("thick")), "nets": dict(zip(pins, nodes)), "m": 1}
         pm = dev.get("params") or {}
         try:
             for field, key in (("w", "w"), ("l", "l"), ("ng", "fingers"), ("m", "mult"), ("b", "bends")):
@@ -2269,18 +2519,23 @@ def analog_cdl(f, proc=None):
     return "\n".join(L + [".ENDS", ""])
 
 
-def analog_lef(info, digital=None):
-    """the outline and pins of a block for the chip build: pins on Metal3 at the lower edge, everything else blocked"""
+LEF_METALS = {m: m for m in ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5", "TopMetal1")}
+
+
+def analog_lef(info, digital=None, metals=None):
+    """the outline and pins of a block for the chip build: pins on Metal3 at the lower edge, everything else blocked.
+    metals: the generator's metals by the names of the process ({"Metal1": "li1", ...}); the names of IHP without it"""
+    metals = metals or LEF_METALS
     x0, y0, x1, y1 = info["box"]
     w, h, name = x1 - x0, y1 - y0, info["top"]
     L = ["VERSION 5.8 ;", 'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;', "", f"MACRO {name}", "  CLASS BLOCK ;", "  ORIGIN 0 0 ;", f"  FOREIGN {name} 0 0 ;",
          f"  SIZE {w:.3f} BY {h:.3f} ;", "  SYMMETRY X Y ;"]
     for p, r in info["pins"].items():
-        L += [f"  PIN {p}", "    DIRECTION %s ;" % {"input": "INPUT", "output": "OUTPUT"}.get((digital or {}).get(p), "INOUT"), "    USE SIGNAL ;", "    PORT", f"      LAYER {info['layer']} ;",
+        L += [f"  PIN {p}", "    DIRECTION %s ;" % {"input": "INPUT", "output": "OUTPUT"}.get((digital or {}).get(p), "INOUT"), "    USE SIGNAL ;", "    PORT", f"      LAYER {metals.get(info['layer'], info['layer'])} ;",
               "        RECT %.3f %.3f %.3f %.3f ;" % tuple(r), "    END", f"  END {p}"]
     L.append("  OBS")
-    for m in ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5", "TopMetal1"):
-        L += [f"    LAYER {m} ;", "      RECT 0.000 %.3f %.3f %.3f ;" % (1.4 if m in ("Metal2", "Metal3", "Metal4") else 0.0, w, h)]
+    for m, own in metals.items():
+        L += [f"    LAYER {own} ;", "      RECT 0.000 %.3f %.3f %.3f ;" % (1.4 if m in ("Metal2", "Metal3", "Metal4") else 0.0, w, h)]
     L += ["  END", f"END {name}", "", "END LIBRARY", ""]
     return "\n".join(L)
 
@@ -2628,7 +2883,7 @@ def virtuoso(b):
     for d in f["devices"]:
         dev = cproc.device(proc, d["kind"]) or {}
         out.append(dict({k: d.get(k) for k in ("name", "kind", "type", "nets", "w", "l", "ng", "m", "b", "dummy") if d.get(k) is not None}, cell=dev.get("pcell") or d["kind"], param=dev.get("params") or {}))
-    return {"top": f["top"], "pins": f["pins"], "digital": f["digital"], "devices": out, "cdl": analog_cdl(f, proc), "process": proc.get("name") or proc["id"], "library": "SG13_dev" if proc.get("builtin") else ""}
+    return {"top": f["top"], "pins": f["pins"], "digital": f["digital"], "devices": out, "cdl": analog_cdl(f, proc), "process": proc.get("name") or proc["id"], "library": proc.get("library") or ""}
 
 
 def floor_view(info, f):
@@ -2652,10 +2907,10 @@ def layout(b):
         os.makedirs(d)
         lay_ = proc.get("layout") or {}
         wcfg = dict(lay_.get("wires") or {}, layers=dict(chiplayout.LAYERS, **{k: list(v) for k, v in (lay_.get("layers") or {}).items() if isinstance(v, (list, tuple))}), texts=[["Metal3.text", "Metal3"], ["Metal4.text", "Metal4"]])
-        if proc.get("builtin"):
+        if proc["id"] == "ihp-sg13g2":
             wcfg["table"] = "/pdk/ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech"
         pex = bool(wcfg.get("table") or wcfg.get("coeff"))
-        for n, t in (("pex.py", chiplayout.PEX), ("pex.json", json.dumps(wcfg)), ("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f, proc)), (name + ".sp", netlist.replace("\r", ""))):
+        for n, t in (("pex.py", chiplayout.PEX), ("pex.json", json.dumps(wcfg)), ("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("check.tcl", chiplayout.MAGIC), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f, proc)), (name + ".sp", netlist.replace("\r", ""))):
             with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(t)
         checks = proc.get("checks") or {}
@@ -2664,11 +2919,11 @@ def layout(b):
         ihp_lvs, ihp_drc = tool["lvs"] == "klayout-ihp", drc and tool["drc"] == "klayout-ihp"
         cmd = (f"export KLAYOUT_PATH={KL}; T={KL}/tech; "
                f"klayout -zz -r gen.py -rd spec=spec.json -rd out={name}.gds -rd info=info.json > gen.log 2>&1 || exit 0; "
-               f"klayout -zz -r render.py -rd gds={name}.gds -rd png={name}.png -rd w=1500 -rd h=1200 > render.log 2>&1; "
+               f"klayout -zz -r render.py -rd gds={name}.gds -rd png={name}.png -rd lyp={LYP.get(proc["id"], LYP["ihp-sg13g2"])} -rd w=1500 -rd h=1200 > render.log 2>&1; "
                + (f"klayout -b -r pex.py -rd gds={name}_pex.gds -rd top={name} -rd spec=pex.json -rd out=caps.json > pex.log 2>&1; " if pex else "")
                + (f"klayout -b -r $T/lvs/sg13g2.lvs -rd input=/work/{name}.gds -rd topcell={name} -rd schematic=/work/{name}.cdl -rd report=/work/lvs.lvsdb "
                   f"-rd target_netlist=/work/{name}_extracted.cir -rd run_mode=flat -rd combine_devices=true -rd top_lvl_pins=true > lvs.log 2>&1; " if ihp_lvs else "")
-               + (f"python3 $T/drc/run_drc.py --path=/work/{name}.gds --topcell={name} --run_dir=/work/drc --no_density --mp=4 > drc.log 2>&1; " if ihp_drc else "") + "true")
+               + (f"python3 $T/drc/run_drc.py --path=/work/{name}.gds --topcell={name} --run_dir=/work/drc --no_density --mp=4 > drc.log 2>&1; " if ihp_drc else "") + open_checks(name, checks, tool, drc) + "true")
         t0 = time.time()
         try:
             subprocess.run(_argv("cp-chip-layout", {"/work": d}, "/work", cmd, ANALOG_IMAGE), capture_output=True, timeout=1500, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
@@ -2682,13 +2937,18 @@ def layout(b):
         if not info:
             return {"ok": False, "error": why, "seconds": round(time.time() - t0, 1)}
         with open(os.path.join(d, name + ".lef"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(analog_lef(info, f.get("digital")))
+            fh.write(analog_lef(info, f.get("digital"), (proc.get("layout") or {}).get("lef")))
         # a process checked with Calibre: run it where the profile says, on the files just written
         ext = cproc.run_checks(checks, d, os.path.join(d, name + ".gds"), name, os.path.join(d, name + ".cdl"), [k for k in ("drc", "lvs") if tool[k] == "calibre" and (k == "lvs" or drc)], no_window=NO_WINDOW) if "calibre" in tool.values() else {}
         lvs_log = _plain(_read(os.path.join(d, "lvs.log"), "") or "")
         lvs = {"match": "Netlists match" in lvs_log and "don't match" not in lvs_log, "ran": "LVS Total Run time" in lvs_log or "Netlists" in lvs_log}
         if "lvs" in ext:
             lvs = {"match": ext["lvs"]["match"], "ran": ext["lvs"]["ran"], "log": ext["lvs"]["log"], "tool": "Calibre"}
+        elif tool["lvs"] == "netgen":
+            rpt = _plain(_read(os.path.join(d, "lvs.rpt"), "") or "") + lvs_log
+            lvs = {"match": "Circuits match uniquely" in rpt and "Property errors" not in rpt and "failed pin matching" not in rpt, "ran": "Final result" in rpt or "Circuits match" in rpt, "tool": "Netgen"}
+            if not lvs["match"]:
+                lvs["log"], lvs["extracted"] = rpt[-2500:], "\n".join(l for l in (_read(os.path.join(d, "extracted.spice"), "") or "").splitlines() if not l.startswith("*"))[:6000]
         elif not tool["lvs"]:
             lvs = {"match": False, "ran": False, "log": "this process has no LVS in its profile (checks.lvs)"}
         elif not lvs["match"]:
@@ -2703,6 +2963,17 @@ def layout(b):
                 for w_ in r_.get("where") or []:
                     w_["near"] = next((q[0] for q in info.get("where", []) if q[1] - 1 <= w_["x"] <= q[3] + 1 and q[2] - 1 <= w_["y"] <= q[4] + 1), "the wiring")
             res["drc"] = dict(ext["drc"], density_checked=True)
+        elif drc and tool["drc"] == "magic":
+            skip = set((checks.get("drc") or {}).get("skip") or [])
+            res["drc"] = _magic_drc(d, info)
+            res["drc"]["rules"] = [r for r in res["drc"]["rules"] if r["rule"] not in skip]
+            if (checks.get("drc") or {}).get("deck"):        # the foundry's KLayout deck as a second opinion: both have to pass
+                rep = os.path.join(d, "deck.lyrdb")
+                done = os.path.isfile(rep) and "</report-database>" in (_read(rep, "") or "")[-200:]
+                res["drc"]["rules"] += [dict(r, deck="KLayout") for r in (_drc_report(rep, info, 8) if done else [])]
+                if not done:
+                    res["drc"].update(ran=False, log="the KLayout deck did not finish: " + _plain(_read(os.path.join(d, "deck.log"), "") or "")[-700:])
+            res["drc"]["count"] = sum(r["count"] for r in res["drc"]["rules"])
         elif drc:
             rep = next((os.path.join(d, "drc", n) for n in (os.listdir(os.path.join(d, "drc")) if os.path.isdir(os.path.join(d, "drc")) else []) if n.endswith("_full.lyrdb")), "")
             dlog = _read(os.path.join(d, "drc.log"), "") or ""
@@ -2735,6 +3006,33 @@ def layout(b):
         return res
     finally:
         _layout_lock.release()
+
+
+def open_checks(name, checks, tool, drc):
+    """the commands for DRC with Magic and LVS with Netgen, for processes that name them in their profile"""
+    magic, net = drc and tool["drc"] == "magic", tool["lvs"] == "netgen"
+    if not magic and not net:
+        return ""
+    ok = lambda v: re.sub(r"[^\w./()-]", "", str(v or ""))
+    q = checks.get("drc") or {}
+    return (f"PDK_ROOT=/pdk GDS={name}.gds TOP={name} DRC={1 if magic else 0} STYLE='{ok(q.get('style') or 'drc(full)')}' timeout 900 magic -dnull -noconsole -rcfile {ok(q.get('rc'))} check.tcl > magic.log 2>&1 < /dev/null; "
+            + (f"timeout 900 klayout -b -r {ok(q['deck'])} -rd input={name}.gds -rd topcell={name} -rd top_cell={name} -rd report=/work/deck.lyrdb -rd thr=4 {re.sub(r'[^ \w./=-]', '', str(q.get('deck_args') or ''))} > deck.log 2>&1; " if magic and q.get("deck") else "")
+            + (f"cp {name}.cdl source.spice; netgen -batch lvs 'extracted.spice {name}' 'source.spice {name}' {ok((checks.get('lvs') or {}).get('setup'))} lvs.rpt > lvs.log 2>&1; " if net else ""))
+
+
+def _magic_drc(d, info):
+    """what check.tcl wrote -> the same list as _drc_report"""
+    text, rules = _read(os.path.join(d, "drc.txt"), "") or "", []
+    for l in text.splitlines():
+        w = l.split("\t")
+        if w[0] == "RULE" and len(w) > 2:
+            m = re.search(r"\(([^()]*)\)\s*$", w[2])
+            rules.append({"rule": (m.group(1) if m else w[2])[:60], "text": w[2][:200], "count": int(w[1]), "where": []})
+        elif w[0] == "AT" and rules and len(w) > 2:
+            x, y = round(float(w[1]), 2), round(float(w[2]), 2)
+            rules[-1]["where"].append({"x": x, "y": y, "near": next((q[0] for q in info.get("where", []) if q[1] - 1 <= x <= q[3] + 1 and q[2] - 1 <= y <= q[4] + 1), "the wiring")})
+    ran = text.rstrip().endswith("END")
+    return {"ran": ran, "count": sum(r["count"] for r in rules), "rules": rules, "density_checked": False, **({} if ran else {"log": _plain(_read(os.path.join(d, "magic.log"), "") or "")[-800:]})}
 
 
 def check_layout(b):

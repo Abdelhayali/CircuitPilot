@@ -8,6 +8,12 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.23.4', date: '2026-12-23', items: [
+      '▣ ChipPilot, choose the process first: SkyWater 130 nm, GlobalFoundries 180 nm or IHP 130 nm. The library, the simulation, the analog layout, the logic, the pads and the seal ring then all follow it. How to use: Tools → ChipPilot, pick a process on the first card; Change moves the circuit to another one.',
+      '▣ ChipPilot, two more processes: SkyWater 130 nm and GlobalFoundries 180 nm (both open) can now simulate, draw and check analog blocks. A block moved to another process needs Auto-size, because its transistors behave differently there.',
+      '▣ ChipPilot, export to Cadence Virtuoso for any PDK: type the cell and parameter names of your kit once; they stay in your browser.',
+      '▣ ChipPilot tells you when a check did not run, instead of showing the build as clean.',
+    ]},
     { v: '2026.12.23.3', date: '2026-12-23', items: [
       '▣ ChipPilot, floor plan editor: every device of an analog block at its real size. Drag devices between rows, click a net to see it in the layout, the netlist and the schematic, and watch area and wire length. How to use: Analog → Floor plan → Open the floor plan.',
       '▣ ChipPilot, matching: input pairs and mirrors are found by themselves. Interleave them (A B B A), add unused devices at the ends, or let Auto floor plan do it.',

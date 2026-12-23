@@ -129,7 +129,15 @@ ok(wide.die[0] - 2 * (PD.edge + PD.corner) >= Math.max(...['south', 'east', 'nor
 const mixed = C.makeChip(C.modules({ 'm.v': 'module mixed (input clk, inout vin, inout [1:0] vref, output d); endmodule' })[0], { pdk: 'ihp-sg13g2', clock: 'clk' });
 ok(mixed.analog === 3 && /\(\* keep \*\) sg13g2_IOPadAnalog pad_vin \(/.test(mixed.verilog) && /\.padres\(vref_core\[1\]\), \.pad\(vref_PAD\[1\]\)/.test(mixed.verilog) && !/vin_PAD/.test(mixed.sdc), 'analog pads for inout ports');
 // what cannot become a chip
-ok(/IHP/.test(C.makeChip(cmod, { pdk: 'sky130A' }).errors[0]), 'no pad ring on sky130');
+ok(/IHP/.test(C.makeChip(cmod, { pdk: 'mypdk' }).errors[0]), 'no pad ring on an unknown process: says where there is one');
+{ // the pad rings of the two other open processes
+  const am = C.modules({ 'a.v': 'module am (input wire clk, input wire [1:0] d, output wire q, inout wire vin, inout wire avdd // direct: supply\n); assign q = ^d; endmodule' })[0], g = C.makeChip(am, { pdk: 'gf180mcuD', clock: 'clk' }), k = C.makeChip(am, { pdk: 'sky130A', clock: 'clk' }), n = (t, re) => (t.match(re) || []).length;
+  ok(!g.errors.length && n(g.verilog, /gf180mcu_fd_io__in_c pad_/g) === 3 && n(g.verilog, /gf180mcu_fd_io__bi_24t pad_q/g) === 1 && /\.OE\(1'b1\), \.IE\(1'b0\)/.test(g.verilog) && /inout wire VDD, inout wire VSS,/.test(g.verilog) && !/IOVDD/.test(g.verilog), 'GlobalFoundries: input and output pads with their control pins tied, one supply');
+  ok(/\.ASIG5V\(vin_PAD\)/.test(g.verilog) && /\.vin\(vin_PAD\)/.test(g.verilog) && /\.avdd\(avdd_PAD\)/.test(g.verilog) && /dvdd pad_vdd_0 \(\n`ifdef USE_POWER_PINS\n {8}\.DVDD\(VDD\), \.DVSS\(VSS\), \.VSS\(VSS\)\n`endif/.test(g.verilog), 'its analog pad has no resistor: the net of the pad goes to the block');
+  ok(!k.errors.length && n(k.verilog, /gpiov2_pad_wrapped pad_/g) === 4 && /\.DM\(3'b001\)/.test(k.verilog) && /\.DM\(3'b110\)/.test(k.verilog) && /\.HLD_H_N\(hi_pad_clk\)/.test(k.verilog) && /\.P_CORE\(vin_core\), \.P_PAD\(vin_PAD\)/.test(k.verilog) && /\.avdd\(avdd_core\)/.test(k.verilog), 'SkyWater: one cell for both directions, control pins tied in the pad');
+  ok(['vdd', 'vss', 'iovdd', 'iovss', 'vdda', 'vssa', 'link'].every(x => k.list.some(p => p.inst === 'pad_' + x + '_0')) && Object.values(k.pads).flat().length === k.list.length, 'SkyWater: all supplies and the cell that joins the rails are in the ring');
+  for (const c of [g, k]) ok(c.core[0] > 200 && c.core[2] < c.die[0] && c.core[2] - c.core[0] > 300 && /create_clock \[get_pins \{pad_clk\/(Y|IN)\}\]/.test(c.sdc), 'room for the core, clock from the right pin: ' + c.die[0] + ' ' + c.core);
+}
 ok(/parameter/.test(C.makeChip(C.modules({ 'p.v': 'module p #(parameter W = 4) (input [W-1:0] a, output y); endmodule' })[0], { pdk: 'ihp-sg13g2' }).errors[0]), 'a width with a parameter');
 ok(/Rename/.test(C.makeChip(C.modules({ 'c.v': 'module chip_top (input a, output y); endmodule' })[0], { pdk: 'ihp-sg13g2' }).errors[0]), 'a design called chip_top');
 ok(/no ports/.test(C.makeChip(C.modules({ 'c.v': 'module e; endmodule' })[0], { pdk: 'ihp-sg13g2' }).errors[0]), 'no ports');

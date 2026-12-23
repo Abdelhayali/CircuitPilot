@@ -15,7 +15,8 @@ ok(T.bonding(cfg, { pads: sw, die: [1060, 1060] }).problems.some(p => /cross/.te
 ok(T.bonding(cfg, { pads: pads.slice(1), die: [1060, 1060] }).problems.some(p => /No bond pad/.test(p)), 'a missing pad is reported');
 ok(T.bonding(cfg, { pads, die: [3000, 3000] }).problems.some(p => /does not fit/.test(p)), 'a die larger than the exposed pad');
 ok(T.bondCsv(b).trim().split('\n').length === 17 && /estimate/.test(T.bondSheet(b)) && /finished layout/.test(T.bondSheet(e)), 'table and page');
-ok(T.bonding({ ...cfg, pdk: 'sky130A' }).error, 'no pad ring: an error, not a picture');
+for (const [pdk, v] of [['sky130A', 1.8], ['gf180mcuD', 3.3]]) { const b = T.bonding({ ...cfg, pdk }), p = T.testPlan({ ...cfg, pdk }); ok(!b.error && b.wires.every(w => w.len > 0.4) && !/undefined|NaN/.test(T.bondSheet(b)) && p.steps.find(q => q.key === 'v_core').sim === v && p.steps.some(q => q.key === 'v_io') === (v !== 3.3) && !b.pin.pins.some(q => /LINK/i.test(q.name)), pdk + ': bonding and test plan with its supplies'); }
+ok(T.bonding({ ...cfg, pdk: 'mypdk' }).error, 'no pad ring: an error, not a picture');
 
 const good = { id: 'r1', state: 'done', full: true, top: 'counter', files: ['gds'], period: 20, clock: 'clk', steps: ['62-klayout-sealring', '63-klayout-filler'], metrics: { klayout__drc_error__count: 0, design__lvs_error__count: 0, antenna__violating__nets: 0, klayout__antenna_error__count: 0, klayout__density_error__count: 0, design__disconnected_pin__count: 0, timing__setup_vio__count: 0, timing__hold_vio__count: 0, timing__setup__ws: 5, timing__hold__ws: 0.1 }, drc_cells: {} };
 const o = { sim: true, same: true, blocks: [], pads, die: [1060, 1060] };

@@ -340,6 +340,38 @@ Change a few parameters per round, by a factor you can justify, and read the res
     parts.push('TOOLS: ' + (extra.ready ? 'the simulator is available' : 'the analog tools are NOT set up on this PC yet: you can write the netlist, but it cannot be simulated until the user presses the set-up button. Say so and end with NEXT: ask.'));
     return parts.join('\n\n');
   }
+  // the same circuit with the devices of another process: by type and oxide, no size below the smallest of the new process, capacitors
+  // and resistors with the same value. It is a start: the thresholds and the supply differ, so the sizes have to be found again.
+  function retarget(text, from, to, own) {
+    const notes = [], F = Object.fromEntries((from.devices || []).map(d => [d.name, d])), num = v => { const m = /^(-?[\d.]+(?:e-?\d+)?)\s*(meg|[fpnumkg])?/i.exec(String(v).trim()); return m ? +m[1] * ({ f: 1e-15, p: 1e-12, n: 1e-9, u: 1e-6, m: 1e-3, k: 1e3, meg: 1e6, g: 1e9 }[(m[2] || '').toLowerCase()] || 1) : NaN; };
+    const um = v => +(Math.round(v * 2e8) / 200).toFixed(3) + 'u', P = params(text), want = {}, lim = d => d.limits || {}, joined = String(text).replace(/\r/g, '').replace(/\n[ \t]*\+/g, ' ');
+    const partner = d => to.devices.find(q => q.type === d.type && !!q.thick === !!d.thick && q.drawn) || to.devices.find(q => q.type === d.type && !!q.thick === !!d.thick) || to.devices.find(q => q.type === d.type);
+    let out = joined.split('\n').map(l => {
+      const w = l.trim().split(/\s+/); if (!w[0] || /^[*.]/.test(w[0])) return l; const at = w.findIndex((x, i) => i && F[x.toLowerCase()]); if (at < 0) return l;
+      const d = F[w[at].toLowerCase()], q = partner(d); if (!q) { notes.push(`${w[0]}: ${to.name} has no ${d.type} here`); return l; }
+      const get = k => { const n = (d.params || {})[k], m = n && new RegExp('(?<![\\w])' + n + "\\s*=\\s*('[^']*'|\\{[^}]*\\}|\\S+)", 'i').exec(l); return m ? m[1] : null; }, val = v => v == null ? NaN : /^[{']\s*\w+\s*[}']$/.test(v) && P[v.replace(/[{}' ]/g, '').toLowerCase()] != null ? num(P[v.replace(/[{}' ]/g, '').toLowerCase()]) : num(v);
+      const raw = { w: get('w'), l: get('l') }, size = { w: raw.w, l: raw.l }, a = lim(d), b = lim(q), put = (k, v) => { const n = /^[{']\s*(\w+)\s*[}']$/.exec(raw[k] || ''); if (n && P[n[1].toLowerCase()] != null) { const key = n[1].toLowerCase(); (want[key] = want[key] || []).push(v); } else if (raw[k] != null) size[k] = um(v); };
+      const W = val(raw.w), L = val(raw.l), fingers = Math.max(1, val(get('fingers')) || 1);
+      if (d.type === 'cap' && W && L) { const k = Math.sqrt((a.density || 1) / (b.density || 1)); put('w', Math.max(W * k, (b.wmin || 0) * 1e-6)); put('l', Math.max(L * k, (b.wmin || 0) * 1e-6)); }
+      else if (d.type === 'res' && W && L) { const bends = (val(get('bends')) || 0) + 1, w2 = Math.max(W, (b.wmin || 0) * 1e-6), ws = b.widths ? b.widths.map(x => x * 1e-6).reduce((p, x) => Math.abs(x - w2) < Math.abs(p - w2) ? x : p) : w2; put('w', ws); put('l', L * bends * ((a.ohm || 1) / (b.ohm || 1)) * ws / W); if (bends > 1) notes.push(`${w[0]}: one long strip instead of ${bends} short ones`); }
+      else { if (L && b.lmin) put('l', Math.max(L, b.lmin * 1e-6)); if (W && b.wmin) put('w', Math.max(W, b.wmin * 1e-6 * fingers)); }
+      const keys = Object.entries(q.params || {}), rest = { w: size.w, l: size.l, fingers: get('fingers'), mult: get('mult') };
+      return [w[0].replace(/^./, c => /[xm]/i.test(c) ? q.prefix : c), ...w.slice(1, at), q.name, ...keys.filter(([k]) => rest[k] != null).map(([k, n]) => `${n}=${rest[k]}`)].join(' ');
+    }).join('\n');
+    for (const [k, l] of Object.entries(want)) { const v = Math.max(...l), old = num(P[k]); if (Math.abs(v - old) > 1e-10) { out = setParam(out, k, um(v)); notes.push(`${k} ${P[k]} → ${um(v)}`); } }
+    // the supply and half the supply where the tests write them as numbers
+    const s0 = +from.supply, s1 = +to.supply, fix = t => String(t || '').split('\n').map(l => /^\s*(v|\.?meas|b)/i.test(l) || /=\s*[\d.]+/.test(l) ? l.replace(/(?<![\w.])(\d*\.\d+|\d+)(?![\w.])/g, n => +n === s0 ? String(s1) : Math.abs(+n - s0 / 2) < 1e-9 ? String(+(s1 / 2).toFixed(3)) : n) : l).join('\n');
+    out = out.replace(/IHP SG13G2(?: \(130 nm\))?(, 1\.2 V)?/g, (m, v) => to.name.replace(/ \(open\)$/, '') + (v ? `, ${s1} V` : ''));
+    return { netlist: out, own: s0 && s1 && s0 !== s1 ? fix(own) : own || '', supply: s1, notes };
+  }
+  const usedWords = t => (String(t).toLowerCase().match(/[a-z_][\w.]*/g) || []);
+  // the analog part of a project moves to another process: netlist, tests, supply and the ranges of Auto-size
+  function moveDesign(a, from, to) {
+    const r = retarget(a.netlist, from, to, a.own), k = (+to.supply || 1) / (+from.supply || 1), lim = Math.min(...to.devices.filter(d => /mos/.test(d.type) && !d.thick).map(d => (d.limits || {}).lmin || 0)), c = Object.assign({}, COND, a.cond); a.netlist = r.netlist; a.own = r.own;
+    a.cond = Object.assign({}, a.cond, { vdd: +to.supply || c.vdd, vref: +(c.vref * k).toFixed(3), vcm: +(c.vcm * k).toFixed(3) });
+    for (const [n, q] of Object.entries(a.tune || {})) if (/^l/.test(n) && lim && Array.isArray(q)) { const v = num(q[0]); if (v < lim * 1e-6) q[0] = lim + 'u'; }
+    return a.moved = `This circuit was moved from ${from.name} to ${to.name}: the same devices by type, sizes not below the smallest allowed.${r.notes.length ? ' Changed: ' + r.notes.slice(0, 8).join('; ') + '.' : ''} The transistors behave differently there, so the targets may not pass yet: check the voltages in the tests, then press Auto-size.`;
+  }
   // a layout result as text, for the assistant
   function layoutText(r) {
     if (!r) return 'No layout yet.';
@@ -605,7 +637,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         <label class="small muted" id="caWiresBox" style="display:block;margin-top:6px"><input type="checkbox" id="caWires"> Corners and Monte Carlo with the wiring of the layout</label>
         <div class="note" id="caRunNote">All six tests take about 20 seconds.</div>
       </div>`;
-    main.innerHTML = `<div id="caSetup"></div>
+    main.innerHTML = `<div class="cp-choose"></div><div id="caSetup"></div>
       <div class="card"><h3>AI assistant <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400" id="caChatModel"></span></h3>
         <div id="caChat" class="small" style="max-height:260px;overflow:auto"></div>
         <div style="display:flex;gap:6px;margin-top:6px;align-items:flex-end"><textarea id="caAsk" rows="2" placeholder="For example: size this amplifier so that the input noise is below 1.5 µVrms and the current stays under 10 µA. Or: why is the noise high?" style="flex:1;min-width:0;resize:vertical;font:13px system-ui,sans-serif"></textarea><button id="caSend" class="primary">Send</button><button id="caStop" class="hidden">Stop</button></div>
@@ -617,6 +649,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       <div class="card" id="caLayCard"><h3>Layout</h3><div id="caLay"></div></div>
       <div class="card" id="caVirtCard"><h3>Export to Cadence Virtuoso</h3>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end"><label class="small">Your library<br><input id="caVLib" spellcheck="false" style="width:150px"></label><label class="small">Device library of the PDK<br><input id="caVPdk" spellcheck="false" placeholder="for example SG13_dev" style="width:170px"></label><button id="caVirt" class="primary">Export (.zip)</button></div>
+        <details class="small" id="caVMapBox" style="margin-top:8px"><summary class="muted">Another PDK: names of the devices there</summary><div class="note">For any PDK in Virtuoso. Give the cell name and the names of its parameters as the property form (CDF) shows them. An empty box keeps the name shown in grey; write none when the cell has no such parameter. Kept in this browser for each device library; nothing is uploaded.</div><div id="caVMap" style="overflow-x:auto"></div></details>
         <div class="note" id="caVNote">Finished layout (GDS), LVS netlist (CDL), and two SKILL scripts that build the schematic and the floor plan with the devices of your own PDK. The README in the file says what to type in Virtuoso.</div></div>
       <div class="card" style="padding-bottom:6px"><div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><h3 id="caFileName" style="margin:0"></h3><div class="seg" id="caView"><button data-v="net" class="on">Netlist</button><button data-v="sch">Schematic</button></div><button id="caSchDl" class="small hidden">Download SVG</button></div>
         <div id="caSch" class="hidden" style="overflow:auto;max-height:560px;border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--panel2)"></div>
@@ -653,7 +686,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const c = check(a.netlist, !(a.tests || []).length), p = params(a.netlist);
       $('#caFileName').textContent = a.name || 'design.sp';
       $('#caPins').textContent = c.top ? `${(a.tests || []).length ? "Amplifier" : "Block"}: ${c.top} (${c.ports.join(', ')})` : '';
-      $('#caIssues').innerHTML = c.problems.map(x => `<div class="warnbox" style="margin:4px 0">${esc(x)}</div>`).join('') || 'The tests add the process models, the supplies and the analyses around this netlist. Its amplifier is called x1 there.';
+      $('#caIssues').innerHTML = (a.moved ? `<div class="warnbox" style="margin:4px 0" id="caMoved">${esc(a.moved)}</div>` : '') + c.problems.map(x => `<div class="warnbox" style="margin:4px 0">${esc(x)}</div>`).join('') || 'The tests add the process models, the supplies and the analyses around this netlist. Its amplifier is called x1 there.';
       const tp = TEMPLATES[a.template]; $('#caAbout').innerHTML = tp && tp.about && a.name === tp.name ? esc(tp.about) + (tp.logic ? ` <a href="#" id="caLogic">Put its logic (${esc(tp.logic.name)}) in the digital design</a>` : '') : '';
       const keys = Object.keys(p);
       $('#caParams').innerHTML = keys.length ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px">${keys.map(k => `<label class="small" style="display:flex;align-items:center;gap:6px;justify-content:space-between"><code>${esc(k)}</code><input data-param="${esc(k)}" value="${esc(p[k])}" spellcheck="false" style="width:86px"></label>`).join('')}</div>` : '<div class="note">No .param lines yet.</div>';
@@ -831,7 +864,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
           const r = parseReply(await AI.complete(aiSystem(proc()) + (typeof ChipFloor !== 'undefined' ? ChipFloor.rulesText() : ''), prompt, { maxTokens: 12000, signal: ctl.signal, timeoutMs: 300000 }));
           const notes = [];
           if (r.netlist != null && check(r.netlist, true).top !== check(a.netlist, true).top) { res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; fpReset(); a.own = ''; for (const k of Object.keys(a.targets || {})) if (!MEASURE_TEST[k]) delete a.targets[k]; drawRes(); drawLay(); }      // another block: results, layout, own tests and their targets start empty
-          if (r.template) { const t = fromTemplate(r.template); if (t) { Object.assign(a, t); $('#caOwn').value = a.own; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; fpReset(); drawLay(); notes.push('template: ' + TEMPLATES[r.template].label); } else notes.push('no template called ' + r.template); }
+          if (r.template) { const t = fromTemplate(r.template); if (t) { Object.assign(a, t); a.moved = ''; if (proc().id !== PROC_IHP.id) moveTo(procs().find(p => p.id === PROC_IHP.id) || PROC_IHP, proc()); $('#caOwn').value = a.own; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; fpReset(); drawLay(); notes.push('template: ' + TEMPLATES[r.template].label); } else notes.push('no template called ' + r.template); }
           if (r.builtin) { a.tests = r.builtin; for (const k of Object.keys(a.targets || {})) if (MEASURE_TEST[k] && !r.builtin.includes(MEASURE_TEST[k])) delete a.targets[k]; notes.push('built-in tests: ' + (r.builtin.join(', ') || 'none')); }
           if (r.netlist != null) { a.netlist = r.netlist; if (r.name) a.name = /\.\w+$/.test(r.name) ? r.name : r.name + '.sp'; notes.push('wrote ' + a.name); }
           const known = params(a.netlist), changed = [], unknown = [];
@@ -876,6 +909,16 @@ Change a few parameters per round, by a factor you can justify, and read the res
       chatBusy = null; chatNote = ''; drawChat();
     }
 
+    // ---------- another process: the circuit moves with it ----------
+    function setProcess(id, was) {
+      const from = procs().find(p => p.id === (was || a.process || 'ihp-sg13g2')) || PROC_IHP, to = procs().find(p => p.id === id); if (!to) { a.process = id; save(); return; }
+      a.process = id; a.netlist = $('#caCode').value; const names = d => new Set(d.devices.map(q => q.name)), mine = names(from), used = subWords(a.netlist).some(w => mine.has(w));
+      if (from.id !== id && used) moveTo(from, to);
+      res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; fpReset(); if ($('#caVPdk')) $('#caVPdk').value = to.library || '';
+      $('#caCode').value = a.netlist; $('#caOwn').value = a.own || ''; save(); drawCond(); drawDesign(); drawRes(); drawLay();
+    }
+    const subWords = usedWords, moveTo = (from, to) => moveDesign(a, from, to);
+
     // ---------- the floor plan editor (chipfloor.js) ----------
     function fpReset() { a.split = null; if (fp) fp.reset(); else { a.floor = null; a.review = null; } }
     function pick(dev, net) {           // a device or net picked in the floor plan: its line in the netlist, and marked in the schematic
@@ -891,7 +934,14 @@ Change a few parameters per round, by a factor you can justify, and read the res
       complete: (sys, text) => { if (!aiReady()) throw new Error('Connect an AI model first: 🔑 AI keys in the top bar.'); return AI.complete(sys, text, { maxTokens: 3000, timeoutMs: 240000 }); } });
 
     // ---------- export to Cadence Virtuoso (chipvirtuoso.js) ----------
-    $('#caVLib').value = (a.virt || {}).lib || 'CHIPPILOT'; $('#caVPdk').value = (a.virt || {}).pdk || (proc().id === 'ihp-sg13g2' ? 'SG13_dev' : '');
+    $('#caVLib').value = (a.virt || {}).lib || 'CHIPPILOT'; $('#caVPdk').value = (a.virt || {}).pdk || (proc().library || (proc().id === 'ihp-sg13g2' ? 'SG13_dev' : ''));
+    const vStore = 'cp.chip.virtuoso', vAll = () => { try { return JSON.parse(localStorage.getItem(vStore)) || {}; } catch (e) { return {}; } }, vKey = () => proc().id + '|' + $('#caVPdk').value.trim();
+    function drawVMap() {
+      const used = new Set(usedWords($('#caCode').value)), m = vAll()[vKey()] || {}, F = [['cell', 'Cell'], ['w', 'Width'], ['l', 'Length'], ['fingers', 'Fingers'], ['mult', 'Multiplier']];
+      $('#caVMap').innerHTML = `<table class="small" style="border-spacing:4px 2px"><tr class="muted"><td>Here</td>${F.map(f => `<td>${f[1]}</td>`).join('')}</tr>${proc().devices.filter(d => used.has(d.name)).map(d => { const q = m[d.name] || {}, p = d.params || {}, def = { cell: d.name, w: p.w || '', l: p.l || '', fingers: p.fingers || p.bends || '', mult: p.mult || '' }; return `<tr><td><code>${esc(d.name)}</code></td>${F.map(([k]) => `<td><input data-vmap="${esc(d.name)}" data-k="${k}" value="${esc(q[k] == null ? '' : q[k])}" placeholder="${esc(def[k] || (k === 'cell' ? '' : 'none'))}" spellcheck="false" style="width:${k === 'cell' ? 130 : 62}px"></td>`).join('')}</tr>`; }).join('')}</table>`;
+    }
+    $('#caVMapBox').addEventListener('toggle', drawVMap); $('#caVPdk').addEventListener('change', drawVMap);
+    $('#caVMap').addEventListener('change', e => { const t = e.target; if (!t.dataset.vmap) return; const all = vAll(), m = all[vKey()] = all[vKey()] || {}, q = m[t.dataset.vmap] = m[t.dataset.vmap] || {}; if (t.value.trim()) q[t.dataset.k] = t.value.trim() === 'none' ? '' : t.value.trim(); else delete q[t.dataset.k]; try { localStorage.setItem(vStore, JSON.stringify(all)); } catch (x) { } });
     async function toVirtuoso() {
       const btn = $('#caVirt'), note = $('#caVNote'), o = { lib: $('#caVLib').value.trim(), pdk: $('#caVPdk').value.trim() }; if (!o.pdk) { P.toast('Type the name of the device library of your PDK, as the Library Manager shows it.', 6000); return; }
       a.netlist = $('#caCode').value; a.virt = o; save(); btn.disabled = true;
@@ -902,7 +952,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         // the layout goes along only when it is the drawing of this very circuit and floor plan
         const same = lay && lay.ok && lay.name === x.top && lay.cdl === x.cdl; let gds = null, lef = null;
         if (same) { gds = await bytes('gds'); lef = await bytes('lef'); x.clean = lay.clean; if (!lay.clean) warn.push('the layout is not clean yet'); } else warn.push(lay && lay.ok ? 'the layout belongs to an older circuit or floor plan and was left out: draw it again, then export' : 'there is no layout yet, so no GDS');
-        const f = ChipVirtuoso.files(x, o, { place, gds, lef }); download(x.top + '-virtuoso.zip', makeZip(f), 'application/zip');
+        const f = ChipVirtuoso.files(x, Object.assign({ map: vAll()[vKey()] }, o), { place, gds, lef }); download(x.top + '-virtuoso.zip', makeZip(f), 'application/zip');
         note.textContent = 'Exported: ' + f.map(q => q.name).join(', ') + '.' + (warn.length ? ' Note: ' + warn.join('; ') + '.' : '');
       } catch (e) { note.textContent = e.message; P.toast(e.message, 7000); } finally { btn.disabled = false; }
     }
@@ -921,14 +971,14 @@ Change a few parameters per round, by a factor you can justify, and read the res
       a.name = t ? t.name : v === 'empty' ? 'amp.sp' : 'ecg_amp.sp';
       a.tests = t ? t.tests.slice() : Object.keys(TESTS); a.own = t ? t.own : ''; a.cond = t ? Object.assign({}, t.cond) : {}; a.targets = JSON.parse(JSON.stringify(t ? t.targets : TARGETS));
       res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; a.rows = null; fpReset(); $('#caOwn').value = a.own; $('#caOwn').closest('details').open = !!a.own; drawLay(); drawCond();
-      $('#caCode').value = a.netlist; save(); drawDesign(); drawRes();
+      $('#caCode').value = a.netlist; if (t && proc().id !== PROC_IHP.id) { const ihp = procs().find(p => p.id === PROC_IHP.id) || PROC_IHP; moveTo(ihp, proc()); $('#caCode').value = a.netlist; $('#caOwn').value = a.own; drawCond(); } else a.moved = ''; save(); drawDesign(); drawRes();
     });
     side.addEventListener('change', e => {
       const t = e.target;
       if (t.dataset.param) { a.netlist = setParam($('#caCode').value, t.dataset.param, t.value.trim() || '0'); $('#caCode').value = a.netlist; save(); drawDesign(); }
       else if (t.dataset.cond) { if (t.value === '' || !isFinite(+t.value)) { delete a.cond[t.dataset.cond]; t.value = COND[t.dataset.cond]; } else a.cond[t.dataset.cond] = +t.value; save(); }
       else if (t.id === 'caCorner') { a.cond.corner = t.value; save(); }
-      else if (t.id === 'caProc') { a.process = t.value; res = null; a.last = null; lay = null; a.lay = null; a.wired = null; a.spread = null; fpReset(); save(); drawProc(); drawDesign(); drawRes(); drawLay(); }
+      else if (t.id === 'caProc') { if (host.choose) host.choose(t.value); else setProcess(t.value); }
       else if (t.dataset.tmin || t.dataset.tmax) { const k = t.dataset.tmin || t.dataset.tmax, w = t.dataset.tmin ? 'min' : 'max'; a.targets = a.targets || {}; a.targets[k] = a.targets[k] || {}; if (t.value === '' || !isFinite(+t.value)) delete a.targets[k][w]; else a.targets[k][w] = +t.value; save(); }
       else if (t.dataset.test) { a.tests = [...side.querySelectorAll('[data-test]')].filter(i => i.checked).map(i => i.dataset.test); save(); drawDesign(); drawCond(); }
     });
@@ -954,7 +1004,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         try { const f = await api('layout_file', { name: lay.name, kind: e.target.dataset.layfile }), bin = atob(f.data), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
           const u = URL.createObjectURL(new Blob([u8])), l = document.createElement('a'); l.href = u; l.download = f.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); } catch (er) { P.toast(er.message, 6000); }
       }
-      else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ width: lay.width, height: lay.height, digital: lay.digital || {} }, lay.block), lay.pins || []); }
+      else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ process: proc().id, width: lay.width, height: lay.height, digital: lay.digital || {} }, lay.block), lay.pins || []); }
       else if (id === 'caWired') runWired().catch(() => { });
       else if (id === 'caRowsGo') { const rows = $('#caRows').value.split('\n').map(l => l.trim().toLowerCase().split(/\s+/).filter(Boolean)).filter(r => r.length); a.rows = rows.length ? rows : null; save(); makeLayout().catch(() => { }); }
       else if (id === 'caRowsAuto') { a.rows = null; a.split = null; save(); makeLayout().catch(() => { }); }
@@ -969,9 +1019,10 @@ Change a few parameters per round, by a factor you can justify, and read the res
     if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
 
     drawSetup(); drawDesign(); drawCond(); drawRes(); drawLay(); drawSpread(); drawChat();
-    return { status: () => { drawSetup(); drawProc(); }, redraw: onResize, close() { closed = true; if (fp) fp.close(); clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
+    if (a.from) { const f = a.from; delete a.from; if (f !== proc().id) setProcess(proc().id, f); }
+    return { setProcess, status: () => { drawSetup(); drawProc(); }, redraw: onResize, close() { closed = true; if (fp) fp.close(); clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
   }
 
-  return { mount, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, spreadText, histogramSvg, wiredRows, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES, FAMILIES, fromTemplate, digitalOf, tuneRanges };
+  return { mount, retarget, moveDesign, usedWords, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, spreadText, histogramSvg, wiredRows, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES, FAMILIES, fromTemplate, digitalOf, tuneRanges };
 })();
 if (typeof module !== 'undefined') module.exports = ChipAnalog;

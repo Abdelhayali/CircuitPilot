@@ -30,6 +30,7 @@ for _k, _v in (TECH.get("layers") or {}).items():
 R = {"contact": 0.16, "contact_space": 0.18, "active_over_contact": 0.07, "gate_to_contact": 0.11, "gate_over_active": 0.18, "implant_over_active": [0.18, 0.3],
      "thick_over_active": 0.62, "m1_width": 0.16, "via": 0.19, "pad": [0.38, 0.42], "wire": 0.3, "pitch": 0.84, "stub_space": 0.62}
 R.update(TECH.get("rules") or {})
+CUTW = lambda name: (R.get("vias") or {}).get(name, R["via"])      # processes with a cut size of its own for every via
 L = {k: ly.layer(*v) for k, v in LAYERS.items()}
 top = ly.create_cell(spec["top"])
 
@@ -47,9 +48,11 @@ def stack(x, y, lo, hi):
     """vias and pads from metal lo to metal hi (names), centred on x, y"""
     a, b = sorted((METALS.index(lo), METALS.index(hi)))
     for i in range(a, b + 1):
-        box(METALS[i], x - PW / 2, y - PH / 2, x + PW / 2, y + PH / 2)
+        pw, ph = (R.get("pads") or {}).get(METALS[i], (PW, PH)) if a < i < b else (PW, PH)      # a pad in the middle of a stack stands alone: it needs the full minimum area
+        box(METALS[i], x - pw / 2, y - ph / 2, x + pw / 2, y + ph / 2)
         if i < b:
-            box(CUTS[i], x - R["via"] / 2, y - R["via"] / 2, x + R["via"] / 2, y + R["via"] / 2)
+            v = CUTW(CUTS[i]) / 2
+            box(CUTS[i], x - v, y - v, x + v, y + v)
 
 
 def shapes_of(cell, name):
@@ -106,7 +109,8 @@ def mos(d):
                 box("Metal1", ox + st[0], oy, ox + st[2], oy + wf)
                 cx = (st[0] + st[2]) / 2
                 for k in range(ncont):
-                    box("Cont", ox + cx - c / 2, oy + y0 + k * (c + cs), ox + cx + c / 2, oy + y0 + k * (c + cs) + c)
+                    qx, qy = snap(ox + cx - c / 2), snap(oy + y0 + k * (c + cs))      # the corner on the grid, so that every contact has its exact size
+                    box("Cont", qx, qy, qx + c, qy + c)
             if imp:
                 ex, ey = (d.get("draw") or {}).get("implant_over_active") or R["implant_over_active"]
                 box(imp, ox - ex, oy - ey, ox + W + ex, oy + wf + ey)
@@ -116,7 +120,8 @@ def mos(d):
     src, drn = strips[0::2], strips[1::2]
     two = wf > 12                       # a second tap above a tall device (latch-up distance)
     left, right, bot = 1.3, 1.9, 2.4
-    h_top = wf + (2.7 if two else 1.6)
+    up = R.get("thick_poly_shift", 0.0) if hv and not d.get("pcell") else 0.0        # thick oxide: poly further away from the active area
+    h_top = wf + (2.7 if two else 1.6) + up
     nets = d["nets"]
 
     def draw(x, y):
@@ -127,7 +132,7 @@ def mos(d):
         sx = ox + (src[0][0] + src[0][2]) / 2
         far = d["l"] * 1e6 < 0.9 and len(drn) > 1
         dx = ox + ((drn[-1][0] + drn[-1][2]) / 2 if far else (drn[0][0] + drn[0][2]) / 2)
-        sy, dy = oy - 0.925, oy + wf + 1.075
+        sy, dy = oy - 0.925, oy + wf + 1.075 + up
         for b in src:
             box("Metal1", ox + b[0], sy - PH / 2, ox + b[2], oy + 0.1)
         box("Metal1", min(ox + src[0][0], sx - PW / 2), sy - PH / 2, max(ox + src[-1][2], sx + PW / 2), sy + PH / 2)
@@ -137,29 +142,45 @@ def mos(d):
         T.append(("s", nets["s"], sx, sy, "Metal1"))
         T.append(("d", nets["d"], dx, dy, "Metal1"))
         # gate: one poly bar over the finger ends, a contact at its left end
-        box("GatPoly", ox - 0.95, oy + wf + 0.15, ox + gates[-1][2], oy + wf + 0.6)
-        gx, gy = ox - 0.65, oy + wf + 0.375
-        box("Cont", gx - 0.08, gy - 0.08, gx + 0.08, gy + 0.08)
+        box("GatPoly", ox - 0.95, oy + wf + 0.15 + up, ox + gates[-1][2], oy + wf + 0.6 + up)
+        for g in gates if up else []:
+            box("GatPoly", ox + g[0], oy + wf, ox + g[2], oy + wf + 0.2 + up)
+        gx, gy, cc = ox - 0.65, oy + wf + 0.375 + up, (0.16 if d.get("pcell") else R["contact"]) / 2
+        qx, qy = snap(gx - cc), snap(gy - cc)
+        box("Cont", qx, qy, qx + 2 * cc, qy + 2 * cc)
+        if R.get("poly_contact_mark"):          # a layer that some processes want around a contact on poly
+            q, e = R["poly_contact_mark"][0], cc + R["poly_contact_mark"][1]
+            box(q, gx - e, gy - e, gx + e, gy + e)
         box("Metal1", gx - PW / 2, gy - PH / 2, gx + PW / 2, gy + PH / 2)
         T.append(("g", nets["g"], gx, gy, "Metal1"))
         # body taps: a bar below (and above a tall device), n+ in the well for PMOS, p+ in the substrate for NMOS
         tx0, tx1 = ox - 0.3, ox + W + 1.5
-        bars = [(oy - 2.0, oy - 1.6)] + ([(oy + wf + 1.9, oy + wf + 2.3)] if two else [])
+        bars = [(oy - 2.0, oy - 1.6)] + ([(oy + wf + 1.9 + up, oy + wf + 2.3 + up)] if two else [])
         for (y0, y1) in bars:
-            box("Activ", tx0, y0, tx1, y1)
+            box(R.get("tap_layer") or "Activ", tx0, y0, tx1, y1)
             box("Metal1", tx0, y0 - 0.01, tx1, y1 + 0.01)
             n = int((tx1 - tx0 - 0.5) / 0.5)
             for k in range(n + 1):
-                cx = tx0 + 0.2 + k * 0.5
-                box("Cont", cx - 0.08, (y0 + y1) / 2 - 0.08, cx + 0.08, (y0 + y1) / 2 + 0.08)
+                cx = tx0 + R.get("tap_first", 0.2) + k * 0.5
+                if cx + cc < tx1 - 0.1:
+                    qx, qy = snap(cx - cc), snap((y0 + y1) / 2 - cc)
+                    box("Cont", qx, qy, qx + 2 * cc, qy + 2 * cc)
+            ti = R.get("tap_implant_over", 0.1)
             if kind == "n":
-                box("pSD", tx0 - 0.1, y0 - 0.1, tx1 + 0.1, y1 + 0.1)
+                box("pSD", tx0 - ti, y0 - ti, tx1 + ti, y1 + ti)
+            elif R.get("tap_implant_n"):        # processes that mark n+ as well
+                box(R["tap_implant_n"], tx0 - ti, y0 - ti, tx1 + ti, y1 + ti)
         if two:
             box("Metal1", tx1 - 0.4, bars[0][0], tx1, bars[1][1])
         if kind == "p":
-            box("NWell", ox - 1.25, oy - 2.35, ox + W + 1.85, oy + wf + (2.65 if two else 1.0))
-            if hv:
+            box("NWell", ox - 1.25, oy - 2.35, ox + W + 1.85, oy + wf + (2.65 if two else 1.0) + up)
+            if hv and R.get("thick_covers_well"):       # the body contact of a thick-oxide PMOS lies in the mark as well
+                box("ThickGateOx", ox - 1.25, oy - 2.35, ox + W + 1.85, oy + wf + (2.65 if two else 1.0) + up)
+            elif hv:
                 box("ThickGateOx", ox - 1.25, oy - 1.0, ox + W + 0.62, oy + wf + 1.0)
+        if hv and R.get("thick_over_poly") and not d.get("pcell"):      # the mark has to reach past the gate's poly as well
+            t = R["thick_over_poly"]
+            box("ThickGateOx", ox - 0.95 - t, oy - R["gate_over_active"] - t, ox + max(gates[-1][2], W) + t, oy + wf + 0.6 + up + t)
         T.append(("b", nets["b"], tx1 - 1.0, oy - 1.8, "Metal1"))
         return T
     return {"w": left + W + right, "h": bot + h_top, "draw": draw}
@@ -309,7 +330,7 @@ def shaped(d):
         for name, (lay_, cx, cy) in zip((pa, pb), ends):
             ax = cx
             if name == pb and abs(ends[1][1] - ends[0][1]) < 0.9:           # both ends above each other: bring this one out to the left
-                ax = cx - 1.2
+                ax = min(cx - 1.2, ox + last[1] - 0.6)
                 box(lay_, ax - PW / 2, cy - 0.13, cx, cy + 0.13)
             box(lay_, ax - PW / 2, cy - PH / 2, ax + PW / 2, cy + PH / 2)
             T.append((name, nets[name], ax, cy, lay_))
@@ -368,7 +389,7 @@ PITCH, TW = R["pitch"], R["wire"]   # track pitch and wire width in the channels
 WIDE = {k: snap(max(TW, min(12.0, float(v)))) for k, v in (spec.get("wide") or {}).items()}   # nets that carry current: wider wires, more vias
 wd = lambda n: WIDE.get(n, TW)
 slots = lambda n: 1 + int(math.ceil((wd(n) - TW) / PITCH - 1e-6))       # how many tracks a net takes
-VP = max(0.5, 2.7 * R["via"])         # distance of the vias in a group
+VP = max(0.5, 2.7 * CUTW("Via3"))         # distance of the vias in a group
 cuts = lambda n: 1 if wd(n) <= TW else max(1, int((wd(n) - R["pad"][0]) / VP) + 1)
 
 
@@ -510,10 +531,41 @@ json.dump({"wires": wires, "top": spec["top"], "box": [bx0, by0, bx1, by1], "pin
 print("layout written: %.1f x %.1f um, %d devices in %d rows, %d nets" % (bx1 - bx0, by1 - by0, len(items), len(rows), len(count)))
 '''
 
+# DRC with Magic and the netlist of the layout for Netgen:  magic -dnull -noconsole -rcfile <rc> check.tcl   (GDS, TOP, STYLE, DRC from the environment)
+MAGIC = r'''drc off
+gds read $::env(GDS)
+# the netlist first: after a DRC run some devices are left out of it
+load $::env(TOP)
+select top cell
+extract do local
+extract all
+ext2spice lvs
+ext2spice subcircuit top on
+ext2spice -o extracted.spice
+set f [open drc.txt w]
+if {$::env(DRC) ne "0"} {
+  drc euclidean on
+  drc style $::env(STYLE)
+  drc check
+  drc catchup
+  set s [cif scale out]
+  foreach {why boxes} [drc listall why] {
+    puts $f "RULE\t[llength $boxes]\t$why"
+    foreach b [lrange $boxes 0 7] { puts $f "AT\t[expr {([lindex $b 0] + [lindex $b 2]) / 2.0 * $s}]\t[expr {([lindex $b 1] + [lindex $b 3]) / 2.0 * $s}]" }
+  }
+  puts $f "END"
+}
+close $f
+quit -noprompt
+'''
+
 RENDER = r'''import pya
 lv = pya.LayoutView()
 lv.load_layout(gds, True)        # noqa: F821
-lv.load_layer_props("/pdk/ihp-sg13g2/libs.tech/klayout/tech/sg13g2.lyp")
+try:
+    lv.load_layer_props(lyp)        # noqa: F821
+except Exception:
+    lv.add_missing_layers()
 lv.max_hier()
 lv.set_config("background-color", "#ffffff")
 lv.set_config("grid-visible", "false")

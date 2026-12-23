@@ -16,8 +16,10 @@ import os
 import sys
 
 LOW, HIGH, VIA = "Metal3", "Metal4", "Via3"
+UNDER, UVIA = "Metal2", "Via2"       # one metal lower, for pads whose pins are there
 GRID, CLEAR = 2.0, 1.0              # um: routing grid, distance of a wire to everything else
 APART = 0.6                         # um: the least distance between the fixed pieces at two pins (the widest spacing rule of these layers)
+CLOSE = 0.4                         # um: the same between two narrow pieces (the stubs of neighbouring pins of a block)
 CUT, GAP, ENC = 0.19, 0.32, 0.15    # um: Via3 cut, distance between cuts, metal around them (two arrays on neighbouring grid points stay 0.3 um apart)
 MAXW, MINW = 10.0, 2.0
 SHEET = 0.088                       # ohm per square of Metal3 and Metal4 (IHP SG13G2, typical)
@@ -165,8 +167,10 @@ def plan(area, solid, nets, low=(), shapes=()):
 
     def clash(net, layer, box, kind):
         a, b, c, d = box
+        thin = min(c - a, d - b) < 1
         for l2, (p, q, r, t), n2 in f.shapes:
-            if l2 == layer and n2 != net and not (kind == "pin" and n2 == "~low") and a < r + APART and p < c + APART and b < t + APART and q < d + APART:
+            e = CLOSE if thin and min(r - p, t - q) < 1 else APART
+            if l2 == layer and n2 != net and not (kind == "pin" and n2 == "~low") and a < r + e and p < c + e and b < t + e and q < d + e:
                 return n2, (p, q, r, t)
         return None
 
@@ -207,7 +211,7 @@ def plan(area, solid, nets, low=(), shapes=()):
             if ok:
                 for layer, b in metal:
                     f.add(layer, b, n)
-                out[n] = {"width": w, "wanted": want[n], "metal": metal, "vias": vias, "length": length}
+                out[n] = {"width": w, "wanted": want[n], "pads": [f.pos(*e[1][1:]) for e in l if e[0] == "pad"], "metal": metal, "vias": vias, "length": length}
                 break
         if n not in out:
             raise ValueError(f"no room for the wide wire of {n}: {why}")
@@ -250,13 +254,14 @@ def cuts(size):
     return n, (size - n * CUT - (n - 1) * GAP) / 2
 
 
-def draw(block, names):
+def draw(block, names, tech_=None):
     import odb
+    globals().update({k: v for k, v in (tech_ or {}).items() if k in ("LOW", "HIGH", "VIA", "UNDER", "UVIA", "CUT", "GAP", "ENC", "APART", "CLEAR", "SHEET")})      # the values of another process
     tech, u = block.getTech(), block.getDbUnitsPerMicron()
     layer = [tech.findLayer(LOW), tech.findLayer(HIGH)]
     um = lambda r: (r.xMin() / u, r.yMin() / u, r.xMax() / u, r.yMax() / u)
     dbu = lambda v: 5 * round(v * u / 5)            # the manufacturing grid, 5 nm
-    solid, nets, blocks = [], {}, []
+    solid, nets, blocks, lower = [], {}, [], {}
     # the placer allows no Metal3 wire in the cell rows that a block touches: the wires stay a row away from the blocks
     high = min((r.getBBox().yMax() - r.getBBox().yMin() for r in block.getRows()), default=0)
     for i in block.getInsts():
@@ -276,9 +281,12 @@ def draw(block, names):
             if inst.getName().startswith("IO_BOND"):
                 continue
             box, found = um(inst.getBBox()), []
+            below = []
             for l, r in t.getGeometries():
                 if l and l.getName() == LOW:
                     found.append(um(r))
+                elif l and l.getName() == UNDER:
+                    below.append(um(r))
             dist = lambda r: {"W": r[0] - box[0], "S": r[1] - box[1], "E": box[2] - r[2], "N": box[3] - r[3]}
             if m.isBlock():
                 r, s = min(((r, s) for r in found for s in "WSEN"), key=lambda q: dist(q[0])[q[1]])
@@ -289,43 +297,100 @@ def draw(block, names):
                 a, cx, cy = block.getDieArea(), (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
                 e = {"E": cx - a.xMin() / u, "N": cy - a.yMin() / u, "W": a.xMax() / u - cx, "S": a.yMax() / u - cy}
                 s = min(e, key=e.get)
+                if not found:               # a pad with its pins one metal lower: all its strips at the core side become one plate
+                    edge = min(dist(r)[s] for r in below)
+                    strips = [r for r in below if dist(r)[s] < edge + 0.01]
+                    found = [(min(r[0] for r in strips), min(r[1] for r in strips), max(r[2] for r in strips), max(r[3] for r in strips))]
+                    lower.setdefault(name, []).append((found[0], s))
                 v["pads"].append((min(found, key=lambda r: dist(r)[s]), s))
         if not v["pads"] or not v["pins"]:
             raise ValueError(f"{name}: a direct pin needs one pad and at least one analog block")
     done = plan(um(block.getDieArea()), solid, nets, blocks, obstacles(block, set(nets)))
     vias, report = {}, {}
+
+    def via(wire, x, y, a, b, low, cut, high):
+        """an array of cuts that fills a crossing of the size a x b"""
+        (nx, ex), (ny, ey) = cuts(a), cuts(b)
+        key = "direct_%s_%dx%d_%d_%d" % (cut, nx, ny, round(ex * 1000), round(ey * 1000))
+        v = vias.get(key) or block.findVia(key)
+        if v is None:
+            v = odb.dbVia.create(block, key)
+            rule = next((q for q in tech.getViaGenerateRules() if {q.getViaLayerRule(k).getLayer().getName() for k in range(q.getViaLayerRuleCount())} == {low, high, cut}), None)
+            if rule:
+                v.setViaGenerateRule(rule)
+            p = v.getViaParams()
+            p.setBottomLayer(tech.findLayer(low)), p.setCutLayer(tech.findLayer(cut)), p.setTopLayer(tech.findLayer(high))
+            p.setXCutSize(dbu(CUT)), p.setYCutSize(dbu(CUT)), p.setXCutSpacing(dbu(GAP)), p.setYCutSpacing(dbu(GAP))
+            p.setNumCutCols(nx), p.setNumCutRows(ny)
+            for g, e in ((p.setXBottomEnclosure, ex), (p.setYBottomEnclosure, ey), (p.setXTopEnclosure, ex), (p.setYTopEnclosure, ey)):
+                g(int(e * u) // 5 * 5)
+            v.setViaParams(p)
+        vias[key] = v
+        odb.dbSBox.create(wire, v, dbu(x), dbu(y), "STRIPE")
+
     for name, r in done.items():
         w = odb.dbSWire.create(block.findNet(name), "ROUTED")
         for l, b in r["metal"]:
             odb.dbSBox.create(w, layer[l], *[dbu(q) for q in b], "STRIPE")
         for x, y, a, b in r["vias"]:
-            key = (round(a, 3), round(b, 3))
-            if key not in vias:
-                (nx, ex), (ny, ey) = cuts(a), cuts(b)
-                name_ = "direct_%dx%d_%d_%d" % (nx, ny, round(ex * 1000), round(ey * 1000))
-                v = block.findVia(name_)
-                if v is not None:               # made by an earlier run of this step
-                    vias[key] = v
-                    odb.dbSBox.create(w, v, dbu(x), dbu(y), "STRIPE")
-                    continue
-                v = odb.dbVia.create(block, name_)
-                rule = next((q for q in tech.getViaGenerateRules() if {q.getViaLayerRule(k).getLayer().getName() for k in range(q.getViaLayerRuleCount())} == {LOW, HIGH, VIA}), None)
-                if rule:
-                    v.setViaGenerateRule(rule)
-                p = v.getViaParams()
-                p.setBottomLayer(layer[0]), p.setCutLayer(tech.findLayer(VIA)), p.setTopLayer(layer[1])
-                p.setXCutSize(dbu(CUT)), p.setYCutSize(dbu(CUT)), p.setXCutSpacing(dbu(GAP)), p.setYCutSpacing(dbu(GAP))
-                p.setNumCutCols(nx), p.setNumCutRows(ny)
-                for g, e in ((p.setXBottomEnclosure, ex), (p.setYBottomEnclosure, ey), (p.setXTopEnclosure, ex), (p.setYTopEnclosure, ey)):
-                    g(int(e * u) // 5 * 5)
-                v.setViaParams(p)
-                vias[key] = v
-            odb.dbSBox.create(w, vias[key], dbu(x), dbu(y), "STRIPE")
+            via(w, x, y, a, b, LOW, VIA, HIGH)
+        for (box, s_), (x, y) in zip(lower.get(name, []), r["pads"]):       # the plate at the pad, and the cuts up to the wide wire
+            h = r["width"] / 2
+            plate = (min(box[0], x - h), box[3], max(box[2], x + h), y + h) if s_ == "N" else (min(box[0], x - h), y - h, max(box[2], x + h), box[1]) if s_ == "S" else (box[2], min(box[1], y - h), x + h, max(box[3], y + h)) if s_ == "E" else (x - h, min(box[1], y - h), box[0], max(box[3], y + h))
+            odb.dbSBox.create(w, tech.findLayer(UNDER), *[dbu(q) for q in plate], "STRIPE")
+            via(w, x, y, r["width"], r["width"], UNDER, UVIA, LOW)
         report[name] = {"width_um": r["width"], "length_um": round(r["length"]), "ohm": round(SHEET * r["length"] / r["width"], 2)}
         if r["width"] < r["wanted"]:
             report[name]["wanted_um"] = r["wanted"]
         print(f"{name}: {r['width']:g} um wide, {r['length']:.0f} um long, {len(r['vias'])} vias" + (f" (no room for {r['wanted']:g} um)" if r["width"] < r["wanted"] else ""))
     return report
+
+
+def join_pins(text, table):
+    """The extraction sees the pad cells as closed boxes, so two pins that one metal joins inside a cell (the bond pad and the rail of a
+    supply pad) come out as two nets. table: {cell: [[pin, pin, ...], ...]}, taken from the foundry's own netlists of these cells.
+    Returns the SPICE text with these nets as one, and how many were joined."""
+    import re
+    lines, top, ports, cell = [], "", [], {}
+    for l in text.split("\n"):
+        if l.startswith("+") and lines:
+            lines[-1] += " " + l[1:].strip()
+        else:
+            lines.append(l)
+    for l in lines:
+        w = l.split()
+        if w and w[0].lower() == ".subckt":
+            cell[w[1]], top = w[2:], w[1]           # the top cell is the last one
+    ports, root, inside = set(cell.get(top, [])), {}, False
+
+    def find(n):
+        while root.get(n, n) != n:
+            n = root[n]
+        return n
+    count = 0
+    for l in lines:
+        w = l.split()
+        if w and w[0].lower() == ".subckt":
+            inside = w[1] == top
+        if inside and w and w[0][:1] in "xX" and w[-1] in table:
+            at = dict(zip(cell[w[-1]], w[1:-1]))
+            for group in table[w[-1]]:
+                nets = [find(at[p]) for p in group if p in at]
+                for n in nets[1:]:
+                    a, b = find(nets[0]), find(n)
+                    if a != b:
+                        if b in ports:
+                            a, b = b, a
+                        root[b], count = a, count + 1
+    out, inside = [], False
+    for l in lines:
+        w = l.split()
+        if w and w[0].lower() == ".subckt":
+            inside = w[1] == top
+        elif inside and w and w[0][:1] in "xX":
+            l = " ".join([w[0]] + [find(n) for n in w[1:-1]] + [w[-1]])
+        out.append(l)
+    return "\n".join(out), count
 
 
 def main():
@@ -334,10 +399,11 @@ def main():
     @click.command()
     @click.option("--nets", required=True)
     @click.option("--report", required=True)
+    @click.option("--tech", default="")
     @click_odb
-    def direct(reader, nets, report):
+    def direct(reader, nets, report, tech):
         try:
-            r = draw(reader.block, nets.split(","))
+            r = draw(reader.block, nets.split(","), json.loads(tech) if tech else None)
         except ValueError as e:
             print(f"[ERROR] {e}", file=sys.stderr)
             sys.exit(1)
@@ -352,6 +418,8 @@ if __name__ == "__main__":
 elif __name__ == "librelane_plugin_circuitpilot":
     import typing
     from librelane.config import Variable
+    from librelane.common import Path
+    from librelane.state import DesignFormat
     from librelane.steps import Step
     from librelane.steps.odb import OdbpyStep
     from librelane.steps.openroad import GlobalPlacement
@@ -360,13 +428,32 @@ elif __name__ == "librelane_plugin_circuitpilot":
     class DirectWires(OdbpyStep):
         id = "CircuitPilot.DirectWires"
         name = "Wide Wires of the Direct Pads"
-        config_vars = OdbpyStep.config_vars + [Variable("CP_DIRECT_NETS", typing.Optional[typing.List[str]], "Pad nets that go straight to an analog block.")]
+        config_vars = OdbpyStep.config_vars + [Variable("CP_DIRECT_NETS", typing.Optional[typing.List[str]], "Pad nets that go straight to an analog block."), Variable("CP_DIRECT_TECH", typing.Optional[str], "Layer names and via sizes of the process, as JSON.")]
 
         def get_script_path(self):
             return os.path.abspath(__file__)
 
         def get_command(self):
-            return super().get_command() + ["--nets", ",".join(self.config["CP_DIRECT_NETS"]), "--report", os.path.join(self.step_dir, "direct.json")]
+            return super().get_command() + ["--nets", ",".join(self.config["CP_DIRECT_NETS"]), "--report", os.path.join(self.step_dir, "direct.json")] + (["--tech", self.config["CP_DIRECT_TECH"]] if self.config["CP_DIRECT_TECH"] else [])
+
+    @Step.factory.register()
+    class JoinPads(Step):
+        """before the comparison of layout and netlist: the pins that the foundry's supply pads join inside"""
+        id = "CircuitPilot.JoinPads"
+        name = "Pins Joined inside the Supply Pads"
+        inputs = [DesignFormat.SPICE]
+        outputs = [DesignFormat.SPICE]
+        config_vars = [Variable("CP_JOINED_PINS", typing.Optional[str], "Pins that a pad cell joins inside, as JSON.")]
+
+        def run(self, state_in, **kwargs):
+            out = os.path.join(self.step_dir, f"{self.config['DESIGN_NAME']}.spice")
+            with open(str(state_in[DesignFormat.SPICE]), encoding="utf-8") as f:
+                text, n = join_pins(f.read(), json.loads(self.config["CP_JOINED_PINS"] or "{}"))
+            with open(out, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            with open(os.path.join(self.step_dir, "joined.txt"), "w") as f:
+                f.write(f"{n} nets joined\n")
+            return {DesignFormat.SPICE: Path(out)}, {}
 
     @Step.factory.register()
     class BlockPlacement(GlobalPlacement):

@@ -48,7 +48,12 @@ ok(cfg["PAD_SOUTH"] == ["pad_clk"] and cfg["PAD_WEST"] == ["pad_y"] and cfg["DIE
 ok(cfg["CLOCK_PORT"] == "clk_PAD" and cfg["CLOCK_NET"] == "pad_clk/p2c" and cfg["CLOCK_PERIOD"] == 25 and cfg["PNR_SDC_FILE"] == "dir::chip_top.sdc", "clock through the pad")
 ok(cfg["EXTRA_GDS"] == ["dir::ip/bondpad_70x70.gds"] and cfg["EXTRA_LEFS"] == ["dir::ip/bondpad_70x70.lef"] and cfg["PDN_CORE_RING"] is True and cfg["PDN_CORE_RING_CONNECT_TO_PADS"] is True and cfg["VDD_NETS"] == ["VDD"], "bond pad and power ring")
 ok(cfg["PL_TARGET_DENSITY_PCT"] == 20 and "FP_CORE_UTIL" not in cfg, "extra settings are added")
-refuses(lambda: c._config({"top": "t", "pdk": "sky130A", "chip": chip}, ["t.v"]), "IHP", "no pad ring on sky130")
+for q, lef, site in (("sky130A", "sky130_ef_io.lef", "sky130_io_site"), ("gf180mcuD", "gf180mcu_fd_io__in_c.lef", "GF_IO_Site")):
+    z = c._config({"top": "t", "pdk": q, "chip": chip}, ["t.v"])[1]
+    ok(any(x.endswith(lef) for x in z["PAD_LEFS"]) and z["PAD_SITE_NAME"] == site and z["KLAYOUT_SEALRING_SCRIPT"].endswith("sealring.py") and z["IGNORE_DISCONNECTED_MODULES"] and "EXTRA_LEFS" not in z and len(z["PAD_PLACE_IO_TERMINALS"]) >= 4 and z["PAD_CFG"].endswith("pad_cfg.tcl"), q + ": pads, sites and seal ring are given to the flow")
+    st = c.pad_stubs(c.CHIP[q]["stubs"]); ok(st.count("module ") == st.count("endmodule") * 2 - 0 or st.count("endmodule") == len(c.CHIP[q]["stubs"]), q + ": a black box for every pad cell")
+d_ = "UNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 1300000 1300000 ) ;\n    - pad_a gf180mcu_fd_io__in_c + FIXED ( 400000 26000 ) N ;\n    - pad_b gf180mcu_fd_io__dvdd + FIXED ( 924000 400000 ) W ;\n    - pad_d gf180mcu_fd_io__dvss + FIXED ( 26000 400000 ) FW ;\n    - pad_c gf180mcu_fd_io__fill10 + FIXED ( 1 1 ) N ;\n"
+ok(c.bond_pads(d_, "gf180mcuD") == {"pads": [{"inst": "pad_a", "x": 437.5, "y": 61.0}, {"inst": "pad_b", "x": 1239.0, "y": 437.5}, {"inst": "pad_d", "x": 61.0, "y": 437.5}], "die": [1300.0, 1300.0]}, "bond pads inside the pad cells, turned with them: " + str(c.bond_pads(d_, "gf180mcuD")))
 refuses(lambda: c._config({"top": "t", "pdk": "ihp-sg13g2", "chip": dict(chip, pads={"south": ["a"], "east": [], "north": ["b"], "west": ["c"]})}, ["t.v"]), "every side", "an empty side")
 refuses(lambda: c._config({"top": "t", "pdk": "ihp-sg13g2", "chip": dict(chip, pads=dict(chip["pads"], south=["pad; rm -rf /"]))}, ["t.v"]), "every side", "a pad name that is not a name")
 refuses(lambda: c._config({"top": "t", "pdk": "ihp-sg13g2", "chip": dict(chip, die=[1e9, 5])}, ["t.v"]), "die size", "a die that is not a size")
@@ -67,7 +72,7 @@ refuses(lambda: c._own({"own": {"root": own_root, "pdk": "other"}}), "no folder 
 refuses(lambda: c._own({"own": {"root": own_root, "pdk": "my pdk; x"}}), "name the process", "a process name that is not a name")
 refuses(lambda: c._own({"own": {"root": own_root, "pdk": "mypdk", "scl": "a b"}}), "library name", "a library name that is not a name")
 ok(c._config({"top": "t", "own": {"root": own_root, "pdk": "mypdk"}}, ["t.v"])[0] == "mypdk", "the own process is used")
-refuses(lambda: c._config({"top": "t", "own": {"root": own_root, "pdk": "mypdk"}, "chip": chip}, ["t.v"]), "IHP", "no generated pad ring on an own process")
+refuses(lambda: c._config({"top": "t", "own": {"root": own_root, "pdk": "mypdk"}, "chip": chip}, ["t.v"]), "pad ring", "no generated pad ring on an own process")
 ok(c._folder({"folder": own_root}) == os.path.abspath(own_root) and c._folder({}) == "", "an own files folder")
 refuses(lambda: c._folder({"folder": os.path.join(tmp, "nope")}), "does not exist", "a files folder that is not there")
 refuses(lambda: c.build({"files": {"chip_top.v": "module chip_top(); endmodule", "a.v": "module a(); endmodule"}, "top": "a", "chip": chip}), "chip_top.v", "a user file called chip_top.v")
@@ -292,6 +297,10 @@ ok(any("whole number" in p for p in c.analog_flatten(LAY.replace("mismatch=0", "
 ok(any("substrate" in p for p in c.analog_flatten(LAY.replace("XM3 n1 n1 vss vss", "XM3 n1 n1 vss t"))["problems"]), "an NMOS body not on vss is refused")
 ok(any("w= and l=" in p for p in c.analog_flatten(LAY.replace("XM5 t n1 vdd vdd sg13_hv_pmos w=20u l=4u", "XM5 t n1 vdd vdd sg13_hv_pmos"))["problems"]), "a device without sizes is refused")
 info = {"top": "amp", "box": [0, 0, 120.5, 80.25], "layer": "Metal3", "pins": {"inp": [3.0, 0, 3.3, 1.0], "vdd": [4.0, 0, 4.3, 1.0]}, "where": [["xm1", 10, 10, 50, 40]]}
+sl = c.analog_lef(info, None, c.cproc.get(c.DATA, "sky130A")["layout"]["lef"])
+ok("LAYER met2 ;" in sl and "LAYER li1 ;" in sl and "Metal" not in sl, "the block outline uses the metal names of the process")
+gl = c.analog_lef(info, None, c.cproc.get(c.DATA, "gf180mcuD")["layout"]["lef"])
+ok("TopMetal1" not in gl and gl.count("LAYER Metal5 ;") == 1, "no metal in the outline that the process does not have")
 lef = c.analog_lef(info)
 ok("MACRO amp" in lef and "SIZE 120.500 BY 80.250 ;" in lef and "PIN inp" in lef and "RECT 3.000 0.000 3.300 1.000 ;" in lef and "LAYER Metal3 ;\n      RECT 0.000 1.400 120.500 80.250 ;" in lef and "LAYER Metal1 ;\n      RECT 0.000 0.000" in lef and lef.rstrip().endswith("END LIBRARY"), "the LEF: size, pins, blocked metal with the pins left open")
 rp = os.path.join(tmp, "r.lyrdb")
@@ -338,15 +347,15 @@ ok(c._cond({"f1": 1e6, "f2": 4e7, "fmid": 21e6})["f2"] == 4e7, "radio-frequency 
 # ---------- process profiles ----------
 P = c.cproc
 ok(P.problems(P.IHP) == [] and P.problems(P.TEMPLATE) == [], "the built-in profile and the template are valid: " + str(P.problems(P.IHP) + P.problems(P.TEMPLATE)))
-ok(list(P.load(tmp)) == ["ihp-sg13g2"] and P.get(tmp, "")["id"] == "ihp-sg13g2" and P.get(tmp, None)["id"] == "ihp-sg13g2", "without private files there is the built-in process")
+ok(list(P.load(tmp)) == ["ihp-sg13g2", "sky130A", "gf180mcuD"] and P.get(tmp, "")["id"] == "ihp-sg13g2" and P.get(tmp, None)["id"] == "ihp-sg13g2", "without private files there is the built-in process")
 pub = P.public(P.IHP)
-ok(pub["corners"] == ["tt", "ss", "ff", "sf", "fs"] and pub["layout"] and not pub["private"] and len(pub["devices"]) == 8 and pub["devices"][0] == {"name": "sg13_lv_nmos", "type": "nmos", "thick": False, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "ng", "mult": "m"}, "use": "thin oxide, 1.2 V", "drawn": True}, "what the page is told about a process")
+ok(pub["corners"] == ["tt", "ss", "ff", "sf", "fs"] and pub["layout"] and not pub["private"] and len(pub["devices"]) == 8 and pub["devices"][0] == {"name": "sg13_lv_nmos", "type": "nmos", "thick": False, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "ng", "mult": "m"}, "limits": {"lmin": 0.13, "wmin": 0.15}, "use": "thin oxide, 1.2 V", "drawn": True}, "what the page is told about a process")
 ok("sim" not in pub and "checks" not in pub and "/pdk" not in json.dumps(pub), "no paths or rule values leave the server")
 ok(P.lib_lines(P.IHP, "ss")[2].endswith("cornerRES.lib res_wcs") and P.lib_lines(P.IHP, "tt")[0].endswith("cornerMOSlv.lib mos_tt"), "model lines for a corner")
 refuses(lambda: P.lib_lines(P.IHP, "zz"), "corners", "an unknown corner")
 pdir = P.folder(tmp)
 tf = P.write_template(tmp)
-ok(os.path.exists(tf) and tf.endswith("my-process.template.json") and list(P.load(tmp)) == ["ihp-sg13g2"], "the template is written, and is not itself a process")
+ok(os.path.exists(tf) and tf.endswith("my-process.template.json") and list(P.load(tmp)) == ["ihp-sg13g2", "sky130A", "gf180mcuD"], "the template is written, and is not itself a process")
 mine = {"id": "demo65", "name": "Demo", "sim": {"models_dir": tmp, "lib": [".lib /models/demo.lib {mos}"], "corners": {"tt": {"mos": "tt"}, "ss": {"mos": "ss"}}, "init": ["set ngbehavior=hs"], "options": ".options reltol=1e-4"},
         "devices": {"nch": {"type": "nmos", "prefix": "M", "pins": ["d", "g", "s", "b"], "params": {"w": "w", "l": "l", "fingers": "nf", "mult": "m"}, "lvs": "M{name} {d} {g} {s} {b} {model} w={w}u l={l}u nf={fingers} m={mult}"},
                     "mimcap": {"type": "cap", "prefix": "X", "pins": ["plus", "minus"], "params": {"w": "wt", "l": "lt", "mult": "mf"}, "lvs": "X{name} {plus} {minus} {model} wt={w}u lt={l}u mf={mult}"}},
@@ -485,6 +494,14 @@ def joined(r):
 ok(joined(pl["vdd"]) and joined(pl["gnd"]), "every net is one piece from the pad to all its pins")
 apart = lambda r: all(abs(p[0] - q[0]) >= (p[2] + q[2]) / 2 - 1e-9 or abs(p[1] - q[1]) >= (p[3] + q[3]) / 2 - 1e-9 for k, p in enumerate(r["vias"]) for q in r["vias"][k + 1:])
 ok(all(apart(r) for r in pl.values()) and D.cuts(2)[0] == 3 and D.cuts(2)[1] >= 0.15, "no two via arrays of a net lie on each other, also not at a pin")
+sp = "* x\n.subckt PADV P R Q\n.ends\n.subckt CELL A B\n.ends\n.subckt top VDD a\nXp VDD n1 n2\n+ PADV\nXc n1 a CELL\nXd n3 n2 CELL\n.ends\n"
+jt, jn = D.join_pins(sp, {"PADV": [["P", "R"]]})
+ok(jn == 1 and "Xc VDD a CELL" in jt and "Xp VDD VDD n2 PADV" in jt and "Xd n3 n2 CELL" in jt and ".subckt PADV P R Q" in jt, "pins that a pad joins inside become one net, the others stay apart")
+z = c._config({"top": "t", "pdk": "sky130A", "chip": chip}, ["t.v"])[1]
+ok(z["meta"]["substituting_steps"]["+Magic.SpiceExtraction"] == "CircuitPilot.JoinPads" and "VDDIO_Q" in z["CP_JOINED_PINS"] and "CP_JOINED_PINS" not in c._config({"top": "t", "pdk": "gf180mcuD", "chip": chip}, ["t.v"])[1], "only SkyWater's supply pads need it")
+six = {n: {"pads": [((60 + 120 * k, 620, 85 + 120 * k, 620.3), "S")], "pins": [((x, 299, x + 0.3, 300), "N", "amp")]} for k, (n, x) in enumerate((("vss", 302.19), ("vdd", 303.03), ("out", 304.71), ("inp", 306.39), ("inn", 307.23), ("bias", 308.07)))}
+p6 = D.plan(area, [(20 + 120 * k, 620, 120 + 120 * k, 800) for k in range(6)] + [blk], six)
+ok(len(p6) == 6 and all(joined(r) and r["width"] == 2 for r in p6.values()) and not any(p[0] == q[0] and hit(p[1], q[1], 0.35) for a_ in p6 for b_ in p6 if a_ < b_ for p in p6[a_]["metal"] for q in p6[b_]["metal"]), "six direct pins side by side, 0.84 um apart, all get their wire")
 # the via stacks of the power grid: a column of them on both layers from top to bottom of the core; only the ring gap (y under 100) is free
 col = [(l, (590.0, float(y), 592.2, y + 0.44)) for l in (0, 1) for y in range(100, 800, 4)]
 far = {"sig": {"pads": [((726, 620, 751, 620.3), "S")], "pins": [((310, 299, 310.3, 300), "N", "amp")]}}

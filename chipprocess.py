@@ -46,6 +46,122 @@ IHP = {
     "checks": {"drc": {"tool": "klayout-ihp"}, "lvs": {"tool": "klayout-ihp"}},
 }
 
+# ---------- two more open processes. Their models are loaded device by device: only what a circuit uses ----------
+_X_MOS = {"w": "w", "l": "l", "fingers": "nf", "mult": "m"}
+
+
+def _mos(kind, use, lmin, wmin, implant, lib=None, thick=False, prefix="", unit="", **draw):
+    # Magic writes a transistor without its fingers: width in total, and parallel ones are added up
+    d = {"type": kind, "prefix": "X", "pins": ["d", "g", "s", "b"], "params": _X_MOS, "lvs": "X{name} {d} {g} {s} {b} {model} w={w}%s l={l}%s m={mult}" % (unit, unit),
+         "lmin": lmin, "wmin": wmin, "draw": dict({"kind": "mos", "implant": implant}, **draw), "use": use}
+    if thick:
+        d["thick"] = True
+    if lib:
+        d["lib"] = lib
+    return d
+
+
+_SN, _SR = "/pdk/sky130A/libs.tech/ngspice/", "/pdk/sky130A/libs.ref/sky130_fd_pr/spice/sky130_fd_pr__"
+_sl = lambda n: [f".include {_SR}{n}__{{mos}}.corner.spice", f".include {_SR}{n}__mismatch.corner.spice"]
+SKY130 = {
+    "id": "sky130A", "name": "SkyWater SKY130, 130 nm (open)", "builtin": True, "library": "",
+    "note": "The open SkyWater process. Models from the foundry; DRC with Magic, LVS with Netgen.", "supply": 1.8,
+    "sim": {
+        "size_unit": "um",
+        "lib": [".param mc_mm_switch=0 mc_pr_switch=0", f".include {_SN}all.spice", f".include {_SN}r+c/res_{{rc}}__cap_{{rc}}.spice", f".include {_SN}r+c/res_{{rc}}__cap_{{rc}}__lin.spice"],
+        "corners": {"tt": {"mos": "tt", "rc": "typical"}, "ss": {"mos": "ss", "rc": "high"}, "ff": {"mos": "ff", "rc": "low"}, "sf": {"mos": "sf", "rc": "typical"}, "fs": {"mos": "fs", "rc": "typical"}},
+        "init": ["set ngbehavior=hsa", "set skywaterpdk", "set ng_nomodcheck", "set noinit"], "options": ".options gmin=1e-15 abstol=1e-14 reltol=1e-4",
+        "mc": [[".param mc_mm_switch=0 mc_pr_switch=0", ".param mc_mm_switch=1 mc_pr_switch=0"]], "mc_note": "mismatch between devices only",
+    },
+    "devices": {
+        "sky130_fd_pr__nfet_01v8": _mos("nmos", "1.8 V, threshold about 0.6 V", 0.15, 0.42, "nSD", _sl("nfet_01v8")),
+        "sky130_fd_pr__pfet_01v8": _mos("pmos", "1.8 V, threshold about -1.0 V", 0.15, 0.55, "pSD", _sl("pfet_01v8")),
+        "sky130_fd_pr__nfet_g5v0d10v5": _mos("nmos", "thick oxide, up to 5 V", 0.5, 0.42, "nSD", _sl("nfet_g5v0d10v5"), thick=True),
+        "sky130_fd_pr__pfet_g5v0d10v5": _mos("pmos", "thick oxide, up to 5 V", 0.5, 0.42, "pSD", _sl("pfet_g5v0d10v5"), thick=True),
+        "sky130_fd_pr__cap_mim_m3_1": {
+            "type": "cap", "prefix": "X", "pins": ["plus", "minus"], "params": {"w": "w", "l": "l", "mult": "m"}, "lib": [f".include {_SR}cap_mim_m3_1.model.spice"], "density": 2.0, "wmin": 2.0,
+            "lvs": "X{name} {plus} {minus} {model} w={w} l={l} m={mult}", "use": "MIM capacitor, 2 fF/um2, at least 2 x 2 um",
+            "draw": {"kind": "shapes", "gap": 1.6, "shapes": [
+                {"layer": "MIM", "x": [0, "w"], "y": [0, "l"]}, {"layer": "Metal4", "x": [-0.4, "w+0.4"], "y": [-0.4, "l+0.4"]}, {"layer": "Metal4", "x": [-1.5, -0.3], "y": [0, 0.5]},
+                {"layer": "Via4", "x": [0.3, "w-0.3"], "y": [0.3, "l-0.3"], "array": {"size": 0.2, "pitch": 0.8}}, {"layer": "Metal5", "x": [0.1, "w-0.1"], "y": [0.1, "l-0.1"]}, {"layer": "Metal5", "x": [-3.4, 0.5], "y": [1.0, 1.5]}],
+                "pins": {"plus": {"layer": "Metal5", "x": [-3.4, -2.9], "y": [1.0, 1.5]}, "minus": {"layer": "Metal4", "x": [-1.5, -1.0], "y": [0, 0.5]}}}},
+        "sky130_fd_pr__res_high_po_0p69": {
+            "type": "res", "prefix": "X", "pins": ["a", "b", "bn"], "params": {"l": "l"}, "fixed": {"w": 0.69}, "ohm": 317,
+            "lib": [f".include {_SN}parasitics/sky130_fd_pr__model__parasitic__res_po.model.spice", f".include {_SR}res_high_po_0p69.model.spice", f".include {_SR}res_high_po.model.spice"],
+            "lvs": "X{name} {a} {b} {bn} {model} l={l}", "use": "poly resistor, 0.69 um wide, about 320 ohm per square plus 500 ohm at each end; the third pin is the substrate (vss)",
+            "draw": {"kind": "shapes", "gap": 1.3, "shapes": [
+                {"layer": "GatPoly", "x": [0, "w"], "y": [-2.16, "l+2.16"]}, {"layer": "ResMark", "x": [0, "w"], "y": [0, "l"]}, {"layer": "HighRes", "x": ["w/2-0.845", "w/2+0.845"], "y": [-2.4, "l+2.4"]},
+                {"layer": "pSD", "x": ["w/2-0.845", "w/2+0.845"], "y": [-2.4, "l+2.4"]}, {"layer": "PolyContact", "x": ["w/2-0.355", "w/2+0.355"], "y": [-2.26, "l+2.26"]},
+                {"layer": "Cont", "x": ["w/2-0.095", "w/2+0.095"], "y": [-2.08, -0.08]}, {"layer": "Cont", "x": ["w/2-0.095", "w/2+0.095"], "y": ["l+0.08", "l+2.08"]},
+                {"layer": "Metal1", "x": ["w/2-0.175", "w/2+0.175"], "y": [-2.16, 0]}, {"layer": "Metal1", "x": ["w/2-0.175", "w/2+0.175"], "y": ["l", "l+2.16"]}],
+                "pins": {"a": {"layer": "Metal1", "x": ["w/2-0.175", "w/2+0.175"], "y": [-1.4, -1.0]}, "b": {"layer": "Metal1", "x": ["w/2-0.175", "w/2+0.175"], "y": ["l+1.0", "l+1.4"]}}}},
+    },
+    "layout": {"generator": "rules",
+               "lef": {"Metal1": "li1", "Metal2": "met1", "Metal3": "met2", "Metal4": "met3", "Metal5": "met4"}, "layers": {"Activ": [65, 20], "Tap": [65, 44], "GatPoly": [66, 20], "Cont": [66, 44], "nSD": [93, 44], "pSD": [94, 20], "NWell": [64, 20], "ThickGateOx": [75, 20], "PolyContact": [95, 20], "Metal1": [67, 20], "Via1": [67, 44],
+                          "Metal2": [68, 20], "Via2": [68, 44], "Metal3": [69, 20], "Via3": [69, 44], "Metal4": [70, 20], "Via4": [70, 44], "Metal5": [71, 20], "MIM": [89, 44], "HighRes": [86, 20], "ResMark": [66, 13], "Metal3.pin": [69, 16], "Metal3.text": [69, 5], "Metal4.text": [70, 5],
+                          "prBoundary": [235, 4], "Metal1.pin": [67, 16]},
+               "rules": {"contact": 0.17, "contact_space": 0.19, "active_over_contact": 0.08, "gate_to_contact": 0.09, "gate_over_active": 0.2, "implant_over_active": [0.13, 0.13], "thick_over_active": 0.4, "thick_covers_well": True, "pads": {"Metal4": [0.5, 0.52]}, "m1_width": 0.17,
+                         "via": 0.17, "vias": {"Via2": 0.15, "Via3": 0.2, "Via4": 0.2}, "pad": [0.38, 0.42], "wire": 0.3, "pitch": 0.84, "stub_space": 0.64, "tap_layer": "Tap", "tap_implant_n": "nSD", "tap_first": 0.3, "tap_implant_over": 0.13, "poly_contact_mark": ["PolyContact", 0.11]}},
+    "checks": {"drc": {"tool": "magic", "rc": "/pdk/sky130A/libs.tech/magic/sky130A.magicrc", "style": "drc(full)",
+                       "skip": ["rpm.1"],       # Magic draws this implant again by itself and measures its own drawing; the KLayout deck measures the one in the file
+                       "deck": "/pdk/sky130A/libs.tech/klayout/drc/sky130A_mr.drc", "deck_args": "-rd feol=true -rd beol=true -rd offgrid=true -rd seal=false -rd floating_met=false"}, "lvs": {"tool": "netgen", "setup": "/pdk/sky130A/libs.tech/netgen/sky130A_setup.tcl"}},
+}
+
+_GN = "/pdk/gf180mcuD/libs.tech/ngspice/"
+GF180 = {
+    "id": "gf180mcuD", "name": "GlobalFoundries GF180MCU, 180 nm (open)", "builtin": True, "library": "",
+    "note": "The open GlobalFoundries 180 nm process (variant D). Models from the foundry; DRC with Magic, LVS with Netgen.", "supply": 3.3,
+    "sim": {
+        "lib": [f".include {_GN}design.ngspice", f".lib {_GN}sm141064.ngspice {{mos}}"],
+        "corners": {"tt": {"mos": "typical", "rc": "typical"}, "ss": {"mos": "ss", "rc": "ss"}, "ff": {"mos": "ff", "rc": "ff"}, "sf": {"mos": "sf", "rc": "typical"}, "fs": {"mos": "fs", "rc": "typical"}},
+        "init": ["set ngbehavior=hsa", "set noinit"], "options": ".options gmin=1e-15 abstol=1e-14 reltol=1e-4",
+        "mc": [["ngspice {mos}", "ngspice statistical"], ["design.ngspice", "design.ngspice\n.param sw_stat_global=1 sw_stat_mismatch=1"]], "mc_note": "",
+    },
+    "devices": {
+        "nfet_03v3": _mos("nmos", "3.3 V", 0.28, 0.22, "nSD", unit="u"), "pfet_03v3": _mos("pmos", "3.3 V", 0.28, 0.22, "pSD", unit="u"),
+        "nfet_06v0": _mos("nmos", "thick oxide, up to 6 V", 0.7, 0.3, "nSD", thick=True, unit="u"), "pfet_06v0": _mos("pmos", "thick oxide, up to 6 V", 0.5, 0.3, "pSD", thick=True, unit="u"),
+        "cap_mim_2f0_m4m5_noshield": {
+            "type": "cap", "prefix": "X", "pins": ["plus", "minus"], "params": {"w": "c_width", "l": "c_length", "mult": "m"}, "lib": [f".lib {_GN}sm141064.ngspice mimcap_{{rc}}"], "density": 2.0, "wmin": 5.0,
+            "lvs": "X{name} {plus} {minus} {model} c_width={w}u c_length={l}u m={mult}", "use": "MIM capacitor, 2 fF/um2, at least 5 x 5 um",
+            "draw": {"kind": "shapes", "gap": 1.8, "shapes": [
+                {"layer": "MIM", "x": [0, "w"], "y": [0, "l"]}, {"layer": "CapMark", "x": [-0.6, "w+0.6"], "y": [-0.6, "l+0.6"]}, {"layer": "CapLength", "x": [0, "w"], "y": [0, 0.1]}, {"layer": "Metal4", "x": [-0.7, "w+0.7"], "y": [-0.7, "l+0.7"]},
+                {"layer": "Metal4", "x": [-1.8, -0.6], "y": [0, 0.5]}, {"layer": "Via4", "x": [0.5, "w-0.5"], "y": [0.5, "l-0.5"], "array": {"size": 0.26, "pitch": 1.0}}, {"layer": "Metal5", "x": [0.2, "w-0.2"], "y": [0.2, "l-0.2"]}, {"layer": "Metal5", "x": [-3.9, 0.6], "y": [1.2, 1.9]}],
+                "pins": {"plus": {"layer": "Metal5", "x": [-3.9, -3.3], "y": [1.2, 1.9]}, "minus": {"layer": "Metal4", "x": [-1.8, -1.3], "y": [0, 0.5]}}}},
+        "ppolyf_u": {
+            "type": "res", "prefix": "X", "pins": ["a", "b", "bn"], "params": {"w": "r_width", "l": "r_length"}, "ohm": 315, "wmin": 0.8, "lib": [f".lib {_GN}sm141064.ngspice res_{{rc}}"],
+            "lvs": "X{name} {a} {b} {bn} {model} r_width={w}u r_length={l}u", "use": "poly resistor, about 315 ohm per square, w at least 0.8 um; the third pin is the substrate (vss)",
+            "draw": {"kind": "shapes", "gap": 1.0, "shapes": [
+                {"layer": "GatPoly", "x": [0, "w"], "y": [-0.66, "l+0.66"]}, {"layer": "SAB", "x": [-0.3, "w+0.3"], "y": [0, "l"]}, {"layer": "ResMark", "x": [0, "w"], "y": [0, "l"]}, {"layer": "pSD", "x": [-0.4, "w+0.4"], "y": [-0.96, "l+0.96"]},
+                {"layer": "Cont", "x": [0.1, "w-0.1"], "y": [-0.44, -0.22], "array": {"size": 0.22, "pitch": 0.5}}, {"layer": "Cont", "x": [0.1, "w-0.1"], "y": ["l+0.22", "l+0.44"], "array": {"size": 0.22, "pitch": 0.5}},
+                {"layer": "Metal1", "x": [0, "w"], "y": [-0.54, -0.12]}, {"layer": "Metal1", "x": [0, "w"], "y": ["l+0.12", "l+0.54"]}],
+                "pins": {"a": {"layer": "Metal1", "x": [0, "w"], "y": [-0.54, -0.12]}, "b": {"layer": "Metal1", "x": [0, "w"], "y": ["l+0.12", "l+0.54"]}}}},
+    },
+    "layout": {"generator": "rules",
+               "lef": {k: k for k in ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5")}, "layers": {"Activ": [22, 0], "GatPoly": [30, 0], "Cont": [33, 0], "nSD": [32, 0], "pSD": [31, 0], "NWell": [21, 0], "ThickGateOx": [55, 0], "Metal1": [34, 0], "Via1": [35, 0], "Metal2": [36, 0], "Via2": [38, 0], "Metal3": [42, 0], "Via3": [40, 0],
+                          "Metal4": [46, 0], "Via4": [41, 0], "Metal5": [81, 0], "MIM": [75, 0], "CapMark": [117, 5], "CapLength": [117, 10], "SAB": [49, 0], "ResMark": [110, 5], "Metal3.pin": [42, 0], "Metal3.text": [42, 10], "Metal4.text": [46, 10], "prBoundary": [0, 0], "Metal1.pin": [34, 0]},
+               "rules": {"contact": 0.22, "contact_space": 0.28, "active_over_contact": 0.08, "gate_to_contact": 0.16, "gate_over_active": 0.24, "implant_over_active": [0.24, 0.24], "thick_over_active": 0.5, "thick_covers_well": True, "thick_poly_shift": 0.2, "thick_over_poly": 0.42, "m1_width": 0.34, "via": 0.26, "pad": [0.38, 0.42], "wire": 0.3,
+                         "pitch": 0.84, "stub_space": 0.7, "tap_implant_n": "nSD", "tap_first": 0.3, "tap_implant_over": 0.16}},
+    "checks": {"drc": {"tool": "magic", "rc": "/pdk/gf180mcuD/libs.tech/magic/gf180mcuD.magicrc", "style": "drc(full)",
+                       "deck": "/pdk/gf180mcuD/libs.tech/klayout/tech/drc/gf180mcu.drc", "deck_args": "-rd feol=true -rd beol=true -rd offgrid=true -rd conn_drc=true -rd metal_level=5LM -rd metal_top=11K -rd mim_option=B -rd variant=D"}, "lvs": {"tool": "netgen", "setup": "/pdk/gf180mcuD/libs.tech/netgen/gf180mcuD_setup.tcl"}},
+}
+IHP["library"] = "SG13_dev"
+for _n, _l, _w in (("sg13_lv_nmos", 0.13, 0.15), ("sg13_lv_pmos", 0.13, 0.15), ("sg13_hv_nmos", 0.45, 0.3), ("sg13_hv_pmos", 0.45, 0.3)):
+    IHP["devices"][_n].update(lmin=_l, wmin=_w)
+IHP["devices"]["cap_cmim"].update(density=1.5, wmin=1.14)
+for _n, _o in (("rhigh", 1360), ("rppd", 260), ("rsil", 7)):
+    IHP["devices"][_n].update(ohm=_o, wmin=0.5)
+BUILTIN = {q["id"]: q for q in (IHP, SKY130, GF180)}
+
+
+def for_circuit(p, netlist):
+    """the profile with the model files of the devices this netlist uses, and nothing else (a SkyWater transistor type is a megabyte)"""
+    words, extra = set(re.findall(r"[a-z_][\w.]*", str(netlist).lower())), []
+    for n, d in (p.get("devices") or {}).items():
+        if n in words and isinstance(d, dict):
+            extra += [l for l in d.get("lib") or [] if l not in extra]
+    return dict(p, sim=dict(p["sim"], lib=list(p["sim"].get("lib") or []) + extra)) if extra else p
+
+
 # what a new private profile starts from: every value here is a placeholder to be replaced from the process' own documents
 TEMPLATE = {
     "id": "my-process", "name": "My process (private)",
@@ -115,7 +231,7 @@ def problems(p):
 
 def load(data):
     """every usable profile: {id: profile}; the built-in one first. Private profiles are read from <data>/chip/processes/*.json"""
-    out = {IHP["id"]: IHP}
+    out = dict(BUILTIN)
     d = folder(data)
     for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
         if not n.lower().endswith(".json") or n.lower().endswith(".template.json"):
@@ -128,8 +244,8 @@ def load(data):
             continue
         bad = problems(p)
         pid = str(p.get("id") or "?" + n) if isinstance(p, dict) else "?" + n
-        if pid == IHP["id"]:
-            bad.append("this id belongs to the built-in process")
+        if pid in BUILTIN:
+            bad.append("this id belongs to a built-in process")
             pid = "?" + n
         q = dict(p if isinstance(p, dict) else {}, id=pid, file=os.path.join(d, n), private=True)
         if bad:
@@ -152,10 +268,10 @@ def get(data, pid):
 def public(p):
     """what the page and the assistant are told about a process (no paths, no rule values)"""
     return {"id": p["id"], "name": p.get("name") or p["id"], "note": p.get("note") or "", "private": bool(p.get("private")), "broken": p.get("broken") or [],
-            "supply": p.get("supply"), "corners": list(((p.get("sim") or {}).get("corners") or {}).keys()),
+            "supply": p.get("supply"), "library": p.get("library") or "", "corners": list(((p.get("sim") or {}).get("corners") or {}).keys()),
             "layout": bool((p.get("layout") or {}).get("generator")), "drc": ((p.get("checks") or {}).get("drc") or {}).get("tool") or "", "lvs": ((p.get("checks") or {}).get("lvs") or {}).get("tool") or "",
             "devices": [{"name": n, "type": d.get("type"), "thick": bool(d.get("thick")), "prefix": str(d.get("prefix") or "X").upper(), "pins": d.get("pins") or [],
-                         "params": d.get("params") or {}, "use": d.get("use") or "", "drawn": bool(d.get("pcell") or d.get("draw"))} for n, d in (p.get("devices") or {}).items() if isinstance(d, dict)]}
+                         "params": d.get("params") or {}, "limits": {k: d[k] for k in ("lmin", "wmin", "density", "ohm", "widths", "fixed") if k in d}, "use": d.get("use") or "", "drawn": bool(d.get("pcell") or d.get("draw"))} for n, d in (p.get("devices") or {}).items() if isinstance(d, dict)]}
 
 
 def write_template(data):

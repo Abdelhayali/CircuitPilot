@@ -27,7 +27,7 @@ const ChipTape = (() => {
     for (const p of o.pads || []) real[p.inst] = p;
     const exact = !!(o.pads && o.pads.length);
     for (const side of ['south', 'east', 'north', 'west']) {        // without a build: spread evenly between the corners
-      const l = ch.pads[side], E = 105, len = side === 'south' || side === 'north' ? W : H, C0 = 320, step = (len - 2 * C0) / l.length;
+      const l = ch.pads[side], E = ch.bondAt || 105, len = side === 'south' || side === 'north' ? W : H, C0 = 320, step = (len - 2 * C0) / l.length;
       l.forEach((inst, i) => {
         const q = C0 + step * (i + 0.5), g = side === 'south' ? { x: q, y: E } : side === 'north' ? { x: q, y: H - E } : side === 'west' ? { x: E, y: q } : { x: W - E, y: q };
         at[inst] = Object.assign({}, real[inst] || g, { side });
@@ -59,7 +59,7 @@ const ChipTape = (() => {
     }
     if (gap < 80) problems.push(`Bond pads are ${f(gap, 0)} µm apart, closer than 80 µm.`);
     if (Math.max(W, H) / 1000 > ep - 0.1) problems.push(`The die (${f(W / 1000)} × ${f(H / 1000)} mm) does not fit on the exposed pad (${f(ep)} mm).`);
-    return { pin, wires, die: [W, H], ep, body, k, exact, problems, pitch: isFinite(gap) ? f(gap, 1) : null, longest: Math.max(...wires.map(w => w.len)), shortest: Math.min(...wires.map(w => w.len)) };
+    return { pin, wires, padSize: ch.padSize || PAD, die: [W, H], ep, body, k, exact, problems, pitch: isFinite(gap) ? f(gap, 1) : null, longest: Math.max(...wires.map(w => w.len)), shortest: Math.min(...wires.map(w => w.len)) };
   }
   const COL = { power: '#b91c1c', ground: '#374151', in: '#1d4ed8', out: '#047857', analog: '#b45309', nc: '#9ca3af' };
   function bondSvg(b) {
@@ -74,7 +74,7 @@ const ChipTape = (() => {
       if (s === 0 || s === 2) out.push(`<text x="${s ? X(half) + 6 : X(-half) - 6}" y="${Y(s ? -q : q) + 4}" text-anchor="${s ? 'start' : 'end'}" font-size="12" fill="${c}">${t}</text>`);
       else out.push(`<text transform="translate(${X(s === 1 ? -q : q) + 4},${s === 1 ? Y(-half) + 6 : Y(half) - 6}) rotate(-90)" text-anchor="${s === 1 ? 'end' : 'start'}" font-size="12" fill="${c}">${t}</text>`);
     });
-    const pz = Math.max(4, PAD / 1000 * Z);
+    const pz = Math.max(4, (b.padSize || PAD) / 1000 * Z);
     for (const q of b.wires) out.push(`<rect x="${f(X(q.from[0]) - pz / 2)}" y="${f(Y(q.from[1]) - pz / 2)}" width="${f(pz)}" height="${f(pz)}" fill="#fff" stroke="${COL[q.kind]}"/>`,
       `<path d="M${X(q.from[0])} ${Y(q.from[1])}L${X(q.to[0])} ${Y(q.to[1])}" stroke="${COL[q.kind]}" stroke-width="1.6" fill="none"><title>wire ${q.n}: ${esc(q.pad)} to pin ${q.pin}, ${f(q.len)} mm</title></path>`);
     out.push(`<circle cx="${X(-half) + 14}" cy="${Y(half) + 14}" r="5" fill="${ink}"/>`, `<text x="${X(0)}" y="${Y(0) - 2}" text-anchor="middle" font-size="15" font-weight="600" fill="#1e3a8a">${esc(b.pin.name)}</text>`, `<text x="${X(0)}" y="${Y(0) + 14}" text-anchor="middle" font-size="11" fill="#1e3a8a">${f(w, 3)} × ${f(h, 3)} mm</text>`);
@@ -113,7 +113,7 @@ ${b.problems.map(p => `<div class="note bad">${esc(p)}</div>`).join('')}
       if (s.xor != null) chk('Two layout writers give the same chip (XOR)', s.xor);
       if (s.clocked) { chk('Setup timing, all corners', s.setupViol); chk('Hold timing, all corners', s.holdViol); }
       if (s.slew != null) add('Layout checks', 'Slow edges (slew limit)', s.slew ? 'open' : 'ok', s.slew ? `${s.slew} pins are over the limit.` : '');
-      const ring = /seal-?ring/i.test(steps), fill = /klayout-filler/i.test(steps);
+      const ring = /seal-?ring/i.test(steps), fill = /klayout-filler/i.test(steps) && !((job && job.skipped) || []).includes('Filler');
       add('Layout checks', 'Seal ring', ring ? 'ok' : 'bad', ring ? '' : 'The build has no seal ring step.'); add('Layout checks', 'Metal fill', fill ? 'ok' : 'open', fill ? '' : 'The build has no fill step.');
     }
     const names = CB().analogParts(cfg, {}).map(x => x.name), have = Object.fromEntries((o.blocks || []).map(b => [b.name, b])), a = o.analog || cfg.analog || {}, open = AN() ? (AN().check(a.netlist || '', true) || {}).top : '', G = 'Analog blocks';
@@ -170,14 +170,15 @@ ${b.problems.map(p => `<div class="note bad">${esc(p)}</div>`).join('')}
     const steps = [], add = (key, group, what, how, sim, min, max, unit) => steps.push({ key, group, what, how, sim: sim ?? null, min: min ?? null, max: max ?? null, unit: unit || '' });
     const s = o.job && o.job.metrics ? CP().summary(o.job.metrics, o.job) : {}, A = AN(), a = o.analog || cfg.analog || {}, v = o.vectors, p = s.power != null ? s.power * 1e3 : null;
     add('short_core', 'Before power', 'Resistance VDD to GND', 'Multimeter, board without supply. A few ohms means a short: stop.', null, 100, null, 'Ω');
-    add('short_io', 'Before power', 'Resistance IOVDD to GND', 'Multimeter, board without supply', null, 100, null, 'Ω');
-    add('v_core', 'First power', 'Core supply VDD', 'Bench supply at 3.3 V with a limit of 20 mA. Measure at the capacitor of the VDD pin.', 1.2, 1.08, 1.32, 'V');
-    add('v_io', 'First power', 'Supply of the pins IOVDD', 'Measure at the capacitor of the IOVDD pin', 3.3, 3.0, 3.6, 'V');
+    const V = pin.vcore || 1.2, two = V !== 3.3;
+    if (two) add('short_io', 'Before power', 'Resistance IOVDD to GND', 'Multimeter, board without supply', null, 100, null, 'Ω');
+    add('v_core', 'First power', 'Core supply VDD', 'Bench supply at 3.3 V with a limit of 20 mA. Measure at the capacitor of the VDD pin.', V, f(V * 0.9, 2), f(V * 1.1, 2), 'V');
+    if (two) add('v_io', 'First power', 'Supply of the pins IOVDD', 'Measure at the capacitor of the IOVDD pin', 3.3, 3.0, 3.6, 'V');
     add('i_reset', 'First power', 'Current without a clock', 'In the supply line, the chip held in reset', null, null, p != null ? f(Math.max(2, p * 3), 1) : 5, 'mA');
     if (v) add('logic', 'Logic', `The testbench on the real chip, ${v.rows.length} clocks`, 'Load the sketch and send t. It plays the inputs of the testbench, compares every output and prints the number of differences.', 0, null, 0, 'errors');
     else if (pin.pins.some(q => q.kind === 'out')) add('logic', 'Logic', 'Outputs after reset', 'Load the sketch and compare the outputs with the simulation', null, null, null, '');
     if (cfg.clock) add('fmax', 'Logic', 'Fastest clock that still works', 'Signal generator at the clock pin. Raise it until an output goes wrong.', s.fmax ? f(s.fmax, 1) : null, +cfg.period > 0 ? f(1000 / cfg.period, 3) : null, null, 'MHz');
-    if (p != null) add('p_run', 'Logic', 'Power of the logic at the design clock', 'Current of the core supply times 1.2 V', f(p, 3), null, f(p * 2, 3), 'mW');
+    if (p != null) add('p_run', 'Logic', 'Power of the logic at the design clock', `Current of the core supply times ${V} V`, f(p, 3), null, f(p * 2, 3), 'mW');
     const names = CB().analogParts(cfg, {}).map(x => x.name), top = A ? (A.check(a.netlist || '', true) || {}).top : '';
     for (const n of names) {
       if (n === top && a.last) for (const r of a.last.rows || []) { if (r.pass != null) add('a_' + r.key, 'Analog: ' + top, r.label, HOW[r.key] || 'As in the test of the same name in ChipPilot', r.value, r.min, r.max, r.unit); }

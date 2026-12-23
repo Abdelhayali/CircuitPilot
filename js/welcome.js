@@ -8,7 +8,7 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
-    { v: '2026.12.24', date: '2026-12-24', items: [
+    { v: '2026.12.23.2', date: '2026-12-23', items: [
       '▣ ChipPilot, simulate after layout: the wires of the layout are measured and the tests run again with them. How to use: Analog → Make the layout → Simulate with the wiring.',
       '▣ ChipPilot, corners and yield: Corners runs your tests at slow and fast devices, hot and cold, low and high supply. Monte Carlo varies every device at random and gives the yield.',
       '▣ ChipPilot, to the foundry and back: a bonding diagram for the package, a list of what is still missing before tape-out, and a test plan with a test program for a Raspberry Pi Pico or ESP32. Type in what you measure and it goes into the datasheet. How to use: Build → Full chip, then the card “To the foundry and back”.',

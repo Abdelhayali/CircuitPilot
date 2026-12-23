@@ -397,6 +397,9 @@ Checked:
   rule (CUP.3, slots in the metal under a bond pad) and all lie on the foundry's own bond pads; ChipPilot reports them as such.
 - Full chip on SkyWater 130 nm (the counter, 19 pads): DRC 0, LVS and antenna clean. The supply pads join their bond metal
   and their rail inside the cell; the comparison takes these joins from the foundry's own netlist of the pads.
+- Full chip with an analog block on both (the counter and the library amplifier in one chip): LVS, antenna, density, timing and
+  routing are clean. SkyWater has DRC 0. GlobalFoundries has 522 flags, all of the same rule CUP.3 on the foundry's 18 bond pads.
+- Every built-in device of SkyWater and GlobalFoundries was simulated at five corners.
 - Verilog testbenches pass on the chips above.
 
 Not yet:

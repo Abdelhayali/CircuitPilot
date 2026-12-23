@@ -483,6 +483,8 @@ def joined(r):
             if parts[i][0] == m[0] or any(hit(parts[i][1], (v[0], v[1], v[0], v[1])) and hit(m[1], (v[0], v[1], v[0], v[1])) for v in r["vias"]): seen.add(j); todo.append(j)
     return len(seen) == len(parts)
 ok(joined(pl["vdd"]) and joined(pl["gnd"]), "every net is one piece from the pad to all its pins")
+apart = lambda r: all(abs(p[0] - q[0]) >= (p[2] + q[2]) / 2 - 1e-9 or abs(p[1] - q[1]) >= (p[3] + q[3]) / 2 - 1e-9 for k, p in enumerate(r["vias"]) for q in r["vias"][k + 1:])
+ok(all(apart(r) for r in pl.values()) and D.cuts(2)[0] == 3 and D.cuts(2)[1] >= 0.15, "no two via arrays of a net lie on each other, also not at a pin")
 # the via stacks of the power grid: a column of them on both layers from top to bottom of the core; only the ring gap (y under 100) is free
 col = [(l, (590.0, float(y), 592.2, y + 0.44)) for l in (0, 1) for y in range(100, 800, 4)]
 far = {"sig": {"pads": [((726, 620, 751, 620.3), "S")], "pins": [((310, 299, 310.3, 300), "N", "amp")]}}

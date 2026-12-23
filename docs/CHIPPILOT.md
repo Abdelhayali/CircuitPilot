@@ -327,8 +327,9 @@ Not yet:
 - Analog and Verilog simulated together use typical gate delays, not the delays of the finished layout.
 - Analog blocks take their supply through signal wires from analog pads, or through the wide wire of a direct pin; a
   proper analog supply network is still to come.
-- Direct pins: on the ECG-to-UART example with two direct supply pins, the power grid, the wide wires and the placement
-  went through. DRC and LVS of a chip with direct pins are not confirmed yet.
+- Direct pins: on the ECG-to-UART example with two direct supply pins, routing, LVS, antenna, density and timing are
+  clean. The DRC run flagged one via of a wide wire (two via arrays on each other at a pin). The cause is fixed; the
+  repeat of that run is still to come.
 - Routing a full chip with more than ten thousand cells can take more than an hour.
 - Gates that connect only to capacitors can raise antenna flags inside some blocks; protection diodes are not yet
   added for you.

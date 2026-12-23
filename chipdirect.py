@@ -18,7 +18,7 @@ import sys
 LOW, HIGH, VIA = "Metal3", "Metal4", "Via3"
 GRID, CLEAR = 2.0, 1.0              # um: routing grid, distance of a wire to everything else
 APART = 0.6                         # um: the least distance between the fixed pieces at two pins (the widest spacing rule of these layers)
-CUT, GAP, ENC = 0.19, 0.32, 0.1     # um: Via3 cut, distance between cuts, metal around them
+CUT, GAP, ENC = 0.19, 0.32, 0.15    # um: Via3 cut, distance between cuts, metal around them (two arrays on neighbouring grid points stay 0.3 um apart)
 MAXW, MINW = 10.0, 2.0
 SHEET = 0.088                       # ohm per square of Metal3 and Metal4 (IHP SG13G2, typical)
 
@@ -95,12 +95,12 @@ def path(blocked, starts, goal, via=15, bend=3):
 
 
 def boxes(way, field, w):
-    """the metal of a way: {layer: [box]} and the middles of its vias"""
+    """the metal of a way: [(layer, box)] and the grid points of its vias"""
     metal, vias, k = [], [], 0
     while k < len(way) - 1:
         l, i, j = way[k]
         if way[k + 1][0] != l:
-            vias.append(field.pos(i, j))
+            vias.append((i, j))
             k += 1
             continue
         m, di, dj = k + 1, way[k + 1][1] - i, way[k + 1][2] - j
@@ -190,6 +190,7 @@ def plan(area, solid, nets, low=(), shapes=()):
             for _k, node, _b, _s in l:          # the ends themselves are on free ground
                 blocked[node[0]][node[2]][node[1]] = 0
             have, metal, vias, length, ok = [l[0][1]], [m for ms, _v, _c in parts for m in ms], [v for _m, vs, _c in parts for v in vs], 0, True
+            at_pin = {e[1][1:] for e in l if e[0] == "pin"}
             for _k, node, _b, _s in sorted(l[1:], key=lambda e: abs(e[1][1] - l[0][1][1]) + abs(e[1][2] - l[0][1][2])):
                 way = path(blocked, have, node)
                 if not way:
@@ -198,7 +199,9 @@ def plan(area, solid, nets, low=(), shapes=()):
                     break
                 m, v = boxes(way, f, w)
                 metal += m
-                vias += [(x, y, w, w) for x, y in v]
+                # no second via at a pin of a block: its own pieces join the two layers there already, and two arrays of cuts
+                # a fraction of a micrometre apart break the rule for the size of a cut
+                vias += [f.pos(i, j) + (w, w) for i, j in v if (i, j) not in at_pin]
                 length += (len(way) - 1) * GRID
                 have += way
             if ok:

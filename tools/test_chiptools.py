@@ -576,6 +576,40 @@ try:
 finally:
     c.subprocess.run = real
 
+# every file of one design as a zip
+import base64
+import io
+import json
+import zipfile
+def put(p, t="x"):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(t)
+def unzip(r):
+    z = zipfile.ZipFile(io.BytesIO(base64.b64decode(r["b64"])))
+    ok(z.testzip() is None, "the zip is sound")
+    return {n: z.read(n).decode() for n in z.namelist()}
+jid = "20260101-000000"
+J = os.path.join(c.RUNS, jid)
+for n, t in {"job.json": json.dumps({"top": "cnt", "state": "done"}), "log.txt": "log", "config.json": '{"MACROS": {"amp": {"gds": ["/blocks/amp/amp.gds"]}}}', "src/cnt.v": "module cnt;", "runs/run/final/gds/cnt.gds": "G", "runs/run/final/klayout_gds/cnt.klayout.gds": "K",
+             "runs/run/final/lef/cnt.lef": "L", "runs/run/final/def/cnt.def": "D", "runs/run/final/nl/cnt.nl.v": "N", "runs/run/final/pnl/cnt.pnl.v": "P", "runs/run/final/spice/cnt.spice": "S", "runs/run/final/lib/nom_tt/cnt__nom_tt.lib": "T", "runs/run/final/spef/nom/cnt.nom.spef": "E",
+             "runs/run/final/metrics.json": "{}", "runs/run/70-netgen-lvs/reports/lvs.netgen.rpt": "match"}.items():
+    put(os.path.join(J, n), t)
+for n, t in {"amp.gds": "AG", "amp.lef": "AL", "amp.cdl": "AC", "amp.sp": "AS", "result.json": json.dumps({"clean": True, "pins": ["inp", "out"], "digital": {"out": "output"}})}.items():
+    put(os.path.join(c.BLOCKS, "amp", n), t)
+r = c.api("export_all", {"id": jid, "extra": {"testbench/cnt_tb.v": "tb", "../evil.v": "no", "C:/x": "no"}})
+z = unzip(r)
+want = ["gds/cnt.gds", "lef/cnt.lef", "def/cnt.def", "netlist/cnt.nl.v", "netlist/cnt.pnl.v", "netlist/cnt.spice", "verilog/cnt.v", "timing/cnt__nom_tt.lib", "timing/cnt.nom.spef", "reports/lvs.netgen.rpt", "reports/build.log", "testbench/cnt_tb.v", "blocks/amp/gds/amp.gds", "README.txt"]
+ok(all("cnt/" + w in z for w in want), "a build: every kind of file: " + str([w for w in want if "cnt/" + w not in z]))
+ok(z["cnt/gds/cnt.gds"] == "G" and not any("klayout" in n for n in z), "the GDS once")
+ok(not any(".." in n or ":" in n or "evil" in n for n in z), "no file outside the folder")
+r = c.api("export_all", {"block": "amp"})
+z = unzip(r)
+ok(r["name"] == "amp-all-files.zip" and z["amp/netlist/amp.cdl"] == "AC" and z["amp/netlist/amp.sp"] == "AS" and z["amp/lef/amp.lef"] == "AL", "a block: GDS, LEF, netlists")
+ok("inout wire inp, output wire out" in z["amp/verilog/amp.v"], "a block: Verilog with its pins")
+for bad in ({"block": "../amp"}, {"block": "none"}, {"id": "../x"}, {"id": "20250101-000000"}):
+    refuses(lambda: c.api("export_all", bad), "", "export of " + str(bad))
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

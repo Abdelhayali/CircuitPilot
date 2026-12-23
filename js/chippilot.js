@@ -301,6 +301,11 @@ endmodule
 `;
   }
 
+  // every file of one design as a zip: { id } a build, { block } a finished analog block
+  async function allFiles(api, body) {
+    try { return await api('export_all', body); } catch (e) { if (/unknown chip-tools action/.test(e.message)) throw new Error('The CircuitPilot app on this PC is too old for this download: update it first.'); throw e; }
+  }
+
   // ---------- reading the Verilog (enough to name the top module and its clock) ----------
   const strip = t => String(t || '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
   function modules(files) {
@@ -458,7 +463,9 @@ set_timing_derate -early [expr 1 - [expr $::env(TIME_DERATING_CONSTRAINT) / 100]
 set_timing_derate -late [expr 1 + [expr $::env(TIME_DERATING_CONSTRAINT) / 100]]
 ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
 `;
+    const outside = d => Object.entries(groups).filter(([n, g]) => g[0].dir === d && n !== o.clock).map(([n, g]) => n + '_PAD' + (g[0].bit === null ? '' : '[*]'));
     return { errors, top: 'chip_top', verilog, sdc, pads, die: [side, side], core, list, signals: sig.length, analog: sig.filter(s => s.kind === 'analog').length, supplies: power.length, drive, lib: P.lib, bond: P.bond, padSize: P.padSize || 70, bondAt: P.bondAt || 105,
+      rails: { nets, pins: [...P.power, ...Object.values(P.own || {})] }, direct: sig.some(s => s.direct), io: { inputs: outside('input'), outputs: outside('output') },      // for the export to Genus and Innovus
       clockPort: o.clock ? o.clock + '_PAD' : '', clockNet: o.clock ? `pad_${o.clock}/${P.pin.toCore}` : '' };
   }
 
@@ -789,7 +796,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (isPdk) { if (cfg.kind === 'chip' && !PADS[id]) { cfg.kind = 'core'; $('#cpKind').value = 'core'; P.toast(`${PDK_NAMES[id]} has no pad ring here yet: the build is a core block.`, 7000); } cfg.pdk = id; } else if (id === 'own') cfg.pdk = 'own';
       cfg.pdkSet = true; const old = (cfg.blocks || []).filter(b => b.process && b.process !== id); if (old.length) { cfg.blocks = cfg.blocks.filter(b => !old.includes(b)); if (!quiet) P.toast(`${old.map(b => b.name).join(', ')}: this layout belongs to another process and was taken out. Draw it again in Analog.`, 9000); drawBlocks(); }
       cfg.analog = cfg.analog || {}; if (id !== 'own') { if (analogUi) analogUi.setProcess(id, before); else if (before !== id) { cfg.analog.from = cfg.analog.from || before; cfg.analog.process = id; } }
-      if ($('#cpPdk')) $('#cpPdk').value = cfg.pdk; save(); drawChooser(); drawDesign();
+      if ($('#cpPdk')) $('#cpPdk').value = cfg.pdk; save(); drawChooser(); drawDesign(); drawCadence();
     }
     function drawChooser() {
       for (const b of root.querySelectorAll('.cp-proc')) b.innerHTML = `<div class="card" style="padding:8px 10px;display:flex;align-items:center;gap:8px"><div style="flex:1;min-width:0"><div class="small muted">Process${chosen() ? '' : ' · not chosen yet'}</div><b>${esc(procName(cfg.analog && cfg.mode === 'analog' && cfg.analog.process || cfg.pdk))}</b></div><button class="small" data-cpchoose="open">Change</button></div>`;
@@ -841,6 +848,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="cpBuild" class="primary">Build GDS</button><button id="cpSynth" title="Stops after synthesis: checks the Verilog and counts the cells in under a minute">Check only</button><button id="cpCancel" class="hidden">Cancel</button></div>
         <div class="note">Experimental. A build takes a few minutes for a small design. The first one also downloads the process files.</div>
       </div>
+      <details class="card" id="cpCad"><summary style="cursor:pointer"><b class="small" style="text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Cadence Genus and Innovus</b></summary><div id="cpCadBody"></div></details>
       <div class="card"><h3>Earlier builds</h3><div id="cpRuns" class="note">None yet.</div></div>
       <div id="cpLink"></div>
       <div class="card"><h3>Layout viewer</h3><button id="cpGds">Open a GDS file…</button><input id="cpGdsFile" type="file" accept=".gds,.gds2,.gdsii" class="hidden"><div class="note">Shows any GDS file from this computer. Nothing is uploaded.</div></div>
@@ -949,6 +957,25 @@ Do not claim that something passed unless the tool's result says so. If a result
       let done = false; setTimeout(() => { if (!done) P.toast('Getting the files of this process (once, a few minutes). You can keep working; the first simulation waits for them.', 12000); }, 4000);
       try { await api('process_files', { process: id }); done = true; } catch (e) { done = true; P.toast(e.message, 12000); }
     }
+    // ---------- export to Cadence Genus and Innovus (chipcadence.js) ----------
+    const kitStore = 'cp.chip.cadence', kit = () => { try { return JSON.parse(localStorage.getItem(kitStore)) || {}; } catch (e) { return {}; } }, ownKit = () => cfg.pdk === 'own' || !!cfg.cadOwn;
+    function drawCadence() {
+      const k = kit(), esc2 = v => esc(v == null ? '' : v);
+      $('#cpCadBody').innerHTML = `<div class="note" style="margin-top:8px">Your design as scripts for Genus (synthesis) and Innovus (place and route). They run on a machine with these tools and a Cadence licence, not here.</div>
+        <label class="small" style="display:block;margin:8px 0"><input type="checkbox" id="cpCadOwn"${ownKit() ? ' checked' : ''}${cfg.pdk === 'own' ? ' disabled' : ''}> Use my own PDK (for example TSMC)</label>
+        ${ownKit() ? `<div class="note">Paths as they are on that machine. They stay in this browser and are not saved with the project. Several entries: put a space between them.</div>${ChipCadence.FIELDS.map(([id, label, ex, must]) => `<div class="field"><label>${esc(label)}${must ? '' : ' <span class="muted">(optional)</span>'}</label><input data-cadkit="${id}" placeholder="${esc(ex)}" value="${esc2(k[id])}" spellcheck="false"></div>`).join('')}` : `<div class="note">Process files of ${esc(PDK_NAMES[cfg.pdk] || cfg.pdk)} are filled in.</div>`}
+        <button id="cpCadGo">Export for Genus and Innovus</button><div class="note" id="cpCadNote"></div>`;
+    }
+    async function exportCadence() {
+      const btn = $('#cpCadGo'), note = $('#cpCadNote'); btn.disabled = true;
+      try {
+        if (cur && $('#cpCode') && cfg.files[cur] != null && !$('#cpCode').classList.contains('hidden')) cfg.files[cur] = $('#cpCode').value;
+        const get = async (name, kind) => Uint8Array.from(atob((await api('layout_file', { name, kind })).data), c => c.charCodeAt(0));
+        const r = await ChipCadence.design(cfg, { designOnly, modules, check, makeChip, macros, blockDie }, { kit: ownKit() ? kit() : null, get });
+        const f = Object.fromEntries(r.files.map(q => [r.top + '-cadence/' + q.name, q.bytes || q.text])), u = URL.createObjectURL(new Blob([makeZip(f)], { type: 'application/zip' })), l = document.createElement('a'); l.href = u; l.download = r.top + '-cadence.zip'; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000);
+        note.innerHTML = `Exported ${r.files.length} files. Start with README.txt.<br>Good to know:<br>${r.notes.map(x => '• ' + esc(x)).join('<br>')}`;
+      } catch (e) { note.textContent = e.message; } finally { btn.disabled = false; }
+    }
     function drawSetup() {
       const box = $('#cpSetup');
       if (!st) { box.innerHTML = ''; return; }
@@ -1028,7 +1055,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         ${directRows(job)}
         ${cellRows.length ? `<details style="margin-top:8px"${job.to ? ' open' : ''}><summary class="small muted">Cells used (${cellRows.reduce((n, c) => n + c[1], 0)} from synthesis, ${cellRows.length} kinds)</summary><table class="pt" style="max-width:420px"><tr><th>Cell</th><th>What it is</th><th class="num">Count</th></tr>${cellRows.map(c => `<tr><td><code>${esc(c[0])}</code></td><td class="muted">${esc(cellKind(c[0]))}</td><td class="num">${c[1]}</td></tr>`).join('')}</table></details>` : ''}
         ${(job.warnings || []).length ? `<details style="margin-top:6px"><summary class="small muted">${job.warnings.length} warnings from the flow</summary><pre class="small" style="max-height:200px;overflow:auto;white-space:pre-wrap">${esc(job.warnings.join('\n'))}</pre></details>` : ''}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px">${has('gds') ? '<button class="primary" data-get="gds">Download GDS</button>' : ''}${has('netlist') ? '<button data-get="netlist">Gate netlist (.v)</button>' : ''}${has('def') ? '<button data-get="def">DEF</button>' : ''}<button data-get="metrics">All figures (.json)</button><button data-get="log">Log</button><button data-get="config">LibreLane config</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px">${has('gds') ? '<button class="primary" data-get="gds">Download GDS</button>' : ''}${has('netlist') ? '<button data-get="netlist">Gate netlist (.v)</button>' : ''}${has('def') ? '<button data-get="def">DEF</button>' : ''}<button data-get="all" title="One zip: GDS, LEF, DEF, netlists, SPICE, Verilog, timing files, reports">All files (.zip)</button><button data-get="metrics">All figures (.json)</button><button data-get="log">Log</button><button data-get="config">LibreLane config</button></div>
         ${has('gds') ? `<div style="margin:6px 0"><button data-gdsview="1">Open the layout viewer</button> <span class="note">pan, zoom and switch layers</span></div><div id="cpView"></div>` : ''}
         ${has('png') ? `<div id="cpPng" class="note">Loading the layout picture…</div>` : ''}
         <details style="margin-top:8px"><summary class="small muted">Log (last lines)</summary><pre class="small" style="max-height:260px;overflow:auto;white-space:pre-wrap">${esc(job.log || '')}</pre></details>
@@ -1178,7 +1205,8 @@ Do not claim that something passed unless the tool's result says so. If a result
     }
     async function get(kind) {
       try {
-        const f = await api('file', { id: job.id, kind }), a = b64bytes(f.b64);
+        let f; if (kind === 'all') { const mine = job.top === cfg.top || job.full, src = designOnly(cfg.files), tb = {}; if (mine) for (const [n, t] of Object.entries(cfg.files)) if (!(n in src)) tb['testbench/' + n] = t; f = await allFiles(api, { id: job.id, extra: tb }); } else f = await api('file', { id: job.id, kind });
+        const a = b64bytes(f.b64);
         const name = kind === 'log' ? job.top + '-build.log' : kind === 'config' ? job.top + '-librelane.json' : kind === 'metrics' ? job.top + '-metrics.json' : f.name;
         if (window.PCBgoAndroid && PCBgoAndroid.save) { PCBgoAndroid.save(name, 'application/octet-stream', f.b64); return; }
         const url = URL.createObjectURL(new Blob([a], { type: 'application/octet-stream' })), l = document.createElement('a');
@@ -1246,13 +1274,16 @@ Do not claim that something passed unless the tool's result says so. If a result
       e.preventDefault(); const a = e.target, s = a.selectionStart; a.setRangeText('    ', s, a.selectionEnd, 'end'); a.dispatchEvent(new Event('input'));
     });
     $('#cpAsk').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#cpSend').click(); } });
+    drawCadence();
+    $('#cpCad').addEventListener('change', e => { const t = e.target; if (t.id === 'cpCadOwn') { cfg.cadOwn = t.checked; save(); drawCadence(); } else if (t.dataset.cadkit) { const k = kit(); k[t.dataset.cadkit] = t.value.trim(); try { localStorage.setItem(kitStore, JSON.stringify(k)); } catch (er) { P.toast('This browser does not keep the entries.', 5000); } } });
+    $('#cpCad').addEventListener('click', e => { if (e.target.id === 'cpCadGo') exportCadence(); });
     drawChooser(); drawTabs(); drawDesign(); drawChat(); refresh().then(drawChooser); if (typeof ChipLink !== 'undefined') ChipLink.hostCard($('#cpLink'), P);
     if (cfg.mode === 'analog') setMode('analog');
     if (!chosen() && innerWidth < 900) setTimeout(() => { const q = [...root.querySelectorAll('[data-chooser]')].find(x => x.offsetParent); if (q) q.scrollIntoView({ block: 'start' }); }, 400);      // on a phone the choice is below the settings
     return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
-  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES, DLIB, libBlock, libText };
+  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, allFiles, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES, DLIB, libBlock, libText };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS, analog SPICE (experimental)',
   long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks. Analog: simulate and size a SPICE netlist with the foundry models of the IHP 130 nm process.', open: ChipPilot.open });

@@ -8,6 +8,10 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.23.5', date: '2026-12-23', items: [
+      '▣ ChipPilot, all files of a design in one zip: GDS, LEF, DEF, netlists, SPICE, Verilog, timing files, picture and reports. How to use: press All files (.zip) under a finished build, or under a finished analog layout.',
+      '▣ ChipPilot, export for Cadence Genus and Innovus: your logic, or the full chip with its pads, as ready scripts for synthesis and for place and route. The open processes are filled in; for your own PDK you type the paths once and they stay in your browser. How to use: Tools → ChipPilot, card Cadence Genus and Innovus. You need these tools and a licence; the scripts were not yet run in the real tools.',
+    ]},
     { v: '2026.12.23.4', date: '2026-12-23', items: [
       '▣ ChipPilot, choose the process first: SkyWater 130 nm, GlobalFoundries 180 nm or IHP 130 nm. The library, the simulation, the analog layout, the logic, the pads and the seal ring then all follow it. How to use: Tools → ChipPilot, pick a process on the first card; Change moves the circuit to another one.',
       '▣ ChipPilot, two more processes: SkyWater 130 nm and GlobalFoundries 180 nm (both open) can now simulate, draw and check analog blocks. A block moved to another process needs Auto-size, because its transistors behave differently there.',

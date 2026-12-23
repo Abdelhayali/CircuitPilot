@@ -782,7 +782,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         ${wiresHtml()}
         ${lay.lvs && !lay.lvs.match ? `<details class="small" style="margin:4px 0"><summary>What the LVS extracted from the layout</summary><pre style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc((lay.lvs.log || '') + '\n' + (lay.lvs.extracted || ''))}</pre></details>` : ''}
         ${lay.picture ? `<img src="${lay.picture}" alt="layout" style="max-width:100%;border:1px solid var(--line);border-radius:6px;margin-top:8px;background:#fff">` : '<div class="note">The picture is shown after a layout made in this session.</div>'}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button data-layfile="gds">Download GDS</button><button data-layfile="lef">Download LEF</button><button data-layfile="netlist">Download LVS netlist</button><button id="caUse" class="${lay.clean ? 'primary' : ''}">Use in the digital design</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button data-layfile="gds">Download GDS</button><button data-layfile="lef">Download LEF</button><button data-layfile="netlist">Download LVS netlist</button><button data-layfile="all" title="One zip: GDS, LEF, netlists, SPICE, Verilog pins, picture, reports">All files (.zip)</button><button id="caUse" class="${lay.clean ? 'primary' : ''}">Use in the digital design</button></div>
         <details class="small" style="margin-top:8px"><summary class="muted">Floor plan as text</summary><div class="note">One row per line, bottom row first, devices left to right; <code>xm1.2</code> is the second unit of xm1, <code>%xm1</code> an unused copy. Change it and draw again.</div>
           <textarea id="caRows" spellcheck="false" style="width:100%;height:110px;box-sizing:border-box;font:12px ui-monospace,Consolas,monospace">${esc((a.rows || lay.rows || []).map(r => r.join(' ')).join('\n'))}</textarea>
           <div style="display:flex;gap:6px;margin-top:4px"><button id="caRowsGo">Draw again with this floor plan</button><button id="caRowsAuto">Automatic floor plan</button></div></details>`;
@@ -1001,7 +1001,9 @@ Change a few parameters per round, by a factor you can justify, and read the res
       else if (id === 'caReport') download((a.name || 'design').replace(/\.\w+$/, '') + '-report.md', report(a, res), 'text/markdown');
       else if (id === 'caNetDl') download(a.name || 'design.sp', $('#caCode').value);
       else if (e.target.dataset.layfile && lay && lay.name) {
-        try { const f = await api('layout_file', { name: lay.name, kind: e.target.dataset.layfile }), bin = atob(f.data), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        try { const all = e.target.dataset.layfile === 'all', f = all ? await ChipPilot.allFiles(api, { block: lay.name }) : await api('layout_file', { name: lay.name, kind: e.target.dataset.layfile }), b64 = f.data || f.b64;
+          if (window.PCBgoAndroid && PCBgoAndroid.save) { PCBgoAndroid.save(f.name, 'application/octet-stream', b64); return; }
+          const bin = atob(b64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
           const u = URL.createObjectURL(new Blob([u8])), l = document.createElement('a'); l.href = u; l.download = f.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); } catch (er) { P.toast(er.message, 6000); }
       }
       else if (id === 'caUse' && lay && lay.block) { if (lay.clean || confirm('This layout is not clean yet (DRC or LVS). Use it anyway?')) host.useBlock(Object.assign({ process: proc().id, width: lay.width, height: lay.height, digital: lay.digital || {} }, lay.block), lay.pins || []); }

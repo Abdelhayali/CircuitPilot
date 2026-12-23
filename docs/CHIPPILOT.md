@@ -17,6 +17,8 @@ to a foundry.
 - [How a chip is made in ChipPilot](#how-a-chip-is-made-in-chippilot)
 - [Set up](#set-up)
 - [Digital mode](#digital-mode)
+- [All files of a design](#all-files-of-a-design)
+- [Genus and Innovus](#export-to-cadence-genus-and-innovus)
 - [Analog mode](#analog-mode)
 - [The library](#the-library)
 - [Analog and digital together](#analog-and-digital-together)
@@ -100,6 +102,43 @@ A process of your own is under **Another process…**: a [profile file](PROCESS_
   foundry's KLayout deck, LVS, antenna and density checks (Magic DRC optional).
 - **Block diagram** of the chip: the analog blocks, the logic and the pads.
 - **Your own process:** a process folder with your own standard cells, IO cells and seal-ring script.
+
+### All files of a design
+
+**All files (.zip)** under a finished build, or under a finished analog layout, saves everything there is about that design:
+
+| Folder | Digital build | Analog block |
+|---|---|---|
+| `gds`, `def` | layout, placement and wires | layout |
+| `lef` | outline and pins (not for a full chip with pads) | outline and pins |
+| `netlist` | gates with and without supply pins, SPICE from the layout | simulated circuit (`.sp`), LVS netlist (`.cdl`), extracted netlist |
+| `verilog`, `testbench` | your files | an empty module with the pins |
+| `timing` | `.lib`, `.sdc`, `.sdf`, `.spef` | none |
+| `database` | OpenROAD `.odb`, Magic `.mag` | none |
+| `reports`, `picture` | DRC, LVS, antenna, density, timing, figures, log | check results |
+| `blocks` | your own blocks inside the design | |
+
+A folder is missing when the build did not make those files, for example after **Check only**.
+
+### Export to Cadence Genus and Innovus
+
+The card **Cadence Genus and Innovus** gives a zip with the design as Tcl scripts: Genus makes the gates, Innovus the layout. It
+works for a core block, and on the open processes also for a full chip with its pads. You need a machine with both tools and a licence.
+
+1. Press **Export for Genus and Innovus** and copy the folder to that machine.
+2. Check the paths in `setup.tcl`. For an open process, `export PDK_ROOT=/folder/of/the/pdk` is enough.
+3. Run `sh run.sh`, then read `reports/genus` and `reports/innovus`. The layout is `out/<top>.gds`.
+
+For **your own PDK** (for example TSMC), tick the box and type the paths and the names of cells and layers once. They stay in your
+browser and are not saved with the project. With your own PDK you get the core block without pads.
+
+What to know:
+
+- The scripts were tested in a Tcl shell against an imitation of Genus and Innovus, and every cell, site and layer they name was
+  looked up in the files of the three open processes. They were **not run in the real tools**; options can differ between versions.
+- The open processes have no QRC tech file, so Innovus takes the wire figures of the LEF. That is not good enough for sign-off.
+- Seal ring and metal fill are not in the scripts, nor are the bond pads of IHP. Add them with the rules of the foundry.
+- An own block with supply pins has to be connected by hand in Innovus.
 
 ## Analog mode
 
@@ -349,6 +388,8 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 | `chip_analog_floorplan` | Size, wire length and matching of a floor plan without drawing it; `auto: true` finds one |
 | `chip_analog_layout` | Make the block layout with DRC and LVS |
 | `chip_analog_virtuoso` | Write the files for Cadence Virtuoso into a folder |
+| `chip_export_files` | Save all files of a build or a block as a zip |
+| `chip_export_cadence` | Write the scripts for Cadence Genus and Innovus into a folder |
 | `chip_to_board` | Put the finished chip into the schematic with the parts around it |
 | `chip_datasheet` | Write the datasheet of the chip |
 | `chip_analog_spread` | Corners or Monte Carlo of the analog block, with the yield |
@@ -408,7 +449,7 @@ Not yet:
 - The DRC of a full chip with its metal fill takes 20 to 40 minutes on SkyWater and GlobalFoundries.
 - On SkyWater and GlobalFoundries the wiring of an analog block is not measured from the layout, so the simulation runs without it.
 - The voltage drop of the supply grid is not calculated on SkyWater, because the rails join inside the pad cells.
-- The scripts for Cadence Virtuoso have been tested against an imitation of its functions, not in Virtuoso itself.
+- The scripts for Cadence Virtuoso, Genus and Innovus have been tested against imitations of these tools, not in the tools themselves.
 - The wiring model counts the capacitance to neighbours and ground and the resistance of each wire. It has been compared with hand
   calculation, not with a foundry extraction tool or with silicon.
 - The wires between the blocks and the pads of a full chip are not in the analog simulation.

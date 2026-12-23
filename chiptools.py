@@ -3079,6 +3079,111 @@ def layout_file(b):
         return {"name": name + ext, "data": base64.b64encode(fh.read()).decode()}
 
 
+# what each folder or file of an export is, for its README: (folder, text)
+EXPORT_TEXT = [("gds", "the layout"), ("lef", "outline and pins, to use this design as a block in a larger one"), ("def", "placement and wires"), ("netlist", "gate netlist: .nl.v without supply pins, .pnl.v with them; .spice: transistor netlist from the layout; .cdl: LVS netlist; .sp: the simulated circuit"),
+               ("verilog", "the Verilog you wrote (for an analog block: an empty module with its pins)"), ("timing", "liberty (.lib), constraints (.sdc), delays (.sdf) and wire parasitics (.spef)"), ("database", "OpenROAD database (.odb) and Magic layout (.mag)"),
+               ("picture", "picture of the layout"), ("reports", "DRC, LVS, antenna, density and timing results, all figures, the log and the settings"), ("blocks", "your own blocks inside this design"), ("bondpads", "the bond pads of the chip")]
+
+
+def export_all(b):
+    """every file of one design as a zip: {id} = a digital build, {block} = a finished analog block -> {name, b64, files}"""
+    import io
+    import zipfile
+    got, notes = {}, []                 # name in the zip -> path on disk, or bytes
+
+    def add(folder, path, name=None):
+        if os.path.isfile(path) and os.path.getsize(path):
+            got.setdefault(folder + "/" + (name or os.path.basename(path)), path)
+
+    def add_block(name, at):
+        d = os.path.join(BLOCKS, name)
+        for ext, folder in ((".gds", "gds"), (".lef", "lef"), (".cdl", "netlist"), (".sp", "netlist"), ("_extracted.cir", "netlist"), (".png", "picture")):
+            add(at + folder, os.path.join(d, name + ext))
+        for n in ("lvs.log", "lvs.rpt", "drc.log", "result.json", "extracted.spice"):
+            add(at + ("netlist" if n.endswith(".spice") else "reports"), os.path.join(d, n))
+        try:
+            r = json.loads(_read(os.path.join(d, "result.json"), "") or "{}")
+        except ValueError:
+            r = {}
+        if r.get("pins"):
+            got[at + f"verilog/{name}.v"] = ("(* blackbox *)\nmodule %s (%s);\nendmodule\n" % (name, ", ".join(((r.get("digital") or {}).get(p) or "inout") + " wire " + p for p in r["pins"]))).encode()
+        return r
+
+    if b.get("block"):
+        top = str(b["block"])
+        if not re.fullmatch(r"[a-z_]\w{0,40}", top) or not os.path.isfile(os.path.join(BLOCKS, top, top + ".gds")):
+            raise ValueError("this block has no layout yet: make the layout first")
+        r = add_block(top, "")
+        if not r.get("clean"):
+            notes.append("The last check of this layout was not clean: see reports/result.json.")
+        notes.append("There is no timing library (.lib): an analog block has none.")
+    else:
+        jid = str(b.get("id") or "")
+        d = _dir(jid)
+        if not os.path.isdir(d):
+            raise ValueError("unknown build")
+        if _job_state(jid) == "running":
+            raise ValueError("the build is still running: export it when it is finished")
+        run, m = os.path.join(d, "runs", "run"), _meta(jid)
+        top, fin = str(m.get("top") or "chip"), os.path.join(run, "final")
+        for sub, folder in (("gds", "gds"), ("lef", "lef"), ("def", "def"), ("nl", "netlist"), ("pnl", "netlist"), ("spice", "netlist"), ("lib", "timing"), ("sdc", "timing"), ("sdf", "timing"), ("spef", "timing"), ("odb", "database"), ("mag", "database"), ("render", "picture"), ("vh", "verilog")):
+            root = os.path.join(fin, sub)
+            for base, _dirs, names in os.walk(root):
+                for n in names:
+                    add(folder, os.path.join(base, n))
+        for kind, folder in (("gds", "gds"), ("def", "def"), ("netlist", "netlist"), ("png", "picture")):      # a build that stopped early has no final folder
+            if not any(k.startswith(folder + "/") for k in got):
+                p = _find(jid, kind)
+                if p:
+                    add(folder, p)
+        for base, _dirs, names in os.walk(os.path.join(d, "src")):
+            for n in names:
+                add("verilog", os.path.join(base, n), os.path.relpath(os.path.join(base, n), os.path.join(d, "src")).replace(os.sep, "/"))
+        for n in os.listdir(os.path.join(d, "ip")) if os.path.isdir(os.path.join(d, "ip")) else []:
+            if n.endswith((".gds", ".lef")):
+                add("bondpads", os.path.join(d, "ip", n))
+        for n in ("metrics.json", "metrics.csv"):
+            add("reports", os.path.join(fin, n))
+        add("reports", os.path.join(d, "log.txt"), "build.log")
+        add("reports", os.path.join(d, "config.json"), "librelane.json")
+        for st in _steps(jid):                                     # a later check of the same kind replaces an earlier one
+            p = os.path.join(run, st)
+            if "stapostpnr" in st and os.path.isfile(os.path.join(p, "summary.rpt")):
+                got["reports/timing_summary.rpt"] = os.path.join(p, "summary.rpt")
+            rep = os.path.join(p, "reports")
+            for n in sorted(os.listdir(rep)) if os.path.isdir(rep) and re.search(r"drc|lvs|antenna|density|xor", st) else []:
+                f = os.path.join(rep, n)
+                if os.path.isfile(f) and 0 < os.path.getsize(f) < 30_000_000:
+                    got["reports/" + n] = f
+        for name in sorted(set(re.findall(r"/blocks/(\w+)/", _read(os.path.join(d, "config.json"), "") or ""))):
+            add_block(name, f"blocks/{name}/")
+        if not any(k.startswith("gds/") for k in got):
+            notes.append("This build did not reach a layout, so there is no GDS.")
+        if not any(k.startswith("lef/") for k in got):
+            notes.append("There is no LEF: " + ("a full chip with pads is not placed inside another design." if m.get("full") else "this build made none."))
+    for n, t in list((b.get("extra") or {}).items())[:60]:          # files the page holds itself: testbench, constraints
+        n = str(n).replace("\\", "/")
+        if re.fullmatch(r"[\w-][\w.-]*(/[\w-][\w.-]*){0,2}", n) and isinstance(t, str) and len(t) < 5_000_000:
+            got.setdefault(n, t.encode())
+    if not got:
+        raise ValueError("there are no files to export")
+    size = sum(len(v) if isinstance(v, bytes) else os.path.getsize(v) for v in got.values())
+    if size > 4 * MAX_FILE:
+        raise ValueError(f"the files are too large for one download ({size // 1_000_000} MB)")
+    have = {k.split("/")[0] for k in got}
+    got["README.txt"] = (f"{top}: all files of this design. Made by ChipPilot (CircuitPilot), {time.strftime('%Y-%m-%d')}.\n\n" + "".join(f"{k + '/':<12}{t}\n" for k, t in EXPORT_TEXT if k in have) + ("\n" + "\n".join(notes) + "\n" if notes else "")).encode()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+        for n in sorted(got):
+            if isinstance(got[n], bytes):
+                z.writestr(f"{top}/{n}", got[n])
+            else:
+                z.write(got[n], f"{top}/{n}")
+    if buf.tell() > MAX_FILE:
+        raise ValueError(f"the zip is too large to send ({buf.tell() // 1_000_000} MB)")
+    return {"name": top + "-all-files.zip", "b64": base64.b64encode(buf.getvalue()).decode(), "size": buf.tell(), "files": sorted(got), "notes": notes}
+
+
 def blocks(b=None):
     """the finished analog blocks on this PC: [{name, width, height, clean, pins}], and the netlist of those named in b["netlists"]"""
     want = [str(n) for n in (b or {}).get("netlists") or []]
@@ -3134,6 +3239,8 @@ def api(op, body=None):
         return floor(b)
     if op == "virtuoso":
         return virtuoso(b)
+    if op == "export_all":
+        return export_all(b)
     if op == "layout_file":
         return layout_file(b)
     if op == "blocks":

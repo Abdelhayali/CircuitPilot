@@ -422,7 +422,7 @@ elif __name__ == "librelane_plugin_circuitpilot":
     from librelane.state import DesignFormat
     from librelane.steps import Step
     from librelane.steps.odb import OdbpyStep
-    from librelane.steps.openroad import GlobalPlacement
+    from librelane.steps.openroad import GlobalPlacement, OpenROADStep
 
     @Step.factory.register()
     class DirectWires(OdbpyStep):
@@ -454,6 +454,35 @@ elif __name__ == "librelane_plugin_circuitpilot":
             with open(os.path.join(self.step_dir, "joined.txt"), "w") as f:
                 f.write(f"{n} nets joined\n")
             return {DesignFormat.SPICE: Path(out)}, {}
+
+    SCAN_TCL = """# a scan chain through the flip-flops, made by ChipPilot: right after synthesis, before the floor plan
+source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
+read_pnr_libs
+read_lefs
+read_current_netlist
+set_dft_config -max_length $::env(CP_SCAN_LENGTH) -clock_mixing clock_mix
+report_dft_config
+scan_replace
+report_dft_plan -verbose
+execute_dft_plan
+write_verilog $::env(SAVE_NL)
+"""
+
+    @Step.factory.register()
+    class ScanChain(OpenROADStep):
+        """every flip-flop becomes a scan flip-flop and they are joined into chains, so that finished chips can be tested:
+        new pins scan_enable_*, scan_in_* and scan_out_*"""
+        id = "CircuitPilot.ScanChain"
+        name = "Scan Chain"
+        inputs = [DesignFormat.NETLIST]
+        outputs = [DesignFormat.NETLIST]
+        config_vars = OpenROADStep.config_vars + [Variable("CP_SCAN_LENGTH", int, "The longest scan chain, in flip-flops.", default=2000)]
+
+        def get_script_path(self):
+            p = os.path.join(self.step_dir, "scan.tcl")
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(SCAN_TCL)
+            return p
 
     @Step.factory.register()
     class BlockPlacement(GlobalPlacement):

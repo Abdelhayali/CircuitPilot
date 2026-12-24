@@ -855,6 +855,9 @@ def _config(b, names):
     mine = [n for n, m in (cfg.get("MACROS") or {}).items() if isinstance(m, dict) and any(str(g).startswith("/blocks/") for g in m.get("gds") or [])]
     if mine:
         cfg["IGNORE_DISCONNECTED_MODULES"] = list(dict.fromkeys(list(cfg.get("IGNORE_DISCONNECTED_MODULES") or []) + mine))
+        if not chip:                                 # Magic writes a helper cell of the block's device generators beside the design; the picture step stops at two top cells
+            cfg["meta"] = dict(cfg.get("meta") or {"version": 3, "flow": "Classic"})
+            cfg["meta"]["substituting_steps"] = dict(cfg["meta"].get("substituting_steps") or {}, **{"KLayout.Render": None})
         if chip:                                     # the logic spreads over the space that the blocks leave free
             cfg["meta"]["substituting_steps"]["OpenROAD.GlobalPlacement"] = "CircuitPilot.GlobalPlacement"
             sx, sy = CHIP[pdk]["site"]               # a block starts on a cell row: the placer then accepts wires next to it
@@ -939,12 +942,22 @@ def build(b):
                 with open(os.path.join(d, "ip", "librelane_plugin_circuitpilot.py"), "w", encoding="utf-8", newline="\n") as g:
                     g.write(_plugin_text())
                 prelude += "export PYTHONPATH=/work/ip && "
+        if b.get("scan"):
+            if chip:
+                raise ValueError("the scan chain is made for a core block only: its new pins have no pads in a chip that ChipPilot wraps. Set Build to Core block.")
+            cfg["meta"] = dict(cfg.get("meta") or {"version": 3, "flow": "Classic"})
+            cfg["meta"]["substituting_steps"] = dict(cfg["meta"].get("substituting_steps") or {}, **{"-OpenROAD.Floorplan": "CircuitPilot.ScanChain"})
+            cfg["CP_SCAN_LENGTH"] = max(10, min(100000, int(b.get("scan_length") or 2000)))
+            os.makedirs(os.path.join(d, "ip"), exist_ok=True)
+            with open(os.path.join(d, "ip", "librelane_plugin_circuitpilot.py"), "w", encoding="utf-8", newline="\n") as g:
+                g.write(_plugin_text())
+            prelude += "export PYTHONPATH=/work/ip && "
         with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=1)
         to = b.get("to") if b.get("to") in STOP_AT else ""
         full = cfg.get("meta", {}).get("flow") == "Chip"
         _set_meta(jid, id=jid, state="running", top=cfg["DESIGN_NAME"], core=top, chip=bool(chip), full=full, pdk=pdk, own=bool(own), to=to, started=time.time(),
-                  name=str(b.get("name") or top)[:80], clock=cfg.get("CLOCK_PORT") or "", period=cfg.get("CLOCK_PERIOD") or 0,
+                  scan=bool(b.get("scan")), name=str(b.get("name") or top)[:80], clock=cfg.get("CLOCK_PORT") or "", period=cfg.get("CLOCK_PERIOD") or 0,
                   pads=sum(len(cfg.get("PAD_" + x) or []) for x in ("SOUTH", "EAST", "NORTH", "WEST")))
         mounts = {"/work": d}
         if own:
@@ -1144,6 +1157,49 @@ def direct_report(run):
     return None
 
 
+def irdrop(b):
+    """the voltage drop in the supply grid of a build, as a map: {nets: [{net, supply, worst_mv, average_mv, percent, box, nx, ny, grid}]}.
+    grid: the worst drop in mV of each square, row by row from the bottom, None where no cell is supplied. From OpenROAD's analysis in the build."""
+    jid = str(b.get("id") or "")
+    run = os.path.join(_dir(jid), "runs", "run")
+    step = next((os.path.join(run, s) for s in reversed(_steps(jid)) if s.endswith("openroad-irdropreport")), "")
+    if not step:
+        raise ValueError("this build has no voltage-drop analysis" + (": on a full SkyWater chip it is left out, because the tool cannot follow the supply through these pads" if (_meta(jid).get("pdk") == "sky130A" and _meta(jid).get("full")) else " (it comes late in a build: build to the end)"))
+    rpt = _read(os.path.join(step, "irdrop.rpt"), "") or ""
+    n = max(8, min(96, int(b.get("cells") or 48)))
+    out = []
+    for name in sorted(x for x in os.listdir(step) if re.fullmatch(r"net-[\w.\[\]]+\.csv", x)):
+        net, pts = name[4:-4], []
+        with open(os.path.join(step, name), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                w = line.rstrip().split(",")
+                try:
+                    pts.append((float(w[-3]), float(w[-2]), float(w[-1])))
+                except (ValueError, IndexError):
+                    continue
+        if not pts:
+            continue
+        m = re.search(r"Net\s*:\s*" + re.escape(net) + r"\b[\s\S]*?Supply voltage\s*:\s*([-\d.eE+]+)", rpt)
+        supply = float(m.group(1)) if m else (max(p[2] for p in pts) if max(p[2] for p in pts) > 0.5 else 0.0)
+        x0, x1, y0, y1 = min(p[0] for p in pts), max(p[0] for p in pts), min(p[1] for p in pts), max(p[1] for p in pts)
+        nx = n
+        ny = max(1, min(n, round(n * (y1 - y0) / max(1e-9, x1 - x0)))) if x1 > x0 else 1
+        grid, drops = [None] * (nx * ny), []
+        for x, y, v in pts:
+            dv = abs(supply - v) * 1000
+            drops.append(dv)
+            k = min(ny - 1, int((y - y0) / max(1e-9, y1 - y0) * ny)) * nx + min(nx - 1, int((x - x0) / max(1e-9, x1 - x0) * nx))
+            if grid[k] is None or dv > grid[k]:
+                grid[k] = round(dv, 4)
+        vdd = max([supply] + [float(v) for v in re.findall(r"Supply voltage\s*:\s*([-\d.eE+]+)", rpt)])
+        out.append({"net": net, "supply": supply, "worst_mv": round(max(drops), 4), "average_mv": round(sum(drops) / len(drops), 4), "percent": round(max(drops) / 10 / vdd, 3) if vdd else None,
+                    "points": len(pts), "box": [x0, y0, x1, y1], "nx": nx, "ny": ny, "grid": grid})
+    if not out:
+        raise ValueError("the voltage-drop analysis of this build wrote no values")
+    pw = re.search(r"Total power\s*:\s*([-\d.eE+]+)", rpt)
+    return {"id": jid, "nets": out, "power_w": float(pw.group(1)) if pw else None, "corner": (re.search(r"Corner\s*:\s*(\S+)", rpt) or [0, ""])[1]}
+
+
 def file(b):
     p = _find(str(b.get("id") or ""), str(b.get("kind") or ""))
     if not p or not os.path.isfile(p):
@@ -1253,6 +1309,217 @@ def read_vcd(text, max_signals=48, max_changes=4000):
     return {"timescale": scale, "end": end, "signals": [x for x in sigs if x["changes"]]}
 
 
+# gate-level simulation: the cell models the PDK ships (Verilog), and what the pad cells do, as far as a testbench can see it
+_SC = "/pdk/%s/libs.ref/%s/verilog/"
+GATE_MODELS = {"sky130A": {"files": [_SC % ("sky130A", "sky130_fd_sc_hd") + n for n in ("primitives.v", "sky130_fd_sc_hd.v")], "flags": "-DFUNCTIONAL -DUNIT_DELAY=#1", "sdf": False},   # its timing models need a simulator with delayed timing checks
+               "gf180mcuD": {"files": [_SC % ("gf180mcuD", "gf180mcu_fd_sc_mcu7t5v0") + n for n in ("primitives.v", "gf180mcu_fd_sc_mcu7t5v0.v")], "flags": "-gspecify", "sdf": False},     # its delays depend on the other inputs, which Icarus Verilog cannot take from a delay file
+               "ihp-sg13g2": {"files": [_SC % ("ihp-sg13g2", "sg13g2_stdcell") + "sg13g2_stdcell.v"], "flags": "", "sdf": True}}
+PAD_SIM = [(r"sg13g2_IOPadIn$", "assign p2c = pad;"), (r"sg13g2_IOPadOut", "assign pad = c2p;"), (r"sg13g2_IOPadAnalog", "tran (pad, padres);"),
+           (r"gf180mcu_fd_io__in_", "assign Y = PAD;"), (r"gf180mcu_fd_io__bi_", "assign PAD = OE ? A : 1'bz; assign Y = PAD;"),
+           (r"sky130_ef_io__gpiov2_pad", "assign PAD = (OE_N === 1'b0) ? OUT : 1'bz; assign IN = PAD; assign TIE_HI_ESD = 1'b1; assign TIE_LO_ESD = 1'b0;"), (r"sky130_ef_io__analog_pad", "tran (P_PAD, P_CORE);")]
+PAD_CELL = r"(sg13g2_IOPad\w*|sg13g2_Corner|sg13g2_Filler\w*|gf180mcu_fd_io__\w+|sky130_ef_io__\w+|sky130_fd_io__\w+|bondpad\w*)"
+
+
+def gate_pads(netlist):
+    """the pad cells of a gate netlist as small Verilog modules: every pin the netlist uses, and what the pad does"""
+    cells, wide = {}, {}
+    for m in re.finditer(r"^\s*" + PAD_CELL + r"\s+(\\\S+|[\w$]+)\s*\(([^;]*)\);", netlist, re.M):
+        cells.setdefault(m.group(1), set()).update(re.findall(r"\.\s*([\w$]+)\s*\(", m.group(3)))
+        for pin, bus in re.findall(r"\.\s*([\w$]+)\s*\(\s*\{([^}]*)\}", m.group(3)):
+            wide[(m.group(1), pin)] = max(wide.get((m.group(1), pin), 1), bus.count(",") + 1)
+    out = []
+    for name, pins in sorted(cells.items()):
+        act = next((a for rx, a in PAD_SIM if re.search(rx, name)), "")
+        body = [s.strip() + ";" for s in act.split(";") if s.strip() and all(w in pins for w in re.findall(r"\b[A-Za-z_]\w*\b", re.sub(r"\b(assign|tran|\d+'b\w+)\b", " ", s)))]
+        out.append(f"module {name} ({', '.join('inout ' + (f"[{wide[(name, p)] - 1}:0] " if (name, p) in wide else "") + p for p in sorted(pins))});\n" + "".join(f"    {l}\n" for l in body) + "endmodule\n")
+    return "".join(out)
+
+
+def sdf_plain(text):
+    """a delay file cut down to what Icarus Verilog reads: the delay of every cell from each input to its output.
+    Left out: wire delays between cells, delays that depend on another input, and the timing checks."""
+    text = re.sub(r"^\s*\(INTERCONNECT [^\n]*\)\s*\n", "", text, flags=re.M)
+    text = re.sub(r"^\s*\((?:VOLTAGE|PROCESS|TEMPERATURE) [^\n]*\)\s*\n", "", text, flags=re.M)
+    text = re.sub(r"^\s*\(COND\b[^\n]*\n?\s*\(IOPATH[^\n]*\)\)\s*\n", "", text, flags=re.M)
+    text = re.sub(r"^ \(CELL\n\s*\(CELLTYPE \"" + PAD_CELL + r"\"\)\n(?:.*\n)*? \)\n", "", text, flags=re.M)      # the pads are simple models here, without delays
+    text = re.sub(r"^\s*\(TIMINGCHECK\n(?:.*\n)*?\s*\)\n", "", text, flags=re.M)
+    return re.sub(r"^\s*\(CELL\n\s*\(CELLTYPE[^\n]*\n\s*\(INSTANCE[^\n]*\n(?:\s*\(DELAY\n\s*\(ABSOLUTE\n\s*\)\n\s*\)\n)?\s*\)\n", "", text, flags=re.M)      # cells with nothing left
+
+
+def scan_off(text, top):
+    """a gate netlist with its scan chain switched off, for checks that know nothing of it: the scan inputs of the top module
+    become wires held at 0. -> (text, [names])"""
+    m = re.search(r"^\s*module\s+" + re.escape(top) + r"\s*\(([^;]*)\)\s*;", text, re.M)
+    names = sorted(set(re.findall(r"^\s*input\s+(scan_(?:enable|in)_\d+)\s*;", text, re.M))) if m else []
+    if not names:
+        return text, []
+    head = m.group(1)
+    for n in names:
+        head = re.sub(r"\b" + n + r"\b\s*,?", "", head, count=1)
+        text = re.sub(r"^(\s*)input\s+" + n + r"\s*;", r"\1wire " + n + " = 1'b0;", text, count=1, flags=re.M)
+    return text[:m.start(1)] + re.sub(r",\s*$", "", head.rstrip()) + text[m.end(1):], names
+
+
+def gate_files(g, files, d):
+    """adds the finished gates of a build to a simulation: -> (files, extra sources, flags, notes). g: {id, wrapper, timing}"""
+    jid = str(g.get("id") or "")
+    m, p = _meta(jid) if os.path.isdir(_dir(jid)) else {}, ""
+    if not m:
+        raise ValueError("unknown build")
+    p = _find(jid, "netlist")
+    if not p or _job_state(jid) == "running":
+        raise ValueError("this build has no gate netlist yet")
+    lib = GATE_MODELS.get(m.get("pdk") or "")
+    if not lib:
+        raise ValueError("the cells of this process have no simulation models here")
+    top, wrap = str(m.get("top") or ""), str(g.get("wrapper") or "")
+    if "cp_dut" not in wrap or len(wrap) > 200_000:
+        raise ValueError("the wrapper around the gates is missing")
+    text = _read(p, "") or ""
+    if len(text) > 60_000_000:
+        raise ValueError("the gate netlist is too large to simulate here")
+    text, off = scan_off(text, top)
+    text, n = re.subn(r"^(\s*module\s+)" + re.escape(top) + r"\b", r"\1cp_dut", text, count=1, flags=re.M)
+    if not n:
+        raise ValueError("the netlist does not hold the module " + top)
+    notes, sdf = [], ""
+    if g.get("timing") is not False and lib["sdf"]:
+        root = os.path.join(_dir(jid), "runs", "run", "final", "sdf")
+        found = sorted(os.path.join(b_, n_) for b_, _d, ns in os.walk(root) for n_ in ns if n_.endswith(".sdf"))
+        want = str(g.get("corner") or "")
+        sdf = next((f for f in found if want and want in f), "") or next((f for f in found if re.search(r"nom_t", f)), "") or (found[0] if found else "")
+    if sdf and os.path.getsize(sdf) < 80_000_000:
+        with open(os.path.join(d, "cp.sdf"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(sdf_plain(_read(sdf, "") or ""))
+        wrap = re.sub(r"endmodule\s*$", '    initial $sdf_annotate("cp.sdf", u);\nendmodule\n', wrap.rstrip())
+        notes.append("with the cell delays of the layout (" + os.path.basename(sdf) + "); the delays of the wires between cells are left out")
+    else:
+        sdf = ""
+        notes.append("every gate with a unit delay, not the delays of the layout (Icarus Verilog cannot use the delay file of this process)" if not lib["sdf"] else "the gates without the delays of the layout (the build wrote no delay file)")
+    notes.append("setup and hold are not checked here: the timing report of the build does that")
+    if off:
+        notes.append("the scan chain is switched off for this run (" + ", ".join(off) + " held at 0)")
+    stub = r"\(\*\s*blackbox\s*\*\)\s*module\s+[A-Za-z_]\w*\b[\s\S]*?\bendmodule"
+    boxes = "\n".join(s for n_ in sorted(os.listdir(os.path.join(_dir(jid), "src"))) if n_.endswith((".v", ".sv")) for s in re.findall(stub, _read(os.path.join(_dir(jid), "src", n_), "") or "")) if os.path.isdir(os.path.join(_dir(jid), "src")) else ""
+    files = dict(files, **{"cp_gates.v": text, "cp_pads.v": "`timescale 1ns/1ps\n" + gate_pads(text), "cp_wrap.v": "`timescale 1ns/1ps\n" + wrap})
+    if boxes:
+        files["cp_boxes.v"] = boxes
+    return files, lib["files"], lib["flags"] + (" -gspecify" if sdf else ""), notes
+
+
+EQ_LIB = {"sky130A": "/pdk/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib", "gf180mcuD": "/pdk/gf180mcuD/libs.ref/gf180mcu_fd_sc_mcu7t5v0/lib/gf180mcu_fd_sc_mcu7t5v0__tt_025C_3v30.lib",
+          "ihp-sg13g2": "/pdk/ihp-sg13g2/libs.ref/sg13g2_stdcell/lib/sg13g2_stdcell_typ_1p20V_25C.lib"}
+EQ_SCRIPT = """read_verilog -sv %(gold)s
+hierarchy -top %(top)s
+proc; memory_map; flatten; %(evert)sasync2sync; splitnets; opt_clean
+rename %(top)s gold
+design -stash gold
+read_liberty -ignore_miss_func %(lib)s
+read_verilog -sv %(gate)s
+hierarchy -top %(top)s
+proc; flatten; %(evert)sasync2sync; opt_clean
+rename %(top)s gate
+design -stash gate
+design -copy-from gold -as gold gold
+design -copy-from gate -as gate gate
+equiv_make gold gate eq
+hierarchy -top eq
+equiv_struct
+equiv_simple -seq 4
+equiv_induct -seq 4
+equiv_status
+"""
+_equiv_lock = threading.Lock()
+PAD_PINS = [(r"sg13g2_IOPadIn$", "in", "pad", "p2c"), (r"sg13g2_IOPadOut", "out", "pad", "c2p"), (r"gf180mcu_fd_io__in_", "in", "PAD", "Y"), (r"gf180mcu_fd_io__bi_", "out", "PAD", "A"),
+            (r"sky130_ef_io__gpiov2_pad", "", "PAD", ("IN", "OUT"))]            # one cell for both: the Verilog says which, by its output enable
+
+
+def pad_free(gold, gate):
+    """both sides of a full chip without their pads, for the proof: an input pad becomes a plain input, an output pad a plain output,
+    the same way in the Verilog and in the gates (the pads keep their instance names). -> (gold, gate, {pad: in | out})"""
+    inst = re.compile(r"(?:\(\*[^)]*\*\)\s*)?\b" + PAD_CELL + r"\s+(\\\S+|[\w$]+)\s*\(([^;]*)\)\s*;")
+    pins = lambda body: {k: v.strip() for k, v in re.findall(r"\.\s*([\w$]+)\s*\(([^()]*)\)", re.sub(r"`ifdef USE_POWER_PINS[\s\S]*?`endif", "", body))}
+    roles, ports = {}, {}
+    for m in inst.finditer(gold):
+        p = pins(m.group(3))
+        for rx, kind, pad, core in PAD_PINS:
+            if re.search(rx, m.group(1)):
+                if not kind:
+                    kind = "in" if re.sub(r"\s", "", p.get("OE_N", "")) == "1'b1" else "out"
+                    core = core[0] if kind == "in" else core[1]
+                roles[m.group(2)] = (kind, pad, core)
+
+    def swap(m):
+        r, p = roles.get(m.group(2)), pins(m.group(3))
+        a, b = (p.get(r[1]), p.get(r[2])) if r else ("", "")
+        if not a or not b:
+            return ""
+        ports[re.sub(r"\[.*", "", a).strip()] = "input" if r[0] == "in" else "output"
+        return f"assign {b} = {a} ;" if r[0] == "in" else f"assign {a} = {b} ;"
+    gold, gate = inst.sub(swap, gold), inst.sub(swap, gate)
+    fix = lambda t: re.sub(r"\binout\b((?:\s+wire)?(?:\s*\[[^\]]*\])?\s+)([\w$]+)", lambda m: (ports.get(m.group(2)) or "inout") + m.group(1) + m.group(2), t)
+    return fix(gold), fix(gate), {k: v[0] for k, v in roles.items()}
+
+
+
+def equiv(b):
+    """do the finished gates of a build do the same as its Verilog? A proof with Yosys (no testbench needed). {id} -> {proven, points, unproven, seconds}"""
+    jid = str(b.get("id") or "")
+    d0 = _dir(jid)
+    m = _meta(jid) if os.path.isdir(d0) else {}
+    nl = _find(jid, "netlist") if m else ""
+    if not nl or _job_state(jid) == "running":
+        raise ValueError("this build has no gate netlist yet")
+    lib = EQ_LIB.get(m.get("pdk") or "")
+    if not lib:
+        raise ValueError("this check knows the cells of the open processes only")
+    if not _engine(True)["ready"]:
+        raise ValueError("the chip tools are not set up yet: press Set up first")
+    if not _equiv_lock.acquire(blocking=False):
+        raise ValueError("a check is already running")
+    try:
+        d = os.path.join(DATA, "chip", "equiv")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        top, gold, texts = str(m.get("top") or ""), [], []
+        for base, _dirs, names in os.walk(os.path.join(d0, "src")):
+            for n in sorted(names):
+                if n.lower().endswith((".v", ".sv")):
+                    t = _read(os.path.join(base, n), "") or ""
+                    gold.append(n)
+                    texts.append(t)
+        gate = _read(nl, "") or ""
+        if len(gate) > 60_000_000 or not gold:
+            raise ValueError("the netlist is too large for this check" if gold else "the Verilog of this build is no longer on this PC")
+        boxes = sorted(set(re.findall(r"\(\*\s*blackbox\s*\*\)\s*module\s+([A-Za-z_]\w*)", "\n".join(texts))))
+        stub = r"\(\*\s*blackbox\s*\*\)\s*module\s+[A-Za-z_]\w*\b[\s\S]*?\bendmodule"
+        gate, off = scan_off(gate, top)
+        rtl, gate, pads = pad_free("\n".join(texts), gate)
+        for n, t in (("gold.v", rtl), ("gate.v", gate), ("boxes.v", "\n".join(s for t_ in texts for s in re.findall(stub, t_))),
+                     ("eq.ys", EQ_SCRIPT % {"gold": "gold.v", "gate": "boxes.v gate.v", "top": top, "lib": lib, "evert": "".join(f"expose -evert t:{n}; " for n in boxes)})):       # an own block turned inside out: what it gets is compared, what it gives is the same on both sides
+            with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(t)
+        limit, t0 = max(30, min(900, int(b.get("seconds") or 300))), time.time()
+        try:
+            subprocess.run(_argv("cp-chip-equiv", {"/work": d}, "/work", "timeout %d yosys -q -l eq.log eq.ys > out.txt 2>&1; echo \"[exit $?]\" >> out.txt" % limit), capture_output=True, timeout=limit + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+        except subprocess.TimeoutExpired:
+            if _engine()["how"] == "docker":
+                _call(["kill", "cp-chip-equiv"], 10)
+            raise ValueError("the check did not finish in time")
+        except OSError as e:
+            raise ValueError(str(e))
+        log, out = _plain(_read(os.path.join(d, "eq.log"), "") or ""), _plain(_read(os.path.join(d, "out.txt"), "") or "")
+        st = re.search(r"Of those cells (\d+) are proven and (\d+) are unproven", log)
+        res = {"id": jid, "top": top, "seconds": round(time.time() - t0, 1), "proven": bool(st and "Equivalence successfully proven" in log), "points": int(st.group(1)) + int(st.group(2)) if st else 0,
+               "unproven": sorted(set(a + b.replace(" ", "") for a, b in re.findall(r"Unproven \$equiv [^\n]*?: \\(\S+?)_gold( \[\d+\])?", log)))[:30], "timeout": "[exit 124]" in out, "blocks_not_compared": boxes, "pads": len(pads), "scan_off": off}
+        res["no_driver"] = sorted(set(re.findall(r"Setting undriven nets to undef: \\(\S+?)_gold", log)))[:20]      # analog pins, or a signal the Verilog forgot to drive
+        if not st:
+            res["error"] = ("the check ran out of time" if res["timeout"] else ([l for l in out.splitlines() if "ERROR" in l] or ["the check stopped early"])[0])[:400]
+        return res
+    finally:
+        _equiv_lock.release()
+
+
 def sim(b):
     files = b.get("files") or {}
     if not isinstance(files, dict) or not files:
@@ -1264,14 +1531,16 @@ def sim(b):
         raise ValueError("name the testbench module")
     if not _engine(True)["ready"]:
         raise ValueError("the chip tools are not set up yet: press Set up first")
-    limit = max(5, min(120, int(b.get("seconds") or 30)))
+    limit = max(5, min(600 if b.get("gates") else 120, int(b.get("seconds") or (120 if b.get("gates") else 30))))
     if not _sim_lock.acquire(blocking=False):
         raise ValueError("a simulation is already running")
     try:
         d = os.path.join(DATA, "chip", "sim")
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(os.path.join(d, "src"))
-        names = []
+        names, more, flags, notes = [], [], "", []
+        if b.get("gates"):
+            files, more, flags, notes = gate_files(b["gates"], files, d)
         stub = r"\(\*\s*blackbox\s*\*\)\s*module\s+([A-Za-z_]\w*)\b[\s\S]*?\bendmodule"
         plain = {m for t in files.values() for m in re.findall(r"\bmodule\s+([A-Za-z_]\w*)", re.sub(stub, "", str(t)))}
         files = {n: re.sub(stub, lambda m: "" if m.group(1) in plain else m.group(0), str(t)) for n, t in files.items()}   # an analog block's empty module gives way to a model of it (in the testbench)
@@ -1282,7 +1551,8 @@ def sim(b):
             if n.lower().endswith((".v", ".sv")):
                 names.append("src/" + n)
         t0 = time.time()
-        cmd = "iverilog -g2012 -Wall -Wno-timescale -I src -s %s -o sim.vvp %s 2>&1 && timeout %d vvp -n sim.vvp 2>&1; rc=$?; echo; echo \"[exit $rc]\"" % (tb, " ".join(names), limit)
+        quiet = " | grep -v 'SDF WARNING\\|SDF INFO\\|: warning: \\|: sorry: \\|Timing checks are not supported'" if more else ""
+        cmd = "iverilog -g2012 %s -Wno-timescale %s -I src -s %s -o sim.vvp %s > c.log 2>&1; rc=$?; if [ $rc = 0 ]; then timeout %d vvp -n sim.vvp > r.log 2>&1; rc=$?; fi; cat c.log r.log 2>/dev/null%s; echo; echo \"[exit $rc]\"" % ("" if more else "-Wall", flags, tb, " ".join(names + more), limit, quiet)
         try:
             r = subprocess.run(_argv("cp-chip-sim", {"/sim": d}, "/sim", cmd), capture_output=True, timeout=limit + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
             out = ((r.stdout or b"") + (r.stderr or b"")).decode("utf-8", "replace")
@@ -1298,6 +1568,8 @@ def sim(b):
         rc = int(m.group(1)) if m else 1
         out = out[:m.start()].rstrip() if m else out
         res = {"ok": rc == 0, "timeout": rc == 124, "output": out[-20000:], "seconds": round(time.time() - t0, 1), "waves": None}
+        if b.get("gates"):
+            res.update(gates=True, notes=notes)
         vcds = [n for n in os.listdir(d) if n.lower().endswith(".vcd")]
         if vcds:
             p = os.path.join(d, vcds[0])
@@ -2540,6 +2812,27 @@ def analog_lef(info, digital=None, metals=None):
     return "\n".join(L)
 
 
+def analog_lib(name, pins, digital, area, supply, caps=None):
+    """a timing library for an analog block, so the timing check of a chip knows the block: its size, which pins are inputs and
+    outputs of the logic, and the load of each input (its wire in the layout plus 10 fF for the gates behind it).
+    It holds no delays: how long the block takes belongs to its simulation, not to this file."""
+    caps = caps or {}
+    L = [f"/* {name}: timing view of an analog block, made by ChipPilot. No delays inside: only pins and their loads. */", f"library ({name}_lib) {{", "  delay_model : table_lookup ;", '  time_unit : "1ns" ;', '  voltage_unit : "1V" ;', '  current_unit : "1mA" ;',
+         '  pulling_resistance_unit : "1kohm" ;', '  leakage_power_unit : "1nW" ;', "  capacitive_load_unit (1, pf) ;", "  nom_process : 1.0 ;", f"  nom_voltage : {float(supply or 1.2):g} ;", "  nom_temperature : 25.0 ;",
+         f"  operating_conditions (typ) {{ process : 1.0 ; voltage : {float(supply or 1.2):g} ; temperature : 25.0 ; }}", "  default_operating_conditions : typ ;", "  default_max_transition : 2.5 ;",
+         "  input_threshold_pct_rise : 50 ;", "  input_threshold_pct_fall : 50 ;", "  output_threshold_pct_rise : 50 ;", "  output_threshold_pct_fall : 50 ;", "  slew_lower_threshold_pct_rise : 20 ;", "  slew_upper_threshold_pct_rise : 80 ;",
+         "  slew_lower_threshold_pct_fall : 20 ;", "  slew_upper_threshold_pct_fall : 80 ;", "  slew_derate_from_library : 1.0 ;", f"  cell ({name}) {{", f"    area : {float(area):.3f} ;", "    dont_touch : true ;", "    dont_use : true ;", "    is_macro_cell : true ;"]
+    for p in pins:
+        kind = (digital or {}).get(p)
+        if kind == "input":
+            L.append(f"    pin ({p}) {{ direction : input ; capacitance : {(float(caps.get(p) or 0) + 10.0) / 1000:.5f} ; }}")
+        elif kind == "output":
+            L.append(f"    pin ({p}) {{ direction : output ; max_capacitance : 0.2 ; }}")
+        else:
+            L.append(f"    pin ({p}) {{ direction : inout ; }}")
+    return "\n".join(L + ["  }", "}", ""])
+
+
 WIRE_R = {"sheet": {"Metal1": 0.110, "Metal2": 0.088, "Metal3": 0.088, "Metal4": 0.088, "Metal5": 0.088}, "via": 9.0, "contact": 15.0}     # ohm: IHP SG13G2, typical
 
 
@@ -2550,6 +2843,9 @@ def wire_netlist(netlist, top, wires, caps, ground, rr=None):
     rr = dict(WIRE_R, **(rr or {}))
     sheet, via, cont, TW = dict(WIRE_R["sheet"], **(rr.get("sheet") or {})), float(rr["via"]), float(rr["contact"]), float(wires["width"])
     order = ["Metal1", "Metal2", "Metal3", "Metal4", "Metal5"]
+    vias = [float(x) for x in (rr.get("vias") or [])][:4]          # one value per step up, where the steps differ
+    vias += [via] * (4 - len(vias))
+    v34 = vias[2]
     WD = wires.get("wide") or {}        # {net: [width, vias side by side]}
     wd, nv = (lambda n: float((WD.get(n) or [TW])[0])), (lambda n: int((WD.get(n) or [0, 1])[1]))
     res, nodes, mid, term, far = [], {}, {}, {}, {}
@@ -2568,7 +2864,7 @@ def wire_netlist(netlist, top, wires, caps, ground, rr=None):
             for dev, t, n, px, ay, layer, jog in row["terms"]:
                 if n == net:
                     a, b = sorted((order.index(layer), order.index("Metal3"))) if layer in order else (2, 2)
-                    v = via * (b - a) + (cont if t == "g" else 0) + sheet["Metal2"] * jog / TW + sheet["Metal3"] * abs(ty - ay) / TW + via / nv(net)
+                    v = sum(vias[a:b]) + (cont if t == "g" else 0) + sheet["Metal2"] * jog / TW + sheet["Metal3"] * abs(ty - ay) / TW + v34 / nv(net)
                     k, tn = new(net), new(net)
                     rs(tn, k, v)
                     term[(dev, t)] = tn
@@ -2588,11 +2884,11 @@ def wire_netlist(netlist, top, wires, caps, ground, rr=None):
         pts.sort()
         line = [(y, new(net)) for y, _ in pts]
         for (y, a), (_, b) in zip(line, pts):
-            rs(a, b, via / nv(net) ** 2)
+            rs(a, b, v34 / nv(net) ** 2)
         for p, q in zip(line, line[1:]):
             rs(p[1], q[1], sheet["Metal3"] * (q[0] - p[0]) / wd(net))
         mid[net] = line[len(line) // 2][1]
-        far[net] += via / nv(net) ** 2 + sheet["Metal3"] * (y1 - y0) / wd(net)
+        far[net] += v34 / nv(net) ** 2 + sheet["Metal3"] * (y1 - y0) / wd(net)
         if pin:
             rs(net, line[0][1], sheet["Metal3"] * (line[0][0] - y0) / wd(net))
         else:
@@ -2908,7 +3204,7 @@ def layout(b):
         lay_ = proc.get("layout") or {}
         wcfg = dict(lay_.get("wires") or {}, layers=dict(chiplayout.LAYERS, **{k: list(v) for k, v in (lay_.get("layers") or {}).items() if isinstance(v, (list, tuple))}), texts=[["Metal3.text", "Metal3"], ["Metal4.text", "Metal4"]])
         if proc["id"] == "ihp-sg13g2":
-            wcfg["table"] = "/pdk/ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech"
+            wcfg.setdefault("table", "/pdk/ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech")
         pex = bool(wcfg.get("table") or wcfg.get("coeff"))
         for n, t in (("pex.py", chiplayout.PEX), ("pex.json", json.dumps(wcfg)), ("gen.py", chiplayout.GEN), ("render.py", chiplayout.RENDER), ("check.tcl", chiplayout.MAGIC), ("spec.json", json.dumps(spec)), (name + ".cdl", analog_cdl(f, proc)), (name + ".sp", netlist.replace("\r", ""))):
             with open(os.path.join(d, n), "w", encoding="utf-8", newline="\n") as fh:
@@ -2957,7 +3253,7 @@ def layout(b):
         res = {"ok": True, "name": name, "width": round(info["box"][2], 2), "height": round(info["box"][3], 2), "devices": info["devices"], "nets": info["nets"],
                "rows": info.get("row_names"), "floor": floor_view(info, f), "cdl": analog_cdl(f, proc), "pins": [p for p in f["pins"] if p in info["pins"]], "digital": f.get("digital") or {}, "lvs": lvs, "seconds": 0,
                "files": {k: os.path.join(d, name + x) for k, x in (("gds", ".gds"), ("lef", ".lef"), ("netlist", ".cdl"), ("png", ".png")) if os.path.exists(os.path.join(d, name + x))},
-               "block": {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef", "spice": f"/blocks/{name}/{name}.cdl"}}
+               "block": {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef", "spice": f"/blocks/{name}/{name}.cdl", "lib": f"/blocks/{name}/{name}.lib"}}
         if drc and "drc" in ext:
             for r_ in ext["drc"].get("rules") or []:
                 for w_ in r_.get("where") or []:
@@ -2984,6 +3280,7 @@ def layout(b):
         res["checked"] = {"drc": tool["drc"] if drc else "", "lvs": tool["lvs"]}
         res["clean"] = bool(tool["lvs"] and lvs["match"] and (b.get("drc") is False or (drc and res["drc"]["ran"] and res["drc"]["count"] == 0)))
         res["wires"] = {"ok": False, "why": "this process has no wire values in its profile (layout.wires)"}
+        pin_caps = {}
         if pex:
             try:
                 caps = json.loads(_read(os.path.join(d, "caps.json"), "") or "")["caps"]
@@ -2994,8 +3291,12 @@ def layout(b):
                 with open(os.path.join(d, name + "_wires.sp"), "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(text)
                 res["wires"] = {"ok": True, "nets": rows_[:40]}
+                pin_caps = {r_["net"]: r_["c"] for r_ in rows_}
             except (ValueError, KeyError, StopIteration) as ex:
                 res["wires"] = {"ok": False, "why": "the wiring could not be measured: " + str(ex)[:160] + " " + _plain(_read(os.path.join(d, "pex.log"), "") or "")[-200:]}
+        with open(os.path.join(d, name + ".lib"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(analog_lib(name, res["pins"], res["digital"], res["width"] * res["height"], proc.get("supply"), pin_caps))
+        res["files"]["lib"] = os.path.join(d, name + ".lib")
         p = res["files"].get("png")
         if p and b.get("picture") is not False and os.path.getsize(p) < 3_000_000:
             with open(p, "rb") as fh:
@@ -3066,10 +3367,89 @@ def check_layout(b):
             "clean": bool((not drc or (drc["ran"] and drc["count"] == 0)) and (not lvs or (lvs["ran"] and lvs["match"])) and (drc or lvs))}
 
 
+GDS_TOP = """import pya
+ly = pya.Layout()
+ly.read(gds)                           # noqa: F821
+tops = sorted(ly.top_cells(), key=lambda c: -c.bbox().area())
+names = [c.name for c in ly.each_cell()]
+t = want if want in names else (tops[0].name if tops else "")      # noqa: F821
+b = ly.cell(t).bbox() if t else pya.Box()
+open("top.txt", "w").write(t)
+open("top.json", "w").write('{"top": "%s", "width": %.3f, "height": %.3f, "cells": %d}' % (t, b.width() * ly.dbu, b.height() * ly.dbu, len(names)))
+"""
+_gds_lock = threading.Lock()
+
+
+def check_gds(b):
+    """the layout rules of an open process on a layout made elsewhere (Innovus, IC Compiler II, Virtuoso ...):
+    {process, gds (a file on this PC) or data (base64), top} -> {clean, count, rules, top, width, height, seconds}. DRC only: no LVS, no density."""
+    proc = cproc.get(DATA, b.get("process"))
+    pid, q = proc["id"], (proc.get("checks") or {}).get("drc") or {}
+    if pid not in ("sky130A", "gf180mcuD", "ihp-sg13g2"):
+        raise ValueError("this check has the rule decks of the open processes only (SkyWater, GlobalFoundries, IHP)")
+    _tools_ready()
+    top = str(b.get("top") or "")
+    if top and not re.fullmatch(r"[A-Za-z_][\w$]{0,80}", top):
+        raise ValueError("the name of the top cell has a character that cannot be used")
+    if not _gds_lock.acquire(blocking=False):
+        raise ValueError("a layout check is already running")
+    try:
+        d = os.path.join(DATA, "chip", "checks", "import")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        g = os.path.join(d, "in.gds")
+        if b.get("data"):
+            raw = base64.b64decode(str(b["data"]))
+            if len(raw) > 250_000_000:
+                raise ValueError("the layout file is too large for this check")
+            with open(g, "wb") as fh:
+                fh.write(raw)
+        else:
+            src = str(b.get("gds") or "")
+            if not os.path.isfile(src) or not src.lower().endswith((".gds", ".gds2", ".gdsii", ".oas")):
+                raise ValueError("name the layout file (GDS) on this PC")
+            shutil.copyfile(src, g)
+        with open(os.path.join(d, "top.py"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(GDS_TOP)
+        ok = lambda v: re.sub(r"[^ \w./=()-]", "", str(v or ""))
+        if pid == "ihp-sg13g2":
+            run = f"export KLAYOUT_PATH={KL}; timeout 3000 python3 {KL}/tech/drc/run_drc.py --path=/work/in.gds --topcell=$TOP --run_dir=/work/drc --no_density --mp=4 > drc.log 2>&1; "
+        else:
+            run = f"timeout 3000 klayout -b -r {ok(q.get('deck'))} -rd input=in.gds -rd topcell=$TOP -rd top_cell=$TOP -rd report=/work/deck.lyrdb -rd thr=4 {ok(q.get('deck_args'))} > drc.log 2>&1; "
+        cmd = f"klayout -b -r top.py -rd gds=in.gds -rd want={top or '-'} > top.log 2>&1; TOP=$(cat top.txt); test -n \"$TOP\" || exit 0; " + run + "true"
+        t0 = time.time()
+        try:
+            subprocess.run(_argv("cp-chip-gdscheck", {"/work": d}, "/work", cmd, ANALOG_IMAGE), capture_output=True, timeout=3200, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+        except subprocess.TimeoutExpired:
+            if _engine()["how"] == "docker":
+                _call(["kill", "cp-chip-gdscheck"], 10)
+            raise ValueError("the check did not finish in time")
+        except OSError as ex:
+            raise ValueError(str(ex))
+        try:
+            info = json.loads(_read(os.path.join(d, "top.json"), "") or "{}")
+        except ValueError:
+            info = {}
+        if not info.get("top"):
+            raise ValueError("this file could not be read as a layout: " + _plain(_read(os.path.join(d, "top.log"), "") or "")[-300:])
+        rep = os.path.join(d, "deck.lyrdb") if pid != "ihp-sg13g2" else next((os.path.join(d, "drc", n) for n in (os.listdir(os.path.join(d, "drc")) if os.path.isdir(os.path.join(d, "drc")) else []) if n.endswith("_full.lyrdb")), "")
+        log = _plain(_read(os.path.join(d, "drc.log"), "") or "")
+        ran = bool(rep) and os.path.isfile(rep)
+        rules = [{k: v for k, v in r.items() if k != "where"} | {"where": [{"x": w["x"], "y": w["y"]} for w in r["where"]]} for r in (_drc_report(rep, {}, 5) if ran else [])]
+        res = {"ok": True, "process": pid, "top": info["top"], "width": info.get("width"), "height": info.get("height"), "cells": info.get("cells"), "ran": ran, "count": sum(r["count"] for r in rules), "rules": rules[:60],
+               "seconds": round(time.time() - t0, 1), "folder": d, "not_checked": ["LVS (no netlist is compared)", "metal density", "antenna"]}
+        res["clean"] = ran and res["count"] == 0
+        if not ran:
+            res["log"] = log[-800:]
+        return res
+    finally:
+        _gds_lock.release()
+
+
 def layout_file(b):
     """a file of a finished block for the page: {name, kind: gds | lef | netlist | png} -> {name, data (base64)}"""
     name, kind = str(b.get("name") or ""), str(b.get("kind") or "")
-    ext = {"gds": ".gds", "lef": ".lef", "netlist": ".cdl", "png": ".png"}.get(kind)
+    ext = {"gds": ".gds", "lef": ".lef", "netlist": ".cdl", "png": ".png", "lib": ".lib"}.get(kind)
     if not re.fullmatch(r"[a-z_]\w{0,40}", name) or not ext:
         raise ValueError("unknown file")
     p = os.path.join(BLOCKS, name, name + ext)
@@ -3097,7 +3477,7 @@ def export_all(b):
 
     def add_block(name, at):
         d = os.path.join(BLOCKS, name)
-        for ext, folder in ((".gds", "gds"), (".lef", "lef"), (".cdl", "netlist"), (".sp", "netlist"), ("_extracted.cir", "netlist"), (".png", "picture")):
+        for ext, folder in ((".gds", "gds"), (".lef", "lef"), (".cdl", "netlist"), (".sp", "netlist"), ("_extracted.cir", "netlist"), (".png", "picture"), (".lib", "timing"), ("_wires.sp", "netlist")):
             add(at + folder, os.path.join(d, name + ext))
         for n in ("lvs.log", "lvs.rpt", "drc.log", "result.json", "extracted.spice"):
             add(at + ("netlist" if n.endswith(".spice") else "reports"), os.path.join(d, n))
@@ -3116,7 +3496,7 @@ def export_all(b):
         r = add_block(top, "")
         if not r.get("clean"):
             notes.append("The last check of this layout was not clean: see reports/result.json.")
-        notes.append("There is no timing library (.lib): an analog block has none.")
+        notes.append("The timing library (.lib) holds the pins and their loads, no delays.")
     else:
         jid = str(b.get("id") or "")
         d = _dir(jid)
@@ -3247,6 +3627,9 @@ def api(op, body=None):
         return blocks(b)
     if op == "check_layout":
         return check_layout(b)
+    if op == "check_gds":
+        process_files(b.get("process"))
+        return check_gds(b)
     if op == "processes":
         return {"processes": [cproc.public(p) for p in cproc.load(DATA).values()], "folder": cproc.folder(DATA)}
     if op == "process_template":
@@ -3279,6 +3662,10 @@ def api(op, body=None):
         return cancel(b)
     if op == "sim":
         return sim(b)
+    if op == "equiv":
+        return equiv(b)
+    if op == "irdrop":
+        return irdrop(b)
     if op == "runs":
         return runs()
     if op == "sources":

@@ -156,6 +156,50 @@ ${lost(x.devices, false)}(cpFloorplan)
     return L.join('\r\n');
   }
 
+  // ----- Spectre: the block as a netlist in Spectre's own language, with the cells and parameter names of the kit -----
+  const path = (s, what) => { const t = String(s || '').trim(); if (t && !/^[\w.\/:~+\-\\$]+$/.test(t)) throw new Error(`${what}: this path has a character that cannot be used ("${t}")`); return t.replace(/\\/g, '/'); };
+  function spectre(x, o) {
+    const order = d => isMos(d) ? ['d', 'g', 's', 'b'] : d.type === 'cap' ? ['plus', 'minus'] : d.type === 'res' ? ['a', 'b', 'bn'] : [];
+    const line = d => {
+      const q = d.param || {}, n = isMos(d) ? d.ng || 1 : d.b || 0, f = isMos(d) ? q.fingers : q.bends, k = order(d), pins = [...k.filter(p => d.nets[p] != null), ...Object.keys(d.nets).filter(p => !k.includes(p))], P = [];
+      if (q.w !== '' && d.w) P.push(`${q.w || 'w'}=${um(d.w)}`); if (q.l !== '' && d.l) P.push(`${q.l || 'l'}=${um(d.l)}`); if (f && n) P.push(`${f}=${n}`); if (q.mult !== '') P.push(`${q.mult || 'm'}=${d.m || 1}`);
+      return `    ${d.name} (${pins.map(p => d.nets[p]).join(' ')}) ${d.cell || d.kind} ${P.join(' ')}`;
+    };
+    const sup = x.pins.filter(p => /^(a?vdd\w*|vcc\w*)$/i.test(p)), gnd = x.pins.filter(p => /^(a?vss\w*|gnd\w*)$/i.test(p)), models = path(o.models, 'Spectre model file'), sec = plain(o.section || 'tt', 'Model section');
+    const net = `// ${x.top}: netlist for Cadence Spectre, made by ChipPilot (CircuitPilot) from the same circuit as the layout.
+// Cells and parameter names are those of ${o.pdk}. Check one device of each kind against its CDF before you trust a result.
+simulator lang=spectre
+
+subckt ${x.top} (${x.pins.join(' ')})
+${x.devices.map(line).join('\n')}
+ends ${x.top}
+`;
+    const tb = `// A first test for ${x.top} in Spectre:  spectre ${x.top}_tb.scs
+// It finds the operating point. Add your sources and analyses below; the tests of ChipPilot are not translated.
+simulator lang=spectre
+global 0
+// the models of your PDK${models ? '' : ': put the path of its Spectre model file here'}
+include "${models || '/path/to/the/models/of/your/pdk.scs'}" section=${sec}
+include "${x.top}.scs"
+
+parameters vdd=${+o.vdd || 1.2}
+${sup.map(p => `V_${p} (${p} 0) vsource dc=vdd`).join('\n')}
+${gnd.map(p => `V_${p} (${p} 0) vsource dc=0`).join('\n')}
+DUT (${x.pins.join(' ')}) ${x.top}
+
+op dc
+save DUT:all
+`;
+    return [{ name: 'spectre/' + x.top + '.scs', data: net }, { name: 'spectre/' + x.top + '_tb.scs', data: tb }];
+  }
+  // ----- Calibre: the two small control files that point it at this layout and netlist, then include the foundry's rule file -----
+  function calibre(x, o) {
+    const n = x.top, drc = path(o.drcRules, 'Calibre DRC rule file'), lvs = path(o.lvsRules, 'Calibre LVS rule file'), lay = [`LAYOUT PATH "../${n}.gds"`, `LAYOUT PRIMARY "${n}"`, 'LAYOUT SYSTEM GDSII'];
+    return [{ name: 'calibre/drc.svrf', data: [...lay, 'DRC RESULTS DATABASE "drc.results" ASCII', 'DRC SUMMARY REPORT "drc.summary" REPLACE HIER', 'DRC MAXIMUM RESULTS 1000', `INCLUDE "${drc || '/path/to/the/DRC/rule/file/of/your/pdk'}"`, ''].join('\n') },
+      { name: 'calibre/lvs.svrf', data: [...lay, `SOURCE PATH "../${n}.cdl"`, `SOURCE PRIMARY "${n}"`, 'SOURCE SYSTEM SPICE', 'LVS REPORT "lvs.report"', 'LVS REPORT MAXIMUM 50', `INCLUDE "${lvs || '/path/to/the/LVS/rule/file/of/your/pdk'}"`, ''].join('\n') },
+      { name: 'calibre/run.sh', data: `#!/bin/sh\n# DRC, then LVS, with Calibre. Results: drc.summary, drc.results, lvs.report\ncd "$(dirname "$0")"\ncalibre -drc -hier drc.svrf > drc.log 2>&1; grep -i "TOTAL DRC Results Generated" drc.summary\ncalibre -lvs -hier lvs.svrf > lvs.log 2>&1; grep -i -m1 "CORRECT\\|INCORRECT" lvs.report\n` }];
+  }
+
   // x = {top, pins, devices, digital, cdl, process, clean}; o = {lib, pdk, pinLayer}; place = ChipFloor.place(...) or null; gds, lef = bytes or null
   function files(x, o, { place = null, gds = null, lef = null } = {}) {
     o = Object.assign({}, o, { lib: plain(o.lib, 'Your library'), pdk: plain(o.pdk, 'Device library') });
@@ -165,8 +209,12 @@ ${lost(x.devices, false)}(cpFloorplan)
     const n = x.top, f = [{ name: n + '_schematic.il', data: schematic(x, o) }, { name: n + '.cdl', data: x.cdl }];
     if (gds) f.push({ name: n + '.gds', data: gds }); if (lef) f.push({ name: n + '.lef', data: lef });
     if (place) f.push({ name: n + '_floorplan.il', data: floorplan(x, o, place) });
-    return [{ name: 'README.txt', data: readme(x, o, f) }, ...f];
+    const more = [...spectre(x, o), ...(gds ? calibre(x, o) : [])], miss = [o.models ? '' : 'the path of the Spectre model file in spectre/' + n + '_tb.scs', gds && !o.drcRules ? 'the DRC rule file in calibre/drc.svrf' : '', gds && !o.lvsRules ? 'the LVS rule file in calibre/lvs.svrf' : ''].filter(Boolean);
+    const text = ['', 'Spectre', `  spectre/${n}.scs is the circuit in Spectre's own language, spectre/${n}_tb.scs a first test (operating point):  cd spectre; spectre ${n}_tb.scs`, '  The tests and targets of ChipPilot are not translated: add your sources and analyses.',
+      ...(gds ? ['', 'Calibre', '  cd calibre; sh run.sh   runs DRC and LVS of the GDS against the CDL netlist with the rule files of your PDK.', '  A foundry rule file that sets LAYOUT PATH or the result files itself must have those lines commented out.'] : []),
+      ...(miss.length ? ['', 'Still to fill in: ' + miss.join('; ') + '.'] : []), 'The Spectre and Calibre files were not run in these tools.', ''].join('\r\n');
+    return [{ name: 'README.txt', data: readme(x, o, f) + text }, ...f, ...more];
   }
-  return { files, schematic, floorplan };
+  return { files, schematic, floorplan, spectre, calibre };
 })();
 if (typeof module !== 'undefined') module.exports = ChipVirtuoso;

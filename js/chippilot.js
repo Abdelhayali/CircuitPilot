@@ -301,9 +301,145 @@ endmodule
 `;
   }
 
+  // The tour of ChipPilot (shown by Welcome.tour): what to point at, and what it does. mode: which side must be open.
+  const TOUR = [
+    { sel: ['#cpMainD .cp-choose [data-cppick]', '#cpSideD .cp-proc'], title: '1. Choose the process', text: 'SkyWater 130 nm, GlobalFoundries 180 nm, IHP 130 nm, or a process of your own. The library, the simulation, the layout, the pads and the seal ring all follow this choice. Change moves a circuit to another process.' },
+    { sel: '#cpSideD .seg', title: 'Two sides of one chip', text: 'Digital: Verilog to a layout. Analog: transistor circuits, simulated and laid out. An analog block made here becomes a part of the logic with one click.' },
+    { sel: '#cpAsk', title: 'Ask the assistant', text: 'Describe the chip in plain words. The assistant writes the Verilog and a testbench, simulates, fixes what fails and builds. It asks before a full chip build.' },
+    { sel: '#cpSample', title: 'Start from the library', text: 'Ready blocks to start from or to add: counters, UART, SPI, FIFO, filters, a RISC-V processor, and complete example chips.' },
+    { sel: '#cpCode', title: 'Your Verilog', text: 'Several files with a top module and a clock. The block diagram shows the analog blocks, the logic and the pads of the chip.' },
+    { sel: '#cpSim', title: 'Simulate', text: 'Run testbench runs your testbench and shows the waveforms. Run on the gates repeats it on the finished gates of the last build, with the cell delays of the layout where the simulator can use them.' },
+    { sel: '#cpKind', title: 'Core block or full chip', text: 'A core block is the logic alone. A full chip adds the pad ring, bond pads, power ring, metal fill and seal ring. Own blocks (analog or memory) are placed here too.' },
+    { sel: '#cpBuild', title: 'Build the layout', text: 'Check only finds Verilog errors in under a minute. Build GDS runs synthesis, placement, routing and the checks: DRC, LVS, antenna, density and timing. A scan chain for production test can be added to a core block.' },
+    { sel: ['#cpEquiv', '#cpDrop', '#cpRun', '#cpOut'], title: 'After a build', text: 'Figures and check results, the layout viewer, a proof that the gates do the same as your Verilog, the voltage drop map of the supply grid, and All files (.zip): GDS, LEF, DEF, netlists, timing files and reports.' },
+    { sel: '#cpCad', open: '#cpCad', title: 'Other tools', text: 'Ready scripts for Cadence Genus and Innovus, or Synopsys Design Compiler and IC Compiler II, also for your own PDK. And a Tiny Tapeout project: a low-cost place on a shared chip.' },
+    { sel: '#cpGds', title: 'Layouts from elsewhere', text: 'Open any GDS file, for example the result of Innovus, look at it layer by layer and check it with the layout rules of the chosen process.' },
+    { sel: '#cpBoard', title: 'From the chip to a board', text: 'Puts the finished chip into the schematic as a packaged part with the parts it needs, and writes its datasheet with every schematic.' },
+    { sel: '#cpTape', title: 'Towards tape-out', text: 'The bonding diagram, the tape-out list of what is checked and what a person must confirm, and a test plan with a test sketch for the first chips.' },
+    { sel: '#cpLink', title: 'From your phone', text: 'Pair a phone with this PC: design on the phone, while simulation and building run here.' },
+    { sel: '#caSample', mode: 'analog', title: 'Analog: over 50 starting points', text: 'Op-amps, comparators, references, regulators, oscillators, ADCs and DACs, filters and radio blocks. Each comes with its tests and targets, and moves to the process you chose.' },
+    { sel: '#caAsk', mode: 'analog', title: 'The analog assistant', text: 'Give a specification, for example noise below 1.5 µV at 10 µA. It simulates and changes sizes until the targets pass, then goes on to corners and layout.' },
+    { sel: ['#caRun', '#caTune'], mode: 'analog', title: 'Tests, targets, Auto-size', text: 'Run the tests simulates with the foundry models. Every measure can have a target. Auto-size searches the transistor sizes until all targets pass.' },
+    { sel: ['#caCorners', '#caMc'], mode: 'analog', title: 'Will every chip work?', text: 'Corners runs all process corners, cold and hot, low and high supply. Monte Carlo builds 50 chips with random variation and gives the yield.' },
+    { sel: '#caFloorCard', mode: 'analog', title: 'Floor plan', text: 'Every device at its real size. Drag devices between rows, see which ones must match, interleave them, or let Auto floor plan do it.' },
+    { sel: '#caLayCard', mode: 'analog', title: 'Layout', text: 'Make the layout draws, places and wires every device, then runs DRC and LVS. Simulate with the wiring repeats the tests with the wires of the layout, on all three open processes. Use in the digital design hands the block to the chip.' },
+    { sel: ['#caSpec', '#caReport'], mode: 'analog', title: 'Specification table', text: 'One page to print: every target against simulation, layout wiring, corners and Monte Carlo, with pass, fail or still open.' },
+    { sel: '#caVirtCard', mode: 'analog', title: 'Cadence and Calibre', text: 'Export for Virtuoso with the devices of your own PDK: layout, netlist, scripts for schematic and floor plan, a Spectre netlist and Calibre run files.' },
+  ];
+
+  // Tiny Tapeout: the design inside their fixed frame (8 inputs, 8 outputs, 8 pins that can be either, clock, reset), with the
+  // project files their template asks for. -> { files: { path: text }, top, pins, notes } or { error }
+  function tinyTapeout(cfg, o = {}) {
+    const src = designOnly(cfg.files), mod = modules(src).find(m => m.name === cfg.top); if (!mod) return { error: 'Choose the top module first.' };
+    const bits = p => { const m = /\[\s*(\d+)\s*:\s*(\d+)\s*\]/.exec(p.width || ''); if (p.width && !m) return null; const hi = m ? Math.max(+m[1], +m[2]) : 0, lo = m ? Math.min(+m[1], +m[2]) : 0; return Array.from({ length: hi - lo + 1 }, (_, i) => ({ port: p.name, bit: m ? lo + i : null })); };
+    if (mod.ports.some(p => !bits(p))) return { error: 'A port width uses a parameter: write the numbers.' };
+    if (mod.ports.some(p => p.dir === 'inout')) return { error: 'This design has analog pins (inout). Tiny Tapeout takes those only in its analog template, which this export does not make.' };
+    if (/^tt_um_/.test(mod.name)) return { error: 'The top module is already a Tiny Tapeout frame.' };
+    const ins = mod.ports.filter(p => p.dir === 'input'), rst = ins.find(p => p.name !== cfg.clock && !p.width && /^(n?rst|n?reset|rst_?n|reset_?n|resetn|arst_?n?)$/i.test(p.name)), low = rst && /n$|^n/i.test(rst.name);
+    const inB = ins.filter(p => p.name !== cfg.clock && p !== rst).flatMap(bits), outB = mod.ports.filter(p => p.dir === 'output').flatMap(bits);
+    const moreIn = Math.max(0, inB.length - 8), moreOut = Math.max(0, outB.length - 8); if (moreIn + moreOut > 8) return { error: `Tiny Tapeout has 24 signal pins (8 in, 8 out, 8 either). This design needs ${inB.length} inputs and ${outB.length} outputs.` };
+    const name = 'tt_um_' + String(o.name || mod.name).toLowerCase().replace(/[^a-z0-9_]/g, '_'), sig = b => b.port + (b.bit == null ? '' : `[${b.bit}]`), at = {}, pin = { ui: Array(8).fill(''), uo: Array(8).fill(''), uio: Array(8).fill('') }, oe = Array(8).fill(0);
+    inB.forEach((b, i) => { const k = i < 8 ? ['ui_in', i, 'ui'] : ['uio_in', i - 8, 'uio']; at[sig(b)] = `${k[0]}[${k[1]}]`; pin[k[2]][k[1]] = sig(b); });
+    outB.forEach((b, i) => { if (i < 8) { at[sig(b)] = `uo_out[${i}]`; pin.uo[i] = sig(b); } else { const k = 7 - (i - 8); at[sig(b)] = `uio_out[${k}]`; pin.uio[k] = sig(b); oe[k] = 1; } });
+    const conn = p => { if (p.name === cfg.clock) return 'clk'; if (p === rst) return low ? 'rst_n' : '~rst_n'; const b = bits(p); return b.length === 1 ? (p.dir === 'input' ? at[sig(b[0])] : 'w_' + p.name) : p.dir === 'input' ? '{' + b.slice().reverse().map(x => at[sig(x)]).join(', ') + '}' : 'w_' + p.name; };
+    const outs = mod.ports.filter(p => p.dir === 'output'), used = k => Array.from({ length: 8 }, (_, i) => outB.some(b => at[sig(b)] === `${k}[${i}]`));
+    const wrapper = `/*
+ * ${name}: "${mod.name}" in the Tiny Tapeout frame. Made by ChipPilot (CircuitPilot).
+ * SPDX-License-Identifier: Apache-2.0
+ */
+\`default_nettype none
+
+module ${name} (
+    input  wire [7:0] ui_in,    // dedicated inputs
+    output wire [7:0] uo_out,   // dedicated outputs
+    input  wire [7:0] uio_in,   // pins that can be either: input path
+    output wire [7:0] uio_out,  // pins that can be either: output path
+    output wire [7:0] uio_oe,   // their direction (1 = output)
+    input  wire       ena,      // always 1 while the design has power
+    input  wire       clk,      // clock
+    input  wire       rst_n     // reset, low to reset
+);
+${outs.map(p => `    wire ${p.width ? p.width + ' ' : ''}w_${p.name};`).join('\n')}
+    ${mod.name} core (${mod.ports.map(p => `.${p.name}(${conn(p)})`).join(', ')});
+${outB.map(b => `    assign ${at[sig(b)]} = w_${b.port}${b.bit == null ? '' : `[${b.bit}]`};`).join('\n')}
+${used('uo_out').map((u, i) => u ? '' : `    assign uo_out[${i}] = 1'b0;`).filter(Boolean).join('\n')}
+${used('uio_out').map((u, i) => u ? '' : `    assign uio_out[${i}] = 1'b0;`).filter(Boolean).join('\n')}
+    assign uio_oe = 8'b${oe.slice().reverse().join('')};
+    // inputs that this design does not use
+    wire _unused = &{ena${cfg.clock ? '' : ', clk'}${rst ? '' : ', rst_n'}, ${[...Array(8).keys()].filter(i => !pin.ui[i]).map(i => `ui_in[${i}]`).concat([...Array(8).keys()].filter(i => !(pin.uio[i] && !oe[i])).map(i => `uio_in[${i}]`)).join(', ') || "1'b0"}, 1'b0};
+endmodule
+`.replace(/\n{2,}/g, '\n').replace('\`default_nettype none\n', '\`default_nettype none\n\n');
+    const q = s => '"' + String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"', hz = cfg.clock ? Math.round(1e9 / (+cfg.period || 20)) : 0, tiles = o.tiles || '1x1', files = {};
+    const first = (String(Object.values(src)[0] || '').match(/^\s*\/\/\s*(.+)$/m) || [])[1] || '', title = o.title || mod.name, what = o.description || first || mod.name;
+    for (const [n, t] of Object.entries(src)) files['src/' + n.replace(/[^\w.-]/g, '_')] = t; files['src/project.v'] = wrapper;
+    for (const [n, t] of Object.entries(cfg.files)) if (!(n in src)) files['test/' + n.replace(/[^\w.-]/g, '_')] = t;
+    files['info.yaml'] = `# Tiny Tapeout project information, made by ChipPilot. Check it against the current template before you submit.
+project:
+  title:        ${q(title)}
+  author:       ${q(o.author || '')}
+  discord:      ""
+  description:  ${q(what)}
+  language:     "Verilog"
+  clock_hz:     ${hz}
+  tiles: ${q(tiles)}
+  top_module:  ${q(name)}
+  source_files:
+${Object.keys(files).filter(n => n.startsWith('src/')).map(n => '    - ' + q(n.slice(4))).join('\n')}
+
+pinout:
+${['ui', 'uo', 'uio'].map(k => pin[k].map((s, i) => `  ${k}[${i}]: ${q(s)}`).join('\n')).join('\n')}
+
+yaml_version: 6
+`;
+    files['docs/info.md'] = `## How it works\n\n${what}\n\nThe design "${mod.name}" sits inside the Tiny Tapeout frame \`${name}\`.${rst ? '' : ' It has no reset input, so the reset pin is not used.'}\n\n## How to test\n\n${cfg.clock ? `Give it a clock of ${hz >= 1e6 ? hz / 1e6 + ' MHz' : hz >= 1e3 ? hz / 1e3 + ' kHz' : hz + ' Hz'} or slower, pulse rst_n low, then ` : ''}drive the inputs and read the outputs:\n\n| Pin | Signal |\n|---|---|\n${['ui', 'uo', 'uio'].flatMap(k => pin[k].map((s, i) => s ? `| ${k}[${i}] | ${s}${k === 'uio' ? (oe[i] ? ' (output)' : ' (input)') : ''} |` : '')).filter(Boolean).join('\n')}\n\n## External hardware\n\nNone.\n`;
+    const notes = ['Tiny Tapeout builds the chip itself, on its own process (SkyWater 130 nm on most runs): the process chosen here does not matter for it', 'the frame is theirs: check info.yaml and the pin list against the template of the run you join', `tiles is set to ${tiles}: one tile holds about a thousand gates on SkyWater` + (o.cells ? `; your last build has ${o.cells} cells` : ''), 'the files in test are your own testbench; their template tests with cocotb, which is not made here'];
+    files['README.md'] = `# ${title}\n\n${what}\n\nMade with ChipPilot (CircuitPilot) for [Tiny Tapeout](https://tinytapeout.com).\n\n## What to do\n\n1. On GitHub, make a new repository from the Tiny Tapeout Verilog template of the run you want to join.\n2. Copy \`src\`, \`docs\` and \`info.yaml\` from this folder over the ones in it and push.\n3. Their GitHub Actions build the layout and run the checks. Fix what they report, then submit the repository on tinytapeout.com.\n\n## Good to know\n\n${notes.map(x => '- ' + x[0].toUpperCase() + x.slice(1) + '.').join('\n')}\n`;
+    return { files, top: name, pins: pin, oe, notes };
+  }
+
+  // the voltage drop of a build in words, and as a picture on a canvas (blue: no drop, red: the worst)
+  function dropText(r) {
+    const worst = r.nets.reduce((a, b) => (b.worst_mv > a.worst_mv ? b : a)), pct = Math.max(...r.nets.map(n => n.percent || 0));
+    return `Voltage drop in the supply grid${r.power_w != null ? ' at ' + (r.power_w * 1000).toPrecision(3) + ' mW' : ''}: ` + r.nets.map(n => `${n.net} worst ${n.worst_mv.toPrecision(3)} mV, average ${n.average_mv.toPrecision(3)} mV`).join('; ') + `. That is ${pct < 0.01 ? 'under 0.01' : pct.toPrecision(2)} % of the supply` + (pct > 5 ? ': too much. Widen the supply wires, add supply pads, or move the hungry block nearer to them.' : pct > 2 ? ': acceptable, but worth a look at the red area.' : ': fine.') + ` The worst place is on ${worst.net}. The current through each wire is not checked here.`;
+  }
+  function dropDraw(cv, n) {
+    const W = cv.clientWidth || 420, cell = Math.max(2, Math.floor(W / n.nx)), dpr = (typeof devicePixelRatio !== 'undefined' && devicePixelRatio) || 1; cv.width = n.nx * cell * dpr; cv.height = n.ny * cell * dpr; cv.style.height = n.ny * cell + 'px'; cv.style.width = n.nx * cell + 'px';
+    const g = cv.getContext('2d'), max = n.worst_mv || 1; g.scale(dpr, dpr); g.fillStyle = '#10131a'; g.fillRect(0, 0, n.nx * cell, n.ny * cell);
+    for (let y = 0; y < n.ny; y++) for (let x = 0; x < n.nx; x++) { const v = n.grid[y * n.nx + x]; if (v == null) continue; g.fillStyle = `hsl(${Math.round(230 - 230 * Math.min(1, v / max))} 85% 52%)`; g.fillRect(x * cell, (n.ny - 1 - y) * cell, cell, cell); }
+  }
+  // the result of the layout rules on a layout from another tool
+  function gdsCheckText(r) {
+    const head = `${r.top}, ${r.width} × ${r.height} µm, ${r.seconds} s: `;
+    if (!r.ran) return head + 'the rule check did not finish. ' + String(r.log || '').slice(-300);
+    return head + (r.clean ? 'no rule violations (DRC clean).' : `${r.count} rule violations: ` + r.rules.slice(0, 12).map(x => `${x.rule} × ${x.count}${x.text ? ' (' + x.text + ')' : ''}`).join('; ') + '.') + ' Not checked here: ' + r.not_checked.join(', ') + '.';
+  }
+  const gdsCheckHtml = (r, esc) => `<b style="color:var(${r.clean ? '--good' : '--bad'})">${r.clean ? '✓ DRC clean' : r.ran ? '✗ ' + r.count + ' rule violations' : 'The check did not finish'}</b><br>${esc(gdsCheckText(r))}${r.ran && !r.clean ? '<br>' + r.rules.slice(0, 12).map(x => `<span class="muted">${esc(x.rule)}: ${x.where.map(w => `(${w.x}, ${w.y})`).join(' ')}</span>`).join('<br>') : ''}`;
+  // the result of the proof that the gates match the Verilog, in plain words
+  function equivText(r) {
+    const more = [(r.blocks_not_compared || []).length ? 'Your own blocks are taken as given, and what the logic sends to them is compared: ' + r.blocks_not_compared.join(', ') + '.' : '', (r.pads ? 'The pads are left out: the logic between them is compared.' : '')].filter(Boolean);
+    if ((r.scan_off || []).length) more.push('The scan chain is switched off for the proof (scan enable held at 0).');
+    if (r.proven) return `✓ Proven in ${r.seconds} s: the gates do the same as the Verilog, at all ${r.points} compared signals (outputs and registers). ${more.join(' ')}`;
+    if (r.error) return `The proof did not finish: ${r.error}.`;
+    return `✗ Not proven: ${(r.unproven || []).join(', ') || 'some signals'} may differ between the gates and the Verilog (${r.points} signals compared, ${r.seconds} s). A register without a reset, or a memory, can cause this without a real fault: run the testbench on the gates too. ${more.join(' ')}`;
+  }
   // every file of one design as a zip: { id } a build, { block } a finished analog block
   async function allFiles(api, body) {
     try { return await api('export_all', body); } catch (e) { if (/unknown chip-tools action/.test(e.message)) throw new Error('The CircuitPilot app on this PC is too old for this download: update it first.'); throw e; }
+  }
+
+  // the module a testbench expects, around the finished gates of a build (cp_dut): the same ports; on a full chip they go to the pads
+  function gateWrapper(mod, full) {
+    const P = full ? '_PAD' : '';
+    return `module ${mod.name} (${mod.ports.map(p => `${p.dir === 'inout' ? 'inout' : p.dir} wire ${p.width ? p.width + ' ' : ''}${p.name}`).join(', ')});\n    cp_dut u (${mod.ports.map(p => `.${p.name}${P}(${p.name})`).join(', ')});\nendmodule\n`;
+  }
+  // what to send for a simulation of the gates of build `job`, or { error }. Only the testbench files go along: the design is the gates.
+  function gateSim(cfg, job) {
+    const src = designOnly(cfg.files), tb = benchOf(cfg.files, cfg.top), core = job && (job.core || job.top), mod = modules(src).find(m => m.name === core);
+    if (!tb) return { error: 'Add a testbench first.' }; if (!job || !(job.files || []).includes('netlist') || job.state === 'running') return { error: 'Build the design first: the gates come from a build.' };
+    if (!mod || core !== cfg.top) return { error: `The last build is of "${core}", not of "${cfg.top}": build this design first.` };
+    if (mod.ports.some(p => p.width && !/^\[\s*\d+\s*:\s*\d+\s*\]$/.test(p.width))) return { error: 'A port width uses a parameter: write the numbers.' };
+    const files = Object.fromEntries(Object.entries(cfg.files).filter(([n]) => !(n in src)));
+    return { files, top: tb.top, gates: { id: job.id, wrapper: gateWrapper(mod, !!job.full) } };
   }
 
   // ---------- reading the Verilog (enough to name the top module and its clock) ----------
@@ -809,7 +945,7 @@ Do not claim that something passed unless the tool's result says so. If a result
           <button data-cppick="own" style="text-align:left;padding:10px;white-space:normal;line-height:1.45"><b>Another process…</b><br><span class="small muted">your own PDK folder for the logic, a profile file for the analog side</span></button></div>${chosen() ? '<div style="margin-top:8px"><button class="small" data-cpchoose="close">Keep the present one</button></div>' : ''}</div>`;
       }
     }
-    const modeHtml = m => `<div class="cp-proc"></div><div class="seg" style="margin-bottom:10px">${[['digital', 'Digital: Verilog to GDS'], ['analog', 'Analog: SPICE']].map(([k, n]) => `<button data-cpmode="${k}" class="${k === m ? 'on' : ''}" style="flex:1">${n}</button>`).join('')}</div>`;
+    const modeHtml = m => `<div class="cp-proc"></div><div class="seg" style="margin-bottom:10px">${[['digital', 'Digital: Verilog to GDS'], ['analog', 'Analog: SPICE']].map(([k, n]) => `<button data-cpmode="${k}" class="${k === m ? 'on' : ''}" style="flex:1">${n}</button>`).join('')}</div><button data-cptour class="small" style="width:100%;margin-bottom:10px" title="A walk through everything ChipPilot can do. About two minutes.">▶ Tour: what ChipPilot can do</button>`;
     let analogUi = null;
     root.innerHTML = `<div class="pilot-side" id="cpSideD">${modeHtml('digital')}
       <div class="card"><h3>Design</h3>
@@ -840,18 +976,19 @@ Do not claim that something passed unless the tool's result says so. If a result
         <div class="note" id="cpExtraNote"></div>
       </details>
       <div class="card"><h3>Simulate</h3>
-        <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="cpSim">Run testbench</button><button id="cpMkTb">Add a testbench</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="cpSim">Run testbench</button><button id="cpSimG" title="The same testbench on the finished gates of the last build, with the cell delays of the layout where the simulator can use them">Run on the gates</button><button id="cpMkTb">Add a testbench</button></div>
         <div class="note" id="cpSimNote"></div>
       </div>
       <div class="card"><h3>Build</h3>
         <div id="cpIssues"></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="cpBuild" class="primary">Build GDS</button><button id="cpSynth" title="Stops after synthesis: checks the Verilog and counts the cells in under a minute">Check only</button><button id="cpCancel" class="hidden">Cancel</button></div>
+        <label class="small" id="cpScanRow" style="display:block;margin:6px 0 2px" title="Every flip-flop becomes a scan flip-flop, joined into a chain. With it you can shift test patterns through finished chips to find the bad ones. New pins: scan_enable_0, scan_in_0."><input type="checkbox" id="cpScan"> Add a scan chain for testing (core block)</label>
         <div class="note">Experimental. A build takes a few minutes for a small design. The first one also downloads the process files.</div>
       </div>
-      <details class="card" id="cpCad"><summary style="cursor:pointer"><b class="small" style="text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Cadence Genus and Innovus</b></summary><div id="cpCadBody"></div></details>
+      <details class="card" id="cpCad"><summary style="cursor:pointer"><b class="small" style="text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Export: Cadence, Synopsys, Tiny Tapeout</b></summary><div id="cpCadBody"></div></details>
       <div class="card"><h3>Earlier builds</h3><div id="cpRuns" class="note">None yet.</div></div>
       <div id="cpLink"></div>
-      <div class="card"><h3>Layout viewer</h3><button id="cpGds">Open a GDS file…</button><input id="cpGdsFile" type="file" accept=".gds,.gds2,.gdsii" class="hidden"><div class="note">Shows any GDS file from this computer. Nothing is uploaded.</div></div>
+      <div class="card"><h3>Layout viewer</h3><button id="cpGds">Open a GDS file…</button><input id="cpGdsFile" type="file" accept=".gds,.gds2,.gdsii" class="hidden"><div class="note">Shows any GDS file from this computer, for example the result of Innovus or IC Compiler II. Nothing is uploaded. You can then check it with the layout rules of the chosen process.</div></div>
     </div>
     <div class="pilot-main" id="cpMainD"><div class="cp-choose"></div>
       <div id="cpSetup"></div>
@@ -878,7 +1015,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       $('#cpSideD').classList.toggle('hidden', an); $('#cpMainD').classList.toggle('hidden', an); $('#cpSideA').classList.toggle('hidden', !an); $('#cpMainA').classList.toggle('hidden', !an);
       if (an && !analogUi) analogUi = ChipAnalog.mount({ side: $('#cpSideA'), main: $('#cpMainA'), P, api, status: () => st, refresh: async () => { try { st = await api('status'); } catch (e) { st = { offline: true, message: e.message }; } drawSetup(); }, modeHtml: modeHtml('analog'), a: cfg.analog, choose: chooseProcess, save, verilog: () => cfg.files, addVerilog: (n, x) => { cfg.files[n] = x; save(); drawTabs(); drawDesign(); },
         useBlock: (blk, pins) => {      // an analog block made here becomes an own block of the digital design
-          cfg.blocks = (cfg.blocks || []).filter(b => b.name !== blk.name).concat([{ name: blk.name, gds: blk.gds, lef: blk.lef, spice: blk.spice, inst: 'u_' + blk.name, x: 405, y: 405, rot: 'N', bw: blk.width, bh: blk.height, process: blk.process }]);
+          cfg.blocks = (cfg.blocks || []).filter(b => b.name !== blk.name).concat([{ name: blk.name, gds: blk.gds, lef: blk.lef, spice: blk.spice, lib: blk.lib || '', inst: 'u_' + blk.name, x: 405, y: 405, rot: 'N', bw: blk.width, bh: blk.height, process: blk.process }]);
           const f = blk.name + '_block.v';
           cfg.files[f] = `// ${blk.name}: analog block made in ChipPilot (Analog mode). Its layout comes from the block's GDS and LEF.\n// Use it in your top module:  ${blk.name} u_${blk.name} (${pins.map(p => '.' + p + '(' + p + ')').join(', ')});\n// Connect its pins to inout ports of the top module: each becomes an analog pad in a full chip.\n(* blackbox *)\nmodule ${blk.name} (${pins.map(p => ((blk.digital || {})[p] || 'inout') + ' wire ' + p).join(', ')});\nendmodule\n`;
           save(); setMode('digital'); cur = f; drawTabs(); drawDesign(); drawBlocks(); const dt = root.querySelector('details.card'); if (dt) dt.open = true;
@@ -888,7 +1025,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       drawChooser();
     }
     root.addEventListener('click', e => {
-      const at = q => e.target.closest && e.target.closest(q), b = at('[data-cpmode]'), k = at('[data-cppick]'), c = at('[data-cpchoose]'); if (b) setMode(b.dataset.cpmode);
+      const at = q => e.target.closest && e.target.closest(q), b = at('[data-cpmode]'), k = at('[data-cppick]'), c = at('[data-cpchoose]'); if (at('[data-cptour]')) return startTour(); if (b) setMode(b.dataset.cpmode);
       if (k) { cfg.choosing = false; chooseProcess(k.dataset.cppick); fetchProcess(k.dataset.cppick); if (k.dataset.cppick === 'own') P.toast('Give your PDK folder under Process and size (Digital). For the analog side see “Use another process…” in Analog.', 9000); }
       if (c) { cfg.choosing = c.dataset.cpchoose === 'open'; drawChooser(); if (cfg.choosing) { const q = root.querySelector((cfg.mode === 'analog' ? '#cpMainA' : '#cpMainD') + ' [data-chooser]'); if (q) q.scrollIntoView({ block: 'start' }); } }
     });
@@ -946,9 +1083,9 @@ Do not claim that something passed unless the tool's result says so. If a result
       $('#cpIssues').innerHTML = issues.map(i => `<div class="warnbox"${i.level === 'error' ? ' style="border-color:var(--bad)"' : ''}>${esc(i.text)}</div>`).join('');
       const busy = job && job.state === 'running', ready = st && st.ready, bad = issues.some(i => i.level === 'error');
       $('#cpBuild').disabled = $('#cpSynth').disabled = busy || !ready || bad;
-      $('#cpCancel').classList.toggle('hidden', !busy);
+      $('#cpCancel').classList.toggle('hidden', !busy); $('#cpScan').checked = !!cfg.scan && cfg.kind === 'core'; $('#cpScan').disabled = cfg.kind !== 'core'; $('#cpScanRow').style.opacity = cfg.kind === 'core' ? '' : '.5';
       const tb = benchOf(cfg.files, cfg.top);
-      $('#cpSim').disabled = !tb || !ready || simBusy; $('#cpMkTb').classList.toggle('hidden', !!tb || !top);
+      $('#cpSim').disabled = !tb || !ready || simBusy; $('#cpSimG').disabled = !tb || !ready || simBusy || !(job && job.state !== 'running' && (job.files || []).includes('netlist')); $('#cpSimG').classList.toggle('hidden', !tb); $('#cpMkTb').classList.toggle('hidden', !!tb || !top);
       $('#cpSimNote').textContent = tb ? `${tb.file} runs in Icarus Verilog. Print PASS or FAIL with $display; $dumpfile gives the waveforms.` : 'A testbench is a Verilog file named like ' + (cfg.top || 'design') + '_tb.v. It is simulated and never built into the chip.';
     }
     // the files of a process are downloaded once, when it is chosen
@@ -957,22 +1094,33 @@ Do not claim that something passed unless the tool's result says so. If a result
       let done = false; setTimeout(() => { if (!done) P.toast('Getting the files of this process (once, a few minutes). You can keep working; the first simulation waits for them.', 12000); }, 4000);
       try { await api('process_files', { process: id }); done = true; } catch (e) { done = true; P.toast(e.message, 12000); }
     }
-    // ---------- export to Cadence Genus and Innovus (chipcadence.js) ----------
+    // ---------- exports for other tools: Cadence Genus and Innovus, Synopsys Design Compiler and IC Compiler II (chipcadence.js), Tiny Tapeout ----------
     const kitStore = 'cp.chip.cadence', kit = () => { try { return JSON.parse(localStorage.getItem(kitStore)) || {}; } catch (e) { return {}; } }, ownKit = () => cfg.pdk === 'own' || !!cfg.cadOwn;
+    const FLOWS = { cadence: ['Cadence Genus and Innovus', 'Genus (synthesis) and Innovus (place and route)'], synopsys: ['Synopsys Design Compiler and IC Compiler II', 'Design Compiler (synthesis) and IC Compiler II (place and route)'], tt: ['Tiny Tapeout', ''] }, flow = () => FLOWS[cfg.cadFlow] ? cfg.cadFlow : 'cadence';
     function drawCadence() {
-      const k = kit(), esc2 = v => esc(v == null ? '' : v);
-      $('#cpCadBody').innerHTML = `<div class="note" style="margin-top:8px">Your design as scripts for Genus (synthesis) and Innovus (place and route). They run on a machine with these tools and a Cadence licence, not here.</div>
+      const k = kit(), esc2 = v => esc(v == null ? '' : v), f = flow(), pick = `<div class="field" style="margin-top:8px"><label>Export for</label><select id="cpCadFlow">${Object.entries(FLOWS).map(([id, x]) => `<option value="${id}"${id === f ? ' selected' : ''}>${x[0]}</option>`).join('')}</select></div>`;
+      if (f === 'tt') { const t = cfg.tt || {};
+        $('#cpCadBody').innerHTML = `${pick}<div class="note">A low-cost way to get a small design made: it shares a chip with many others. Your design goes into their fixed frame of 8 inputs, 8 outputs, 8 pins that can be either, a clock and a reset. Tiny Tapeout builds the layout itself, from a GitHub repository.</div>
+          ${[['title', 'Title', cfg.top || ''], ['author', 'Author', ''], ['description', 'What it does (one line)', '']].map(([id, l, ex]) => `<div class="field"><label>${l}</label><input data-tt="${id}" placeholder="${esc(ex)}" value="${esc2(t[id])}"></div>`).join('')}
+          <button id="cpCadGo">Export for Tiny Tapeout</button><div class="note" id="cpCadNote"></div>`; return; }
+      $('#cpCadBody').innerHTML = `${pick}<div class="note">Your design as scripts for ${FLOWS[f][1]}. They run on a machine with these tools and a licence, not here.</div>
         <label class="small" style="display:block;margin:8px 0"><input type="checkbox" id="cpCadOwn"${ownKit() ? ' checked' : ''}${cfg.pdk === 'own' ? ' disabled' : ''}> Use my own PDK (for example TSMC)</label>
-        ${ownKit() ? `<div class="note">Paths as they are on that machine. They stay in this browser and are not saved with the project. Several entries: put a space between them.</div>${ChipCadence.FIELDS.map(([id, label, ex, must]) => `<div class="field"><label>${esc(label)}${must ? '' : ' <span class="muted">(optional)</span>'}</label><input data-cadkit="${id}" placeholder="${esc(ex)}" value="${esc2(k[id])}" spellcheck="false"></div>`).join('')}` : `<div class="note">Process files of ${esc(PDK_NAMES[cfg.pdk] || cfg.pdk)} are filled in.</div>`}
-        <button id="cpCadGo">Export for Genus and Innovus</button><div class="note" id="cpCadNote"></div>`;
+        ${ownKit() ? `<div class="note">Paths as they are on that machine. They stay in this browser and are not saved with the project. Several entries: put a space between them.</div>${ChipCadence.FIELDS.filter(x => !x[4] || x[4] === f).filter(x => f !== 'synopsys' || !/^qrc/.test(x[0])).map(([id, label, ex, must]) => `<div class="field"><label>${esc(f === 'synopsys' && id === 'map' ? 'GDS layer map for IC Compiler II' : f === 'synopsys' && /^lib/.test(id) ? label.replace('(.lib)', '(.db or .lib)') : label)}${must ? '' : ' <span class="muted">(optional)</span>'}</label><input data-cadkit="${id}" placeholder="${esc(ex)}" value="${esc2(k[id])}" spellcheck="false"></div>`).join('')}` : `<div class="note">Process files of ${esc(PDK_NAMES[cfg.pdk] || cfg.pdk)} are filled in.</div>`}
+        <button id="cpCadGo">Export for ${f === 'synopsys' ? 'Design Compiler and IC Compiler II' : 'Genus and Innovus'}</button><div class="note" id="cpCadNote"></div>`;
     }
     async function exportCadence() {
-      const btn = $('#cpCadGo'), note = $('#cpCadNote'); btn.disabled = true;
+      const btn = $('#cpCadGo'), note = $('#cpCadNote'), f = flow(); btn.disabled = true;
       try {
         if (cur && $('#cpCode') && cfg.files[cur] != null && !$('#cpCode').classList.contains('hidden')) cfg.files[cur] = $('#cpCode').value;
-        const get = async (name, kind) => Uint8Array.from(atob((await api('layout_file', { name, kind })).data), c => c.charCodeAt(0));
-        const r = await ChipCadence.design(cfg, { designOnly, modules, check, makeChip, macros, blockDie }, { kit: ownKit() ? kit() : null, get });
-        const f = Object.fromEntries(r.files.map(q => [r.top + '-cadence/' + q.name, q.bytes || q.text])), u = URL.createObjectURL(new Blob([makeZip(f)], { type: 'application/zip' })), l = document.createElement('a'); l.href = u; l.download = r.top + '-cadence.zip'; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000);
+        const get = async (name, kind) => Uint8Array.from(atob((await api('layout_file', { name, kind })).data), c => c.charCodeAt(0)), zip = (name, files) => P.download(name, makeZip(files), 'application/zip');
+        if (f === 'tt') {
+          const bad = check(cfg).filter(i => i.level === 'error'); if (bad.length) throw new Error(bad.map(i => i.text).join(' '));
+          const r = tinyTapeout(cfg, Object.assign({ cells: job && job.metrics && job.core === cfg.top ? job.metrics.design__instance__count : 0 }, cfg.tt)); if (r.error) throw new Error(r.error);
+          zip(r.top + '.zip', Object.fromEntries(Object.entries(r.files).map(([n, t]) => [r.top + '/' + n, t])));
+          note.innerHTML = `Exported ${Object.keys(r.files).length} files as ${esc(r.top)}. Start with README.md.<br>Good to know:<br>${r.notes.map(x => '• ' + esc(x)).join('<br>')}`; return;
+        }
+        const r = await ChipCadence.design(cfg, { designOnly, modules, check, makeChip, macros, blockDie }, { kit: ownKit() ? kit() : null, get, flow: f }), dir = r.top + (f === 'synopsys' ? '-synopsys' : '-cadence');
+        zip(dir + '.zip', Object.fromEntries(r.files.map(q => [dir + '/' + q.name, q.bytes || q.text])));
         note.innerHTML = `Exported ${r.files.length} files. Start with README.txt.<br>Good to know:<br>${r.notes.map(x => '• ' + esc(x)).join('<br>')}`;
       } catch (e) { note.textContent = e.message; } finally { btn.disabled = false; }
     }
@@ -1055,7 +1203,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         ${directRows(job)}
         ${cellRows.length ? `<details style="margin-top:8px"${job.to ? ' open' : ''}><summary class="small muted">Cells used (${cellRows.reduce((n, c) => n + c[1], 0)} from synthesis, ${cellRows.length} kinds)</summary><table class="pt" style="max-width:420px"><tr><th>Cell</th><th>What it is</th><th class="num">Count</th></tr>${cellRows.map(c => `<tr><td><code>${esc(c[0])}</code></td><td class="muted">${esc(cellKind(c[0]))}</td><td class="num">${c[1]}</td></tr>`).join('')}</table></details>` : ''}
         ${(job.warnings || []).length ? `<details style="margin-top:6px"><summary class="small muted">${job.warnings.length} warnings from the flow</summary><pre class="small" style="max-height:200px;overflow:auto;white-space:pre-wrap">${esc(job.warnings.join('\n'))}</pre></details>` : ''}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px">${has('gds') ? '<button class="primary" data-get="gds">Download GDS</button>' : ''}${has('netlist') ? '<button data-get="netlist">Gate netlist (.v)</button>' : ''}${has('def') ? '<button data-get="def">DEF</button>' : ''}<button data-get="all" title="One zip: GDS, LEF, DEF, netlists, SPICE, Verilog, timing files, reports">All files (.zip)</button><button data-get="metrics">All figures (.json)</button><button data-get="log">Log</button><button data-get="config">LibreLane config</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px">${has('gds') ? '<button class="primary" data-get="gds">Download GDS</button>' : ''}${has('netlist') ? '<button data-get="netlist">Gate netlist (.v)</button>' : ''}${has('def') ? '<button data-get="def">DEF</button>' : ''}${has('netlist') ? '<button id="cpEquiv" title="A proof that the finished gates do the same as your Verilog. No testbench is needed.">Prove gates = Verilog</button>' : ''}${!job.to ? '<button id="cpDrop" title="Where the supply voltage sags inside the chip, from the analysis of the build">Voltage drop map</button>' : ''}<button data-get="all" title="One zip: GDS, LEF, DEF, netlists, SPICE, Verilog, timing files, reports">All files (.zip)</button><button data-get="metrics">All figures (.json)</button><button data-get="log">Log</button><button data-get="config">LibreLane config</button></div>
         ${has('gds') ? `<div style="margin:6px 0"><button data-gdsview="1">Open the layout viewer</button> <span class="note">pan, zoom and switch layers</span></div><div id="cpView"></div>` : ''}
         ${has('png') ? `<div id="cpPng" class="note">Loading the layout picture…</div>` : ''}
         <details style="margin-top:8px"><summary class="small muted">Log (last lines)</summary><pre class="small" style="max-height:260px;overflow:auto;white-space:pre-wrap">${esc(job.log || '')}</pre></details>
@@ -1112,7 +1260,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         let extra = {}; try { extra = (cfg.extra || '').trim() ? JSON.parse(cfg.extra) : {}; } catch (e) { }
         const mac = macros(cfg.blocks, !!chip); if (Object.keys(mac.macros).length) extra = Object.assign({ MACROS: mac.macros }, extra);
         const r = await api('build', { files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk === 'own' ? cfg.ownPdk : cfg.pdk, util: +cfg.util || 40, die: die && cfg.kind === 'core' ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top,
-          chip: chip ? { verilog: chip.verilog, sdc: chip.sdc, pads: chip.pads, die: chip.die, core: chip.core, clockPort: chip.clockPort, clockNet: chip.clockNet } : null, flow: cfg.kind === 'mine' && !to ? 'Chip' : '', magic_drc: !!cfg.magicDrc,
+          chip: chip ? { verilog: chip.verilog, sdc: chip.sdc, pads: chip.pads, die: chip.die, core: chip.core, clockPort: chip.clockPort, clockNet: chip.clockNet } : null, flow: cfg.kind === 'mine' && !to ? 'Chip' : '', magic_drc: !!cfg.magicDrc, scan: !!cfg.scan && cfg.kind === 'core' && !to,
           own: cfg.pdk === 'own' ? { root: cfg.ownRoot, pdk: cfg.ownPdk, scl: cfg.ownScl, pad: cfg.ownPad } : null, folder: cfg.folder || '', extra });
         cfg.last = r.id; cfg.built = { id: r.id, key: filesKey() }; save(); png = ''; pngFor = '';
         job = await api('job', { id: r.id });
@@ -1187,19 +1335,31 @@ Do not claim that something passed unless the tool's result says so. If a result
       chatBusy = null; chatNote = ''; drawChat();
     }
     function showSim(tb, r) {
-      const box = $('#cpSimOut'), v = verdict(r); if (v.pass && cfg.simPass !== filesKey()) { cfg.simPass = filesKey(); save(); }
-      if (v.pass && typeof ChipTape !== 'undefined') { const w = ChipTape.vectors(r.waves, ChipBoard.pinout(cfg)); cfg.vectors = w ? { key: filesKey(), v: w } : null; save(); drawBoard(); }
-      box.innerHTML = `<div class="card${v.bad ? ' bad' : ''}"><h3>Simulation · ${esc(tb.top)} · ${r.seconds} s</h3><div style="margin-bottom:6px"><b style="color:var(${v.bad ? '--bad' : v.pass ? '--ok, #3ecf8e' : '--text'})">${esc(v.text)}</b></div>
+      const box = $('#cpSimOut'), v = verdict(r); if (r.gates) { cfg.gatePass = v.pass ? { id: job && job.id, key: filesKey() } : null; save(); } else if (v.pass && cfg.simPass !== filesKey()) { cfg.simPass = filesKey(); save(); }
+      if (v.pass && !r.gates && typeof ChipTape !== 'undefined') { const w = ChipTape.vectors(r.waves, ChipBoard.pinout(cfg)); cfg.vectors = w ? { key: filesKey(), v: w } : null; save(); drawBoard(); }
+      box.innerHTML = `<div class="card${v.bad ? ' bad' : ''}"><h3>Simulation${r.gates ? ' on the gates' : ''} · ${esc(tb.top)} · ${r.seconds} s</h3><div style="margin-bottom:6px"><b style="color:var(${v.bad ? '--bad' : v.pass ? '--ok, #3ecf8e' : '--text'})">${esc(v.text)}</b></div>${r.gates ? `<div class="note" style="margin-bottom:6px">${(r.notes || []).map(x => esc(x[0].toUpperCase() + x.slice(1) + '.')).join(' ')}</div>` : ''}
         <pre class="small" style="max-height:220px;overflow:auto;white-space:pre-wrap;margin:0 0 8px">${esc(r.output || '(the testbench printed nothing)')}</pre>
         ${r.waves && r.waves.signals.length ? `<canvas id="cpWave" style="width:100%;display:block;border:1px solid var(--line);border-radius:6px"></canvas><div class="note">${r.waves.signals.length} signals over ${(t => +(r.waves.end * t.k).toPrecision(4) + ' ' + t.unit)(timeUnit(r.waves.timescale, r.waves.end))}. Buses are shown in hex.</div>` : '<div class="note">No waveforms: add $dumpfile("waves.vcd"); $dumpvars(0, ' + esc(tb.top) + '); to the testbench.</div>'}</div>`;
       if (r.waves && r.waves.signals.length) drawWaves($('#cpWave'), r.waves);
     }
-    async function simulate() {
+    let dropFor = null, anyGds = null;
+    // ---------- the tour: every feature in the order of the work, first the logic, then the analog side ----------
+    function startTour() {
+      if (typeof Welcome === 'undefined' || !Welcome.tour) return;
+      const was = cfg.mode === 'analog' ? 'analog' : 'digital', to = m => () => { if ((cfg.mode === 'analog' ? 'analog' : 'digital') !== m) setMode(m); }, D = to('digital'), A = to('analog'), open = id => () => { D(); const d = $(id); if (d) d.open = true; };
+      Welcome.tour(TOUR.map(s => Object.assign({}, s, { before: s.open ? open(s.open) : s.mode === 'analog' ? A : D })), () => { if (!closed) setMode(was); });
+    }
+    function showEquiv(r) {
+      let box = $('#cpEquivOut'); if (!box) { box = document.createElement('div'); box.id = 'cpEquivOut'; box.className = 'warnbox'; box.style.margin = '8px 0'; $('#cpEquiv').parentNode.insertAdjacentElement('afterend', box); }
+      box.style.borderColor = r.proven ? 'var(--good)' : 'var(--bad)'; box.innerHTML = esc(equivText(r));
+    }
+    async function simulate(gates) {
       const tb = benchOf(cfg.files, cfg.top); if (!tb) return;
       cfg.files[cur] = $('#cpCode').value; save(); simBusy = true; drawDesign();
-      const box = $('#cpSimOut'); box.innerHTML = `<div class="card"><h3>Simulation</h3><div class="note">Running ${esc(tb.file)}…</div></div>`;
+      const box = $('#cpSimOut'); box.innerHTML = `<div class="card"><h3>Simulation</h3><div class="note">Running ${esc(tb.file)}${gates ? ' on the gates of the last build' : ''}…</div></div>`;
       try {
-        showSim(tb, await api('sim', { files: cfg.files, top: tb.top }));
+        const req = gates ? gateSim(cfg, job) : { files: cfg.files, top: tb.top }; if (req.error) throw new Error(req.error);
+        showSim(tb, await api('sim', req));
       } catch (e) { box.innerHTML = `<div class="card bad"><h3>Simulation</h3><div>${esc(e.message)}</div></div>`; }
       simBusy = false; drawDesign();
     }
@@ -1223,6 +1383,20 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (t.id === 'cpOpen') { $('#cpFile').click(); return; }
       if (t.id === 'cpMkTb') { const mod = modules(designOnly(cfg.files)).find(m => m.name === cfg.top); if (!mod) return; cfg.files[cur] = $('#cpCode').value; const name = cfg.top + '_tb.v'; cfg.files[name] = makeBench(mod, cfg.clock, cfg.period); cur = name; save(); drawTabs(); drawDesign(); return; }
       if (t.id === 'cpSim') return simulate();
+      if (t.id === 'cpSimG') return simulate(true);
+      if (t.id === 'cpAnyDrc' && anyGds) {
+        const note = $('#cpAnyNote'); t.disabled = true; note.textContent = 'Checking… keep this page open.';
+        try { const u = new Uint8Array(anyGds.buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); note.innerHTML = gdsCheckHtml(await api('check_gds', { process: cfg.pdk, data: btoa(s) }), esc); }
+        catch (er) { note.textContent = er.message; } t.disabled = false; return;
+      }
+      if (t.id === 'cpDrop' || t.dataset.dropnet) {
+        try { if (!dropFor || dropFor.id !== job.id) dropFor = await api('irdrop', { id: job.id }); } catch (er) { P.toast(er.message, 8000); return; }
+        let box = $('#cpDropOut'); if (!box) { box = document.createElement('div'); box.id = 'cpDropOut'; box.style.margin = '8px 0'; t.closest('div').insertAdjacentElement('afterend', box); }
+        const k = Math.max(0, dropFor.nets.findIndex(n => n.net === (t.dataset.dropnet || dropFor.nets[0].net))), n = dropFor.nets[k];
+        box.innerHTML = `<div class="note">${esc(dropText(dropFor))}</div><div style="display:flex;gap:6px;margin:6px 0;flex-wrap:wrap">${dropFor.nets.map((q, i) => `<button data-dropnet="${esc(q.net)}"${i === k ? ' class="primary"' : ''}>${esc(q.net)}</button>`).join('')}<span class="small muted" style="align-self:center">blue: no drop · red: ${n.worst_mv.toPrecision(3)} mV · ${Math.round(n.box[2] - n.box[0])} × ${Math.round(n.box[3] - n.box[1])} µm</span></div><canvas id="cpDropCv" style="width:100%;max-width:520px;display:block;border:1px solid var(--line);border-radius:6px"></canvas>`;
+        dropDraw($('#cpDropCv'), n); return;
+      }
+      if (t.id === 'cpEquiv') { t.disabled = true; const old = t.textContent; t.textContent = 'Proving…'; try { const r = await api('equiv', { id: job.id }); cfg.equiv = { id: job.id, proven: !!r.proven }; save(); showEquiv(r); } catch (er) { P.toast(er.message, 7000); } t.disabled = false; t.textContent = old; return; }
       if (t.id === 'cpSend') { const a = $('#cpAsk'), v = a.value; a.value = ''; return chatSend(v); }
       if (t.id === 'cpStop') { if (chatBusy) chatBusy.abort(); return; }
       if (t.id === 'cpAddBlock') { cfg.blocks = cfg.blocks || []; cfg.blocks.push({ name: '', gds: '', lef: '', inst: '', x: 0, y: 0 }); save(); drawDesign(); return; }
@@ -1252,7 +1426,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (t.id === 'cpAddBlock') { const b = libBlock(t.value); t.value = ''; if (!b) return; for (const [n, x] of Object.entries(b.files)) if (!isTb(n)) { cfg.files[n] = x; cur = n; } save(); drawTabs(); drawDesign(); P.toast(`${b.label}: ${b.about} Connect it in your top module, or ask the assistant to.`, 9000); return; }
       if (t.id === 'cpSample') { const s = t.value.startsWith('lib:') ? libBlock(t.value.slice(4)) : SAMPLES[t.value]; t.value = ''; if (!s) return; if (!confirm('Replace the Verilog of this design with the example "' + s.name + '"?')) return; cfg.files = JSON.parse(JSON.stringify(s.files)); cfg.top = s.name; cfg.about = s.about ? s.about + (s.cells ? ` About ${s.cells} cells.` : '') : ''; $('#cpAbout').textContent = cfg.about; cfg.clock = s.clock || 'clk'; if (s.period) { cfg.period = s.period; $('#cpPeriod').value = s.period; } if (s.kind) { if (!cfg.pdkSet) { cfg.pdk = s.pdk; $('#cpPdk').value = s.pdk; } cfg.kind = PADS[cfg.pdk] ? s.kind : 'core'; $('#cpKind').value = cfg.kind; drawChooser(); } cur = Object.keys(cfg.files)[0]; save(); drawTabs(); drawDesign(); return; }
       if (t.id === 'cpFile') { const fs = [...t.files]; Promise.all(fs.map(f => f.text().then(x => [f.name.replace(/[^\w.-]/g, '_'), x]))).then(list => { for (const [n, x] of list) { cfg.files[n] = x; cur = n; } cfg.top = ''; cfg.clock = ''; save(); drawTabs(); drawDesign(); }); t.value = ''; return; }
-      if (t.id === 'cpGdsFile') { const f = t.files[0]; t.value = ''; if (!f) return; f.arrayBuffer().then(buf => { $('#cpAny').innerHTML = `<div class="card"><h3>${esc(f.name)}</h3><div id="cpAnyView"></div></div>`; showGds(buf, $('#cpAnyView')); }); return; }
+      if (t.id === 'cpGdsFile') { const f = t.files[0]; t.value = ''; if (!f) return; f.arrayBuffer().then(buf => { anyGds = { name: f.name, buf }; $('#cpAny').innerHTML = `<div class="card"><h3>${esc(f.name)}</h3><div id="cpAnyView"></div>${PDK_NAMES[cfg.pdk] ? `<div style="margin-top:8px"><button id="cpAnyDrc">Check with the rules of ${esc(PDK_NAMES[cfg.pdk])}</button><div class="note" id="cpAnyNote">The foundry's layout rules (DRC), run on this PC. A full chip can take half an hour.</div></div>` : ''}</div>`; showGds(buf, $('#cpAnyView')); }); return; }
       if (t.id === 'cpTop') { cfg.top = t.value; cfg.clock = ''; }
       if (t.id === 'cpClock') cfg.clock = t.value || null;
       if (t.id === 'cpPeriod') cfg.period = Math.max(0.5, +t.value || 20);
@@ -1260,6 +1434,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (t.id === 'cpKind') { cfg.kind = t.value; if (cfg.kind === 'chip' && !PADS[cfg.pdk]) { cfg.kind = 'core'; t.value = 'core'; P.toast(`${procName(cfg.pdk)} has no pad ring here yet. A full chip is possible on ${Object.keys(PADS).map(k => PDK_NAMES[k]).join(' and ')}.`, 7000); } }
       if (t.id === 'cpDrive') cfg.drive = +t.value;
       if (t.id === 'cpMagic') { cfg.magicDrc = t.checked; save(); return; }
+      if (t.id === 'cpScan') { cfg.scan = t.checked; save(); return; }
       if (t.id === 'cpAuto') { cfg.chatAuto = t.checked; save(); return; }
       for (const [id, key] of [['cpOwnRoot', 'ownRoot'], ['cpOwnPdk', 'ownPdk'], ['cpOwnScl', 'ownScl'], ['cpOwnPad', 'ownPad'], ['cpFolder', 'folder'], ['cpExtra', 'extra']]) if (t.id === id) cfg[key] = t.value.trim();
       if (t.dataset.bk) { const i = +t.closest('[data-blk]').dataset.blk; cfg.blocks[i][t.dataset.bk] = /^(x|y)$/.test(t.dataset.bk) ? +t.value || 0 : t.value.trim(); save(); drawDesign(); return; }
@@ -1275,7 +1450,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     });
     $('#cpAsk').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#cpSend').click(); } });
     drawCadence();
-    $('#cpCad').addEventListener('change', e => { const t = e.target; if (t.id === 'cpCadOwn') { cfg.cadOwn = t.checked; save(); drawCadence(); } else if (t.dataset.cadkit) { const k = kit(); k[t.dataset.cadkit] = t.value.trim(); try { localStorage.setItem(kitStore, JSON.stringify(k)); } catch (er) { P.toast('This browser does not keep the entries.', 5000); } } });
+    $('#cpCad').addEventListener('change', e => { const t = e.target; if (t.id === 'cpCadOwn') { cfg.cadOwn = t.checked; save(); drawCadence(); } else if (t.id === 'cpCadFlow') { cfg.cadFlow = t.value; save(); drawCadence(); } else if (t.dataset.tt) { cfg.tt = Object.assign({}, cfg.tt, { [t.dataset.tt]: t.value.trim() }); save(); } else if (t.dataset.cadkit) { const k = kit(); k[t.dataset.cadkit] = t.value.trim(); try { localStorage.setItem(kitStore, JSON.stringify(k)); } catch (er) { P.toast('This browser does not keep the entries.', 5000); } } });
     $('#cpCad').addEventListener('click', e => { if (e.target.id === 'cpCadGo') exportCadence(); });
     drawChooser(); drawTabs(); drawDesign(); drawChat(); refresh().then(drawChooser); if (typeof ChipLink !== 'undefined') ChipLink.hostCard($('#cpLink'), P);
     if (cfg.mode === 'analog') setMode('analog');
@@ -1283,7 +1458,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
-  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, allFiles, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES, DLIB, libBlock, libText };
+  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, macros, allFiles, TOUR, gdsCheckText, tinyTapeout, dropText, dropDraw, equivText, gateWrapper, gateSim, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES, DLIB, libBlock, libText };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS, analog SPICE (experimental)',
   long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks. Analog: simulate and size a SPICE netlist with the foundry models of the IHP 130 nm process.', open: ChipPilot.open });

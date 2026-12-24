@@ -25,7 +25,7 @@ proc read_lef {files} {
     while {[gets $h l] >= 0} { if {[regexp {^\s*MACRO\s+(\S+)\s*$} $l - m]} { set macro($m) 1; set in 1 } elseif {[regexp {^\s*END\s+(\S+)} $l - m]} { if {[info exists macro($m)]} { set in 0 } } elseif {!$in && [regexp {^\s*LAYER\s+([^\s;]+)\s*$} $l - m]} { set layer($m) 1 } elseif {!$in && [regexp {^\s*SITE\s+([^\s;]+)\s*$} $l - m]} { set site($m) 1 } }
     close $h }
 }
-proc is {what names} { upvar #0 $what A; foreach n $names { if {![info exists A($n)]} { fail "there is no $what $n in the LEF files" } } }
+proc is {what names} { if {$what eq "layer" && [info exists ::tech_tf]} { return }; upvar #0 $what A; foreach n $names { if {![info exists A($n)]} { fail "there is no $what $n in the LEF files" } } }
 proc value {a o} { set i [lsearch -exact $a $o]; if {$i < 0} { return "" }; return [lindex $a $i+1] }
 proc exists_all {l} { foreach f $l { if {![file exists $f]} { fail "no file $f" } } }
 # timing constraints: the same in both
@@ -42,6 +42,75 @@ proc current_design {} { return top }
 rename unknown tcl_unknown
 proc unknown {args} { fail "unknown command [lindex $args 0]" }
 proc redirect {a} { set i [lsearch -exact $a >]; if {$i < 0} { return $a }; if {$i != [llength $a]-2} { fail "one file after >" }; set h [open [lindex $a end] w]; puts $h "imitation"; close $h; return [lrange $a 0 $i-1] }
+# the two Synopsys tools: the same kind of imitation
+proc allow {name spec {pos *} {body {}}} { proc $name {args} "set a \[redirect \$args\]; opts [list $name] [list $spec] [list $pos] \$a; record [list $name] \$args; $body" }
+if {$tool eq "dc" || $tool eq "icc2"} {
+  set search_path {}
+  proc set_app_var {k v} { record set_app_var [list $k $v]; if {$k ni {target_library link_library search_path}} { fail "set_app_var $k" }; uplevel #0 [list set $k $v] }
+  allow set_host_options {-max_cores 1} 0
+  proc get_lib_cells {args} { opts get_lib_cells {-quiet 0} 1 $args; return [lindex $args end] }
+  proc sizeof_collection {c} { return [llength $c] }
+  proc get_cells {args} { return [lindex $args end] }
+  proc get_pins {args} { opts get_pins {-quiet 0 -physical_context 0} 1 $args; return [lindex $args end] }
+  allow read_sdc {} 1 { uplevel #0 [list source [lindex $args 0]] }
+  foreach c {report_area report_power report_qor} { allow $c {} 0 }
+  allow report_timing {-delay_type 1} 0
+}
+if {$tool eq "dc"} {
+  allow read_lib {} 1 { exists_all [lindex $args 0] }
+  allow write_lib {-format 1 -output 1} 1 { set h [open [value $args -output] w]; puts $h db; close $h }
+  allow define_design_lib {-path 1} 1
+  allow analyze {-format 1} 1 { exists_all [lindex $args end] }
+  allow elaborate {} 1 { after_step analyze }
+  allow current_design {} * { return top }
+  allow link {} 0 { after_step elaborate; exists_all [lrange $::link_library 1 end] }
+  allow check_design {} 0
+  allow check_timing {} 0
+  allow set_dont_use {} 1
+  allow compile_ultra {-no_autoungroup 0} 0 { after_step read_sdc }
+  allow change_names {-rules 1 -hierarchy 0} 0
+  allow report_constraint {-all_violators 0} 0
+  allow write {-format 1 -hierarchy 0 -output 1} 0 { after_step compile_ultra; set h [open [value $args -output] w]; puts $h "imitation"; close $h }
+  allow write_sdc {} 1
+}
+if {$tool eq "icc2"} {
+  allow save_block {-as 1} 0
+  allow save_lib {} 0
+  allow create_lib {-technology 1 -ref_libs 1} 1 { exists_all [value $args -ref_libs]; read_lef [value $args -ref_libs]; if {[value $args -technology] ne ""} { exists_all [value $args -technology]; set ::has_tech 1; set ::tech_tf 1 } }
+  allow read_tech_lef {} 1 { after_step create_lib; read_lef [lindex $args 0]; set ::has_tech 1 }
+  allow read_verilog {-top 1} 1 { if {![info exists ::has_tech]} { fail "no technology" }; exists_all [lindex $args end]; exists_all [lrange $::link_library 1 end] }
+  allow link_block {} 0 { after_step read_verilog }
+  allow read_parasitic_tech {-name 1 -tlup 1 -layermap 1} 0 { exists_all [value $args -tlup] }
+  allow set_parasitic_parameters {-late_spec 1 -early_spec 1} 0
+  allow set_lib_cell_purpose {-include 1} 1
+  allow set_ignored_layers {-min_routing_layer 1 -max_routing_layer 1} 0 { is layer [value $args -min_routing_layer]; is layer [value $args -max_routing_layer] }
+  allow initialize_floorplan {-boundary 1 -core_offset 1 -core_utilization 1} 0 { after_step link_block }
+  allow place_pins {-self 0} 0
+  allow set_cell_location {-coordinates 1 -orientation 1 -fixed 0} 1
+  allow create_keepout_margin {-type 1 -outer 1} 1
+  allow create_boundary_cells {-left_boundary_cell 1 -right_boundary_cell 1} 0 { is macro [string range [value $args -left_boundary_cell] 2 end] }
+  allow create_tap_cells {-lib_cell 1 -distance 1 -pattern 1} 0 { is macro [string range [value $args -lib_cell] 2 end] }
+  allow create_net {-power 0 -ground 0} 1
+  allow connect_pg_net {-net 1 -automatic 0} *
+  allow create_pg_ring_pattern {-horizontal_layer 1 -horizontal_width 1 -horizontal_spacing 1 -vertical_layer 1 -vertical_width 1 -vertical_spacing 1} 1 { is layer [value $args -horizontal_layer]; is layer [value $args -vertical_layer] }
+  allow create_pg_mesh_pattern {-layers 1} 1 { foreach l [value $args -layers] { is layer [lindex $l 0 1] } }
+  allow create_pg_std_cell_conn_pattern {-layers 1} 1 { is layer [value $args -layers] }
+  allow set_pg_strategy {-core 0 -pattern 1 -extension 1} 1
+  allow compile_pg {-strategies 1} 0 { after_step set_pg_strategy }
+  allow place_opt {} 0 { after_step compile_pg }
+  allow clock_opt {} 0 { after_step place_opt }
+  allow route_auto {} 0 { after_step place_opt }
+  allow route_opt {} 0 { after_step route_auto }
+  allow create_stdcell_fillers {-lib_cells 1} 0 { foreach c [value $args -lib_cells] { is macro [string range $c 2 end] } }
+  allow remove_stdcell_fillers_with_violation {} 0
+  allow check_routes {} 0 { after_step route_auto }
+  allow check_lvs {-max_errors 1} 0
+  allow check_pg_drc {} 0
+  allow write_verilog {-include 1} 1
+  allow write_def {} 1
+  allow write_parasitics {-format 1 -output 1} 0
+  allow write_gds {-hierarchy 1 -layer_map 1 -merge_files 1} 1 { after_step route_opt; exists_all [value $args -layer_map]; exists_all [value $args -merge_files] }
+}
 if {$tool eq "genus"} {
   proc set_db {args} {
     record set_db $args
@@ -58,7 +127,7 @@ if {$tool eq "genus"} {
   def syn_map {} 0 { after_step syn_generic }
   def syn_opt {} 0 { after_step syn_map }
   foreach {c o} {check_design {-unresolved 0} check_timing_intent {} report_timing {} report_area {} report_power {} report_gates {} report_messages {} write_hdl {} write_sdc {}} { proc $c {args} "set a \[redirect \$args\]; opts $c {$o} 0 \$a; record $c \$args" }
-} else {
+} elseif {$tool eq "innovus"} {
   def setMultiCpuUsage {-localCpu 1} 0
   def init_design {} 0 {
     foreach v {init_verilog init_top_cell init_lef_file init_mmmc_file init_pwr_net init_gnd_net} { if {![info exists ::$v]} { fail "$v is not set" } }

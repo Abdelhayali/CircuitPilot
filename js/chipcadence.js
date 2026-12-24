@@ -35,6 +35,7 @@ const ChipCadence = (() => {
     ['gds', 'GDS of the cells', '/pdk/gds/cells.gds', 0], ['map', 'GDS layer map for Innovus', '/pdk/innovus/gds.map', 1], ['qrcMax', 'QRC tech file, slow', '/pdk/qrc/rcworst/qrcTechFile', 0], ['qrcMin', 'QRC tech file, fast', '/pdk/qrc/rcbest/qrcTechFile', 0],
     ['node', 'Process in nm', '65', 1], ['site', 'Row site of the cells', 'core', 1], ['pwrPins', 'Supply pins of the cells', 'VDD', 1], ['gndPins', 'Ground pins of the cells', 'VSS', 1], ['fill', 'Filler cells, widest first', 'FILL8 FILL4 FILL1', 1],
     ['tie', 'Tie cells, high and low', 'TIEH TIEL', 0], ['tap', 'Well tap cell', 'TAPCELL', 0], ['tapStep', 'Distance of the well taps, µm', '30', 0], ['endcap', 'End cap cell', 'ENDCAP', 0], ['diode', 'Antenna diode cell', 'ANTENNA', 0], ['dontUse', 'Cells not to use', '*D0* *CK*', 0],
+    ['tf', 'Synopsys technology file (.tf)', '/pdk/synopsys/tech.tf', 0, 'synopsys'], ['tluMax', 'TLU+ file, slow', '/pdk/tluplus/max.tluplus', 0, 'synopsys'], ['tluMin', 'TLU+ file, fast', '/pdk/tluplus/min.tluplus', 0, 'synopsys'], ['tluMap', 'TLU+ layer map', '/pdk/tluplus/tech.map', 0, 'synopsys'],
     ['bottom', 'Lowest routing layer', 'M2', 1], ['top', 'Highest routing layer', 'M7', 1], ['vLayer', 'Supply layer, vertical', 'M6', 1], ['hLayer', 'Supply layer, horizontal', 'M7', 1], ['pgWidth', 'Width of the supply wires, µm', '2', 1], ['pgSpace', 'Space between them, µm', '2', 1], ['pgPitch', 'Repeat distance, µm', '60', 1]];
   const words = v => String(v == null ? '' : v).trim().split(/\s+/).filter(Boolean);
   // text that goes into Tcl: no brackets, quotes or semicolons, so an entry cannot run a command; only PDK_ROOT may be a variable
@@ -52,7 +53,7 @@ const ChipCadence = (() => {
   //      chip (makeChip), blocks [{ name, inst, x, y, rot, lef, gds, lib }] with names of files inside blocks/ }
   // returns { files: [{ name, text }], notes: [...] }
   function files(o) {
-    const own = !KITS[o.pdk], k = own ? o.kit || {} : KITS[o.pdk], chip = o.chip || null, notes = [], bad = kitProblems(k);
+    const own = !KITS[o.pdk], k = own ? o.kit || {} : KITS[o.pdk], syn = o.flow === 'synopsys', chip = syn ? null : o.chip || null, notes = [], bad = kitProblems(k);
     if (bad.length) throw new Error('The kit is not complete: ' + bad.join('; ') + '.');
     if (chip && own) throw new Error('The pads of a full chip are known for the open processes only. Export the core block, and put your own pads around it.');
     if (!/^[A-Za-z_]\w*$/.test(o.top || '')) throw new Error('Name the top module.');
@@ -83,7 +84,7 @@ ${tcl('map', k.map, 'layer map of the GDS')}
 ${tcl('qrc_max', k.qrcMax, 'wire resistance and capacitance (QRC tech file), slow; empty: Innovus takes the figures of the LEF')}
 ${tcl('qrc_min', k.qrcMin, 'the same, fast')}
 ${[['site', 'site', 'row site of the cells'], ['tap', 'tap', 'well tap cell; empty: none'], ['tap_step', 'tapStep', 'distance of the well taps in um'], ['endcap', 'endcap', 'cell at both ends of a row; empty: none'], ['fill', 'fill', 'filler cells, widest first'], ['tie', 'tie', 'cells for constant 1 and 0'], ['diode', 'diode', 'antenna diode'], ['dont_use', 'dontUse', 'cells that must not be used'], ['bottom', 'bottom', 'lowest routing layer'], ['top_layer', 'top', 'highest routing layer'], ['v_layer', 'vLayer', 'supply wires, vertical'], ['h_layer', 'hLayer', 'supply wires, horizontal']].map(([a, b, c]) => tcl(a, k[b], c)).join('')}
-# ----- from here on nothing has to be changed -----
+${syn ? [['tf', 'tf', 'Synopsys technology file; empty: the technology comes from the first LEF'], ['tlu_max', 'tluMax', 'TLU+ file for wire resistance and capacitance, slow; empty: none'], ['tlu_min', 'tluMin', 'the same, fast'], ['tlu_map', 'tluMap', 'layer map of the TLU+ files']].map(([a, b, c]) => tcl(a, k[b], c)).join('') : ''}# ----- from here on nothing has to be changed -----
 proc cp_need {args} {
   global cp
   set gone {}
@@ -239,6 +240,160 @@ puts "ChipPilot: the layout is out/$cp(top).gds. Read reports/innovus/drc.rpt, c
 } msg]} { puts "ChipPilot: STOPPED: $msg"; exit 1 }
 exit 0
 `;
+    if (syn) {
+      const dc = `# Synthesis with Synopsys Design Compiler.  Run:  dc_shell -f dc.tcl | tee logs/dc.log
+if {[catch {
+source setup.tcl
+cp_need rtl lib_slow lib_fast
+foreach d {logs out libs work reports/dc} { cp_dir $d }
+set_host_options -max_cores $cp(cpus)
+# Design Compiler reads .db libraries. A .lib is compiled here first; that needs Library Compiler.
+proc cp_db {f} {
+  if {[string match *.db $f]} { return $f }
+  set out libs/[file rootname [file tail $f]].db
+  if {![file exists $out]} {
+    set h [open $f]; set head [read $h 200000]; close $h
+    if {![regexp {library\\s*\\(\\s*"?([^"\\s)]+)"?\\s*\\)} $head - name]} { error "ChipPilot: no library name in $f" }
+    read_lib $f
+    write_lib $name -format db -output $out
+  }
+  return $out
+}
+set dbs {}
+foreach f $cp(lib_slow) { lappend dbs [cp_db $f] }
+foreach f $cp(lib_fast) { cp_db $f }      ;# the fast corner, for IC Compiler II
+set_app_var target_library $dbs
+set_app_var link_library [concat * $dbs]
+set_app_var search_path [concat . rtl $search_path]
+define_design_lib WORK -path work
+analyze -format sverilog $cp(rtl)
+elaborate $cp(top)
+current_design $cp(top)
+link
+check_design > reports/dc/check_design.rpt
+read_sdc constraints.sdc
+foreach p $cp(dont_use) { set c [get_lib_cells -quiet */$p]; if {[sizeof_collection $c]} { set_dont_use $c } }
+${blocks.length ? [...new Set(blocks.map(b => b.inst))].map(i => `set_dont_touch [get_cells {${i}}]`).join('\n') + '\n' : ''}check_timing > reports/dc/check_timing.rpt
+compile_ultra -no_autoungroup
+change_names -rules verilog -hierarchy
+report_timing > reports/dc/timing.rpt
+report_area > reports/dc/area.rpt
+report_power > reports/dc/power.rpt
+report_qor > reports/dc/qor.rpt
+report_constraint -all_violators > reports/dc/violators.rpt
+write -format verilog -hierarchy -output out/$cp(top)_netlist.v
+write -format ddc -hierarchy -output out/$cp(top).ddc
+write_sdc out/$cp(top)_dc.sdc
+puts "ChipPilot: synthesis is done. Read reports/dc, then run IC Compiler II."
+} msg]} { puts "ChipPilot: STOPPED: $msg"; exit 1 }
+exit 0
+`;
+      const grid2 = '{VDD VSS}', dieBox = o.die ? `initialize_floorplan -boundary {{0 0} {${n(o.die[0])} ${n(o.die[1])}}} -core_offset {${margin}}` : `initialize_floorplan -core_utilization ${n(Math.max(5, Math.min(90, +o.util || 40)) / 100)} -core_offset {${margin}}`;
+      const icc2 = `# Place and route with Synopsys IC Compiler II.  Run after Design Compiler:  icc2_shell -f icc2.tcl | tee logs/icc2.log
+proc cp_stage {name} { puts "ChipPilot: ==== $name ===="; save_block -as $name }
+if {[catch {
+source setup.tcl
+cp_need lib_slow lib_fast lef gds map
+foreach d {logs out libs reports/icc2} { cp_dir $d }
+set_host_options -max_cores $cp(cpus)
+if {![file exists out/$cp(top)_netlist.v]} { error "ChipPilot: run Design Compiler first, out/$cp(top)_netlist.v is not there" }
+
+# ----- the design library: cells from the LEF files, timing from the .db files that Design Compiler made -----
+set dbs {}
+foreach f [concat $cp(lib_slow) $cp(lib_fast)] { set d [expr {[string match *.db $f] ? $f : "libs/[file rootname [file tail $f]].db"}]; if {![file exists $d]} { error "ChipPilot: $d is missing: run Design Compiler first, or give .db files in setup.tcl" }; lappend dbs $d }
+set_app_var link_library [concat * $dbs]
+if {[llength $cp(tf)]} { cp_need tf; create_lib out/$cp(top).dlib -technology [lindex $cp(tf) 0] -ref_libs [lrange $cp(lef) 1 end] } else { create_lib out/$cp(top).dlib -ref_libs [lrange $cp(lef) 1 end]; read_tech_lef [lindex $cp(lef) 0] }
+read_verilog -top $cp(top) out/$cp(top)_netlist.v
+link_block
+read_sdc constraints.sdc
+if {[llength $cp(tlu_max)]} {
+  cp_need tlu_max tlu_min tlu_map
+  read_parasitic_tech -name rc_max -tlup [lindex $cp(tlu_max) 0] -layermap [lindex $cp(tlu_map) 0]
+  read_parasitic_tech -name rc_min -tlup [lindex $cp(tlu_min) 0] -layermap [lindex $cp(tlu_map) 0]
+  set_parasitic_parameters -late_spec rc_max -early_spec rc_min
+}
+foreach p $cp(dont_use) { set c [get_lib_cells -quiet */$p]; if {[sizeof_collection $c]} { set_lib_cell_purpose -include none $c } }
+set_ignored_layers -min_routing_layer $cp(bottom) -max_routing_layer $cp(top_layer)
+
+# ----- floor plan -----
+${dieBox}
+place_pins -self
+${blocks.map(b => `set_cell_location -coordinates {${n(b.x)} ${n(b.y)}} -orientation ${ORI[b.rot] || 'R0'} -fixed [get_cells {${b.inst}}]\ncreate_keepout_margin -type hard -outer {10 10 10 10} [get_cells {${b.inst}}]`).join('\n')}${blocks.length ? '\n' : ''}if {[llength $cp(endcap)]} { create_boundary_cells -left_boundary_cell [get_lib_cells */[lindex $cp(endcap) 0]] -right_boundary_cell [get_lib_cells */[lindex $cp(endcap) 0]] }
+if {[llength $cp(tap)]} { create_tap_cells -lib_cell [get_lib_cells */[lindex $cp(tap) 0]] -distance [expr {2 * [lindex $cp(tap_step) 0]}] -pattern stagger }
+
+# ----- supply: nets, a ring, stripes, and the rails of the rows -----
+create_net -power VDD
+create_net -ground VSS
+${pgPins.map(([p, q]) => `connect_pg_net -net ${q} [get_pins -quiet -physical_context */${p}]`).join('\n')}
+create_pg_ring_pattern cp_ring -horizontal_layer [lindex $cp(h_layer) 0] -horizontal_width ${ringW} -horizontal_spacing ${ringS} -vertical_layer [lindex $cp(v_layer) 0] -vertical_width ${ringW} -vertical_spacing ${ringS}
+set_pg_strategy cp_ring_s -core -pattern {{name: cp_ring} {nets: ${grid2}} {offset: {2 2}}}
+create_pg_mesh_pattern cp_mesh -layers [list [list [list vertical_layer: [lindex $cp(v_layer) 0]] {width: ${+k.pgWidth}} {spacing: ${+k.pgSpace}} {pitch: ${+k.pgPitch}} {offset: 10}] [list [list horizontal_layer: [lindex $cp(h_layer) 0]] {width: ${+k.pgWidth}} {spacing: ${+k.pgSpace}} {pitch: ${+k.pgPitch}} {offset: 10}]]
+set_pg_strategy cp_mesh_s -core -pattern {{name: cp_mesh} {nets: ${grid2}}} -extension {{stop: outermost_ring}}
+create_pg_std_cell_conn_pattern cp_rail -layers [lindex $cp(bottom) 0]
+set_pg_strategy cp_rail_s -core -pattern {{name: cp_rail} {nets: ${grid2}}}
+compile_pg -strategies {cp_ring_s cp_mesh_s cp_rail_s}
+cp_stage floorplan
+
+# ----- placement, clock tree, routing -----
+place_opt
+cp_stage place
+${clockSrc ? 'clock_opt\n' : '# (this design has no clock)\n'}cp_stage cts
+route_auto
+route_opt
+create_stdcell_fillers -lib_cells [get_lib_cells [lmap c $cp(fill) { format "*/%s" $c }]]
+connect_pg_net -automatic
+remove_stdcell_fillers_with_violation
+cp_stage route
+
+# ----- checks -----
+check_routes > reports/icc2/routes.rpt
+check_lvs -max_errors 1000 > reports/icc2/lvs.rpt
+check_pg_drc > reports/icc2/supply.rpt
+report_timing > reports/icc2/timing_setup.rpt
+report_timing -delay_type min > reports/icc2/timing_hold.rpt
+report_qor > reports/icc2/qor.rpt
+report_power > reports/icc2/power.rpt
+
+# ----- results -----
+write_verilog out/$cp(top).v
+write_verilog -include {pg_netlist physical_only_cells} out/$cp(top)_lvs.v
+write_def out/$cp(top).def
+write_parasitics -format spef -output out/$cp(top)
+write_gds -hierarchy all -layer_map [lindex $cp(map) 0] -merge_files $cp(gds) out/$cp(top).gds
+cp_stage final
+save_lib
+puts "ChipPilot: the layout is out/$cp(top).gds. Read reports/icc2 before you use it."
+} msg]} { puts "ChipPilot: STOPPED: $msg"; exit 1 }
+exit 0
+`;
+      if (o.chipAsked) notes.push('this is the core block without pads: the pad ring is not in the Synopsys scripts');
+      notes.push('the rails of the rows are taken on the lowest routing layer in setup.tcl: change cp_rail in icc2.tcl when your rails lie lower', 'the metal fill is not in these scripts: add it with the rules of the foundry');
+      if (!words(k.tluMax).length) notes.push('there are no TLU+ files, so IC Compiler II has no good wire figures: fine for a first look, not for sign-off');
+      if (!words(k.tf).length) notes.push('there is no Synopsys technology file, so the technology is read from the first LEF');
+      if (!own) notes.push('the layer map comes with the open PDK and was written for KLayout: IC Compiler II wants its own format, so write_gds may need another map');
+      if (blocks.length) notes.push('your own blocks take their supply only through signal wires: a block with supply pins has to be connected in IC Compiler II');
+      for (const b of o.missing || []) notes.push(`put ${b} into the folder blocks`);
+      notes.push('the scripts were tested against an imitation of Design Compiler and IC Compiler II, not with the real tools: options can differ between versions');
+      return { top, notes, files: [{ name: 'README.txt', text: `${top}: synthesis with Synopsys Design Compiler, place and route with Synopsys IC Compiler II. Made by ChipPilot (CircuitPilot).
+
+You need both tools with a licence, and Library Compiler when your libraries are .lib files.
+
+1. Copy this folder to that machine.
+2. Open setup.tcl and check the paths${own ? '' : ` (or: export PDK_ROOT=/folder/that/holds/${o.pdk})`}.
+3. sh run.sh        (or run dc.tcl and icc2.tcl one after the other)
+4. Read reports/dc and reports/icc2.
+
+setup.tcl         process files and cell names
+constraints.sdc   clock ${period} ns and pin timing
+dc.tcl            Verilog to gates: out/${top}_netlist.v
+icc2.tcl          floor plan, supply, placement, clock tree, routing, checks: out/${top}.gds
+
+Good to know:
+${notes.map(x => '- ' + x[0].toUpperCase() + x.slice(1) + '.').join('\n')}
+- DRC and LVS with the foundry's own rules (IC Validator or Calibre) are still needed before you order a chip.
+` }, { name: 'run.sh', text: '#!/bin/sh\n# Design Compiler, then IC Compiler II. Stops at the first error.\nset -e\ncd "$(dirname "$0")"\nmkdir -p logs\ndc_shell -f dc.tcl | tee logs/dc.log\nicc2_shell -f icc2.tcl | tee logs/icc2.log\n' },
+        { name: 'setup.tcl', text: setup }, { name: 'constraints.sdc', text: sdc }, { name: 'dc.tcl', text: dc }, { name: 'icc2.tcl', text: icc2 }, ...rtl.map(f => ({ name: 'rtl/' + f.name, text: f.text }))] };
+    }
     const out = [{ name: 'README.txt', text: '' }, { name: 'run.sh', text: `#!/bin/sh
 # Genus, then Innovus. Stops at the first error.
 set -e
@@ -288,7 +443,7 @@ ${notes.map(x => '- ' + x[0].toUpperCase() + x.slice(1) + '.').join('\n')}
     const src = C.designOnly(cfg.files), mod = C.modules(src).find(m => m.name === cfg.top); if (!mod) throw new Error('Choose the top module first.');
     const err = C.check(cfg).filter(i => i.level === 'error' && !(cfg.pdk === 'own' && /folder and the name of your own process/.test(i.text))); if (err.length) throw new Error(err.map(i => i.text).join(' '));
     if (cfg.kind === 'mine') throw new Error('A top level with your own pads needs its pad order from you: set Build to Core block, or let ChipPilot make the pads.');
-    const kit = o.kit || null, pdk = kit ? 'own' : cfg.pdk, chip = cfg.kind === 'chip' && !kit ? C.makeChip(mod, { pdk, clock: cfg.clock || '', drive: cfg.drive, minDie: C.blockDie(cfg.blocks) }) : null; if (chip && chip.errors.length) throw new Error(chip.errors.join(' '));
+    const kit = o.kit || null, pdk = kit ? 'own' : cfg.pdk, chip = cfg.kind === 'chip' && !kit && o.flow !== 'synopsys' ? C.makeChip(mod, { pdk, clock: cfg.clock || '', drive: cfg.drive, minDie: C.blockDie(cfg.blocks) }) : null; if (chip && chip.errors.length) throw new Error(chip.errors.join(' '));
     const names = d => mod.ports.filter(p => p.dir === d && p.name !== cfg.clock).map(p => p.name + (p.width ? '[*]' : '')), die = /^\s*([\d.]+)\s*[x×,* ]\s*([\d.]+)\s*$/i.exec(cfg.die || ''), blocks = [], missing = [], extra = [], base = p => String(p).replace(/\\/g, '/').split('/').pop();
     for (const b of cfg.blocks || []) {
       if (!b || !(b.name || b.gds || b.lef)) continue;
@@ -296,7 +451,7 @@ ${notes.map(x => '- ' + x[0].toUpperCase() + x.slice(1) + '.').join('\n')}
       blocks.push({ name: b.name, inst: b.inst.replace(/\./g, '/'), x: b.x, y: b.y, rot: b.rot, lef: base(b.lef), gds: base(b.gds), lib: b.lib ? base(b.lib) : '' });
       for (const kind of ['lef', 'gds', 'lib']) { const f = b[kind]; if (!f || extra.some(x => x.name === 'blocks/' + base(f)) || missing.includes(base(f))) continue; let data = null; if (/^\/blocks\//.test(f) && o.get) try { data = await o.get(b.name, kind); } catch (e) { } if (data) extra.push({ name: 'blocks/' + base(f), bytes: data }); else missing.push(base(f)); }
     }
-    const r = files({ top: cfg.top, files: src, clock: cfg.clock || '', period: cfg.period, util: cfg.util, die: die ? [+die[1], +die[2]] : null, pdk, kit, inputs: names('input'), outputs: names('output'), chip, blocks, missing });
+    const r = files({ top: cfg.top, files: src, clock: cfg.clock || '', period: cfg.period, util: cfg.util, die: die ? [+die[1], +die[2]] : null, pdk, kit, inputs: names('input'), outputs: names('output'), chip, blocks, missing, flow: o.flow, chipAsked: cfg.kind === 'chip' && o.flow === 'synopsys' && !kit });
     if (cfg.kind === 'chip' && kit) r.notes.unshift('this is the core block without pads: the pads of your own process are not known here');
     return { files: [...r.files, ...extra], notes: r.notes, missing, top: r.top };
   }

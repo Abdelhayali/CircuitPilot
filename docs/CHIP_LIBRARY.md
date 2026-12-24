@@ -1,6 +1,6 @@
 # ChipPilot library
 
-50 analog blocks and 40 digital blocks to start from. Pick one in ChipPilot under **Start from**, or ask the assistant for it.
+51 analog blocks and 40 digital blocks to start from. Pick one in ChipPilot under **Start from**, or ask the assistant for it.
 
 - **Analog blocks** are transistor-level netlists for IHP SG13G2 (130 nm) with tests, targets and sizing ranges. After you change
   the circuit, the process or a target, **Auto-size** finds new sizes and **Make the layout** draws the block again.
@@ -68,6 +68,7 @@
 | `ramp_adc` | Ramp ADC front end (8 bits with a counter) | targets pass | clean |
 | `sar6` | SAR ADC, 6 bits (SAR, 6 bits, capacitor DAC) | cerr1 -0.5 LSB, cerr2 -0.3 LSB, cerr3 -0.5 LSB, err1 0.601 LSB, err2 0.601 LSB | clean, 195 × 160 µm |
 | `sar8` | SAR ADC, 8 bits (SAR, 8 bits, capacitor DAC) | cerr1 -1.5 LSB, cerr2 -0.7 LSB, cerr3 -1.5 LSB, err1 0.951 LSB, err2 1.2 LSB | clean, 264 × 236 µm |
+| `sar10` | SAR ADC, 10 bits (SAR, 10 bits, capacitor DAC) | cerr1 -1.5 LSB, cerr2 -1.3 LSB, cerr3 -0.5 LSB, err1 1.4 LSB, err2 1.9 LSB | clean, 376 × 304 µm |
 | `flash3` | Flash ADC, 3 bits (Flash, 3 bits) | code1 1, code2 6, err1 -0.0118 LSB, err4 -0.0182 LSB, err7 -0.0185 LSB | clean, 281 × 255 µm |
 | `sdm1` | Sigma-delta modulator, first order (Sigma-delta, first order) | code 99, err1 -0.965 %, err2 -0.119 %, err3 -0.743 %, idd 13 µA | clean, 163 × 156 µm |
 | `dac_r2r` | DAC, R-2R ladder, 6 bits (R-2R ladder, 6 bits) | dnl mid -0.0639 LSB, inl q1 -0.00659 LSB, inl q3 -0.0371 LSB, span 1180 mV | clean, 129 × 91 µm |

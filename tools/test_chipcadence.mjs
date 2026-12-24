@@ -13,14 +13,14 @@ const words = v => String(v || '').split(/\s+/).filter(Boolean);
 // small stand-ins for the files of a process, with every name the kit uses
 function fake(root, k) {
   const at = p => p.replace('$PDK_ROOT', root), lib = [k.libSlow, k.libFast, k.gds, k.map, k.qrcMax, k.qrcMin, ...(k.io ? [k.io.libSlow, k.io.libFast, k.io.gds] : [])].flatMap(words), w = (p, t) => { p = at(p); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, t); };
-  for (const p of lib) w(p, 'x'); const macros = [k.tap, k.endcap, k.fill, k.tie, k.diode, ...(k.io ? [k.io.corner, k.io.fill] : [])].flatMap(words), [t, ...rest] = [...words(k.lefs), ...(k.io ? words(k.io.lefs) : [])];
+  for (const p of lib) w(p, /\.lib$/.test(p) ? 'library (lib_' + path.basename(p, '.lib') + ') {\n}\n' : 'x'); const macros = [k.tap, k.endcap, k.fill, k.tie, k.diode, ...(k.io ? [k.io.corner, k.io.fill] : [])].flatMap(words), [t, ...rest] = [...words(k.lefs), ...(k.io ? words(k.io.lefs) : [])];
   w(t, [k.bottom, k.top, k.vLayer, k.hLayer].map(l => `LAYER ${l}\nEND ${l}\n`).join('') + `SITE ${k.site}\nEND ${k.site}\n`);
   const pads = k.io ? C.makeChip(mod, { pdk: k.id, clock: 'clk' }).verilog.match(/\w+(?= pad_\w+ \()/g).concat(C.makeChip(ana, { pdk: k.id, clock: 'clk' }).verilog.match(/\w+(?= pad_\w+ \()/g)) : [];
   rest.forEach((p, i) => w(p, i ? '' : [...macros, ...pads].map(m => `MACRO ${m}\nEND ${m}\n`).join('')));
 }
-function run(d, root) {
+function run(d, root, tools = ['genus', 'innovus']) {
   fs.writeFileSync(path.join(d, 'sim.tcl'), sim); const out = [];
-  for (const t of ['genus', 'innovus']) {
+  for (const t of tools) {
     const cmd = `mkdir -p logs; tclsh sim.tcl ${t} ${t}.tcl ${t}.rec`, r = real ? spawnSync('docker', ['run', '--rm', '-e', 'PDK_ROOT=/pdk', '-v', 'circuitpilot-pdk:/pdk:ro', '-v', d.replace(/\\/g, '/') + ':/w', '-w', '/w', 'circuitpilot-chip-analog:1', 'sh', '-c', cmd], { encoding: 'utf8' })
       : spawnSync('tclsh', ['sim.tcl', t, t + '.tcl', t + '.rec'], { cwd: d, encoding: 'utf8', env: { ...process.env, PDK_ROOT: root } });
     out.push({ code: r.status, text: (r.stdout || '') + (r.stderr || ''), rec: fs.existsSync(path.join(d, t + '.rec')) ? fs.readFileSync(path.join(d, t + '.rec'), 'utf8') : '' });
@@ -42,6 +42,16 @@ for (const pdk of Object.keys(K.KITS)) for (const kind of ['core', 'chip', 'mixe
   if (kind === 'mixed') { ok(/placeInstance i_core\/u_ota/.test(i.rec) && / MY -fixed/.test(i.rec), w + 'the block is placed'); ok(r.files.some(f => f.name === 'blocks/ota.gds') && !r.missing.length, w + 'the block is in the folder'); ok(/set_dont_touch i_core\/u_ota/.test(g.rec), w + 'and kept'); }
   if (kind !== 'core') ok(/set_dont_touch pad_\*/.test(g.rec), w + 'the supply pads are kept');
 }
+// the same design for Synopsys Design Compiler and IC Compiler II
+for (const pdk of Object.keys(K.KITS)) for (const kind of ['core', 'mixed']) {
+  const root = path.join(tmp, 'pdk').replace(/\\/g, '/'), d = path.join(tmp, String(n++)), cfg = kind === 'mixed' ? { files: mixed, top: 'mix', clock: 'clk', period: 50, kind: 'chip', pdk, blocks: blk } : { ...base, pdk, kind };
+  const r = await K.design(cfg, C, { get, flow: 'synopsys' }); put(d, r.files); const [g, i] = run(d, root, ['dc', 'icc2']), w = `Synopsys ${pdk} ${kind}: `;
+  ok(g.code === 0 && /synthesis is done/.test(g.text), w + 'Design Compiler script: ' + g.text.slice(-400)); ok(i.code === 0 && /the layout is out/.test(i.text), w + 'IC Compiler II script: ' + i.text.slice(-400));
+  ok(/^write_gds/m.test(i.rec) && /^compile_pg/m.test(i.rec) && /^check_lvs/m.test(i.rec) && /^write_lib/m.test(g.rec), w + 'libraries, supply, checks and GDS');
+  ok(r.top === (kind === 'mixed' ? 'mix' : 'counter') && !r.files.some(f => /pads\//.test(f.name)) && (kind !== 'mixed' || r.notes.some(x => /without pads/.test(x))), w + 'the core block, and it says so');
+  ok(!/undefined|NaN|\[object/.test(r.files.filter(f => f.text).map(f => f.text).join('')), w + 'no empty values');
+  if (kind === 'mixed') ok(/set_cell_location .*u_ota/.test(i.rec) && /set_dont_touch u_ota/.test(g.rec), w + 'the block is placed and kept');
+}
 // an own kit
 const kit = { libSlow: '/k/ss.lib', libFast: '/k/ff.lib', lefs: '/k/tech.lef /k/cells.lef', gds: '/k/cells.gds', map: '/k/gds.map', qrcMax: '/k/max.tch', qrcMin: '/k/min.tch', node: '65', site: 'core', pwrPins: 'VDD', gndPins: 'VSS', fill: 'F8 F1', tie: 'TH TL', bottom: 'M2', top: 'M7', vLayer: 'M6', hLayer: 'M7', pgWidth: '2', pgSpace: '2', pgPitch: '60' };
 const stops = async (f, re, w) => { try { await f(); ok(false, w + ': went through'); } catch (e) { ok(re.test(e.message), w + ': ' + e.message); } };
@@ -51,6 +61,9 @@ if (!real) {
   ok(g.code === 0 && i.code === 0, 'own kit: ' + (g.text + i.text).slice(-500)); ok(/-qx_tech_file/.test(i.rec) && /qrc_tech_file/.test(g.rec), 'own kit: the QRC files are used'); ok(/floorPlan .*-d 300 250/.test(i.rec), 'own kit: the given die'); ok(!/addWellTap|addEndCap/.test(i.rec), 'own kit: nothing for an empty entry'); ok(!/PDK_ROOT/.test(r.files.find(f => f.name === 'setup.tcl').text), 'own kit: no PDK_ROOT');
   // the imitation has to notice mistakes
   const broken = async (file, a, b, re, w) => { d = path.join(tmp, 'b' + n++); r = await K.design({ ...base, pdk: 'own', kind: 'core' }, C, { kit: k }); const f = r.files.find(x => x.name === file); if (!f.text.includes(a)) return ok(false, w + ': text not found'); f.text = f.text.replace(a, b); put(d, r.files); const [x, y] = run(d, root), t = x.text + y.text; ok(re.test(t) && /STOPPED/.test(t) && (x.code || y.code), w + ': ' + t.slice(-300)); };
+  { const ks = { ...k, tf: root + '/tech.tf', tluMax: root + '/max.tlu', tluMin: root + '/min.tlu', tluMap: root + '/tlu.map' }; for (const f of ['tech.tf', 'max.tlu', 'min.tlu', 'tlu.map']) fs.writeFileSync(path.join(root, f), 'x');
+    d = path.join(tmp, 'o2'); r = await K.design({ ...base, pdk: 'own', kind: 'core' }, C, { kit: ks, flow: 'synopsys' }); put(d, r.files); const [a, b] = run(d, root, ['dc', 'icc2']);
+    ok(a.code === 0 && b.code === 0, 'Synopsys, own kit: ' + (a.text + b.text).slice(-500)); ok(/create_lib .*-technology/.test(b.rec) && /read_parasitic_tech .*max\.tlu/.test(b.rec) && !/read_tech_lef/.test(b.rec), 'Synopsys, own kit: technology file and TLU+ are used'); }
   await broken('innovus.tcl', 'routeDesign\n', 'routeDesigns\n', /unknown command routeDesigns/, 'a wrong command'); await broken('innovus.tcl', '-set_to_set_distance', '-pitch', /no option -pitch/, 'a wrong option'); await broken('setup.tcl', 'F8', 'F9', /no macro F9/, 'a cell that is not there'); await broken('setup.tcl', '/ss.lib', '/none.lib', /files are missing[\s\S]*none\.lib/, 'a missing file');
 }
 await stops(() => K.design({ ...base, pdk: 'own', kind: 'core' }, C, { kit: {} }), /slow corner.*is missing/, 'an empty kit');

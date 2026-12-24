@@ -50,7 +50,19 @@ const T2 = D => { const o = D.fn.dbOpenCellViewByType, mos = { nch: 'nmos', pch:
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/floor-ota.json', import.meta.url))).split, m = F.model(fx), rows = F.complete(m, fx.rows), place = F.place(m, rows), PM = { w: 'w', l: 'l', fingers: 'ng', mult: 'm' };
 const x = { top: 'ota_5t', pins: fx.pins, digital: { inp: 'input', out: 'output' }, cdl: '.SUBCKT ota_5t\n.ENDS\n', process: 'test', clean: true, devices: fx.devices.map(d => Object.assign({}, d, { cell: d.type, param: PM })).concat([{ name: 'xr1', kind: 'rppd', type: 'res', nets: { a: 'out', b: 'nz', bn: 'vss' }, w: 1e-6, l: 1e-5, b: 3, m: 1, cell: 'rppd', param: { w: 'w', l: 'l', bends: 'b' } }, { name: 'xc1', kind: 'cap_cmim', type: 'cap', nets: { plus: 'nz', minus: 'x' }, w: 7e-6, l: 7e-6, m: 4, cell: 'cmim', param: { w: 'w', l: 'l', mult: 'm' } }]) };
 const o = { lib: 'MYLIB', pdk: 'PDK' }, files = V.files(x, o, { place, gds: new Uint8Array([1]), lef: new Uint8Array([2]) }), get = n => files.find(f => f.name === n).data;
-ok(files.map(f => f.name).join() === 'README.txt,ota_5t_schematic.il,ota_5t.cdl,ota_5t.gds,ota_5t.lef,ota_5t_floorplan.il', 'the files: ' + files.map(f => f.name));
+ok(files.map(f => f.name).join() === 'README.txt,ota_5t_schematic.il,ota_5t.cdl,ota_5t.gds,ota_5t.lef,ota_5t_floorplan.il,spectre/ota_5t.scs,spectre/ota_5t_tb.scs,calibre/drc.svrf,calibre/lvs.svrf,calibre/run.sh', 'the files: ' + files.map(f => f.name));
+{ // Spectre and Calibre: every device once, with its nets in the order drain gate source bulk, and the kit's names
+  const get = n => files.find(f => f.name === n).data, scs = get('spectre/ota_5t.scs'), lines = scs.split('\n').filter(l => /^    \S+ \(/.test(l));
+  ok(lines.length === x.devices.length && /^subckt ota_5t \(/m.test(scs) && /^ends ota_5t$/m.test(scs), 'Spectre: one line per device: ' + lines.length);
+  const d = x.devices.find(q => q.type === 'nmos' || q.type === 'pmos'), l = lines.find(q => q.trim().startsWith(d.name + ' ('));
+  ok(l && l.includes(`(${d.nets.d} ${d.nets.g} ${d.nets.s} ${d.nets.b})`) && l.includes(' ' + (d.cell || d.kind) + ' '), 'Spectre: drain, gate, source, bulk and the cell: ' + l);
+  ok(/include ".+" section=tt/.test(get('spectre/ota_5t_tb.scs')) && /DUT \(.*\) ota_5t/.test(get('spectre/ota_5t_tb.scs')), 'Spectre: a first test');
+  ok(/LAYOUT PATH "\.\.\/ota_5t\.gds"/.test(get('calibre/drc.svrf')) && /SOURCE PATH "\.\.\/ota_5t\.cdl"/.test(get('calibre/lvs.svrf')) && /INCLUDE "/.test(get('calibre/lvs.svrf')), 'Calibre: layout, netlist and the rule file');
+  const f2 = V.files(x, { lib: 'L', pdk: 'P', models: '/k/m.scs', section: 'ss', drcRules: '/k/drc', lvsRules: '/k/lvs' }, { gds: new Uint8Array(1) }), g2 = n => f2.find(f => f.name === n).data;
+  ok(/include "\/k\/m\.scs" section=ss/.test(g2('spectre/ota_5t_tb.scs')) && /INCLUDE "\/k\/drc"/.test(g2('calibre/drc.svrf')) && !/Still to fill in/.test(g2('README.txt')), 'the paths of the kit are used');
+  let bad = ''; try { V.files(x, { lib: 'L', pdk: 'P', drcRules: '/k/x"; rm' }, { gds: new Uint8Array(1) }); } catch (e) { bad = e.message; } ok(/cannot be used/.test(bad), 'a path cannot break out of its quotes');
+  ok(!V.files(x, { lib: 'L', pdk: 'P' }, {}).some(f => f.name.startsWith('calibre/')), 'no Calibre files without a layout');
+}
 // the schematic: every terminal has a wire that starts on it and carries the right name
 const all = ['nmos', 'pmos', 'rppd', 'cmim'], A = database(all), ra = run(get('ota_5t_schematic.il'), A.fn), sch = A.made[0];
 ok(!ra.err && sch.view === 'schematic' && sch.saved && sch.insts.length === x.devices.length && / 0 warnings/.test(ra.out), 'schematic made: ' + (ra.err || ra.out));

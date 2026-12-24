@@ -42,12 +42,14 @@ ChipPilot designs chips: analog blocks and digital logic, up to a full chip layo
 | Step | What ChipPilot does |
 | --- | --- |
 | Analog blocks | Simulates and sizes a SPICE netlist with ngspice and the foundry's device models: gain, bandwidth, noise, CMRR, PSRR, an ECG signal with hum and offset, supply current, all corners. Targets with pass or fail, a readable schematic, your own tests. Auto-size changes the sizes until every target passes. |
-| Library | 50 analog blocks (op-amps, comparators, ADCs, references, oscillators, on-off keying radio …) and 40 digital blocks (RISC-V microcontroller, UART, SPI, I2C, memories, neural network accelerators …): [the list](docs/CHIP_LIBRARY.md). |
+| Library | 51 analog blocks (op-amps, comparators, ADCs, references, oscillators, on-off keying radio …) and 40 digital blocks (RISC-V microcontroller, UART, SPI, I2C, memories, neural network accelerators …): [the list](docs/CHIP_LIBRARY.md). |
 | Analog and digital together | A test can run your Verilog together with the transistors, for example a complete SAR ADC. |
 | Block layout | Draws the block from its netlist and runs DRC and LVS, then gives you its GDS and LEF to use in the Verilog design. |
-| After layout, corners, yield | Runs the tests again with the resistance and capacitance of the wires, at slow and fast devices, temperatures and supplies, and with random device variation (Monte Carlo) for the yield. |
+| After layout, corners, yield | Runs the tests again with the resistance and capacitance of the wires, at slow and fast devices, temperatures and supplies, and with random device variation (Monte Carlo) for the yield. A specification table puts every target against all of these on one page. |
 | Digital logic | Verilog editor, testbench simulation with waveforms (Icarus Verilog), synthesis, placement and routing with LibreLane (Yosys, OpenROAD, Magic, KLayout). |
 | Full chip | Analog blocks and logic inside one pad ring with bond pads, power ring, metal fill and seal ring; DRC, LVS, antenna, density and timing checks. |
+| Checks on the finished gates | Runs your testbench again on the gates of the build, proves that the gates do the same as your Verilog, and shows the voltage drop of the supply grid as a map. A scan chain for production test can be added to a core block. |
+| Other tools | Ready scripts for Cadence Genus and Innovus or Synopsys Design Compiler and IC Compiler II, an export to Cadence Virtuoso with Spectre and Calibre files, a Tiny Tapeout project, and a rule check for layouts that come back from those tools. |
 | Circuit board and datasheet | Puts the finished chip into a CircuitPilot schematic as a packaged part with the parts it needs around it, and writes its datasheet with the schematics of everything. |
 | To the foundry and back | Bonding diagram for the package, a list of what is missing before tape-out, and a test plan with a test program for a Pico or ESP32; measured values go into the datasheet. |
 | From the phone | Simulate and build on your own PC from the phone, encrypted, through your own GitHub repository. |

@@ -18,7 +18,11 @@ to a foundry.
 - [Set up](#set-up)
 - [Digital mode](#digital-mode)
 - [All files of a design](#all-files-of-a-design)
+- [Checks on the finished gates](#checks-on-the-finished-gates)
+- [Scan chain](#scan-chain)
 - [Genus and Innovus](#export-to-cadence-genus-and-innovus)
+- [Synopsys and Tiny Tapeout](#synopsys-and-tiny-tapeout)
+- [Layouts from other tools](#layouts-from-other-tools)
 - [Analog mode](#analog-mode)
 - [The library](#the-library)
 - [Analog and digital together](#analog-and-digital-together)
@@ -103,6 +107,31 @@ A process of your own is under **Another process…**: a [profile file](PROCESS_
 - **Block diagram** of the chip: the analog blocks, the logic and the pads.
 - **Your own process:** a process folder with your own standard cells, IO cells and seal-ring script.
 
+New here? Press **▶ Tour** at the top left of ChipPilot: 22 short stops show every feature, first the logic, then the analog side.
+
+### Checks on the finished gates
+
+After a build, three more checks look at what was really built:
+
+- **Run on the gates** (card Simulate) runs your testbench again, on the gates of the last build instead of the Verilog. It finds
+  reset mistakes and places where the gates behave differently from the Verilog. On IHP the cell delays of the layout are used.
+  On SkyWater and GlobalFoundries every gate has one unit of delay, because Icarus Verilog cannot use their delay files. Setup
+  and hold are not checked here: the timing report of the build does that.
+- **Prove gates = Verilog** is a proof with Yosys that the gates do the same as the Verilog, at every output and every register.
+  It needs no testbench. On a full chip the pads are left out and the logic between them is compared; own analog blocks are
+  taken as given. "Not proven" names the signals that may differ; a register without a reset can cause it without a real fault.
+- **Voltage drop map** shows where the supply voltage sags inside the chip, in colours, with the worst and the average drop of
+  each supply net. The figures come from the analysis in the build. It is not available for a full SkyWater chip, and the current
+  through each wire is not checked.
+
+### Scan chain
+
+Tick **Add a scan chain for testing** before you build a **core block**. Every flip-flop becomes a scan flip-flop, and they are
+joined into a chain. The block gets two more inputs, `scan_enable_0` and `scan_in_0`; the chain ends at the output of its last
+flip-flop, which the report of the scan step names. With scan enable low the block works as before, and both checks above switch
+the chain off by themselves. A full chip that ChipPilot wraps in pads cannot have a scan chain yet, because the new pins would
+have no pads.
+
 ### All files of a design
 
 **All files (.zip)** under a finished build, or under a finished analog layout, saves everything there is about that design:
@@ -139,6 +168,26 @@ What to know:
 - The open processes have no QRC tech file, so Innovus takes the wire figures of the LEF. That is not good enough for sign-off.
 - Seal ring and metal fill are not in the scripts, nor are the bond pads of IHP. Add them with the rules of the foundry.
 - An own block with supply pins has to be connected by hand in Innovus.
+
+### Synopsys and Tiny Tapeout
+
+The same card (**Export: Cadence, Synopsys, Tiny Tapeout**) has two more choices under **Export for**:
+
+- **Synopsys Design Compiler and IC Compiler II** gives `dc.tcl` and `icc2.tcl` with the same `setup.tcl` and constraints. It is
+  the core block only: the pad ring is not in these scripts. A `.lib` file is compiled to `.db` first, which needs Library
+  Compiler. For your own PDK you can also give the technology file (`.tf`) and the TLU+ files.
+- **Tiny Tapeout** gives a project for [Tiny Tapeout](https://tinytapeout.com), a low-cost place on a shared chip. Your design is
+  put into their frame `tt_um_<name>` with 8 inputs, 8 outputs, 8 pins that can be either, a clock and a reset, with `info.yaml`
+  and `docs/info.md`. You make a GitHub repository from their template and copy the files in; Tiny Tapeout builds the layout. It
+  does not take designs with analog pins or more than 24 signal pins. Check `info.yaml` against the template of the run you join.
+
+The Synopsys scripts were tested like the Cadence ones: against an imitation of the tools, not in the tools themselves.
+
+### Layouts from other tools
+
+**Layout viewer → Open a GDS file** shows any layout, for example the result of Innovus or IC Compiler II. **Check with the rules
+of** the chosen process then runs the foundry's layout rules (DRC) on it, on this PC. It is DRC only: no LVS, density or antenna
+check, and no seal ring or metal fill is added to a layout from another tool.
 
 ## Analog mode
 
@@ -252,6 +301,8 @@ your PDK, as the Library Manager shows them.
 |---|---|
 | `<block>_schematic.il` | builds the schematic with the symbols of your PDK, a net name on every terminal |
 | `<block>.gds`, `.lef` | the finished layout with all wires (after **Make the layout**), for File → Import → Stream |
+| `spectre/<block>.scs`, `_tb.scs` | the circuit in Spectre's own language with the cells of your PDK, and a first test (operating point) |
+| `calibre/drc.svrf`, `lvs.svrf`, `run.sh` | Calibre DRC and LVS of the GDS against the netlist, with the rule files of your PDK |
 | `<block>_floorplan.il` | places the PCells of your PDK like the floor plan, with nets, pins and outline, to wire in Layout XL |
 | `<block>.cdl` | the netlist for LVS |
 | `README.txt` | what to type, step by step |
@@ -279,7 +330,11 @@ blocks as cells and packs the logic so tightly that routing takes hours.)
 ### With the wiring of the layout
 
 After **Make the layout**, press **Simulate with the wiring**. ChipPilot measures the resistance and capacitance of every wire
-in the layout, adds them to the netlist and runs the same tests again, next to the values from before the layout.
+in the layout, adds them to the netlist and runs the same tests again, next to the values from before the layout. This works on
+all three open processes; the wire values come from the technology file that each open PDK ships.
+
+**Specification table** (under the results) opens one page to print: every target against the simulation, the simulation with
+the wiring, the corners and Monte Carlo, with pass, FAIL or "open" where a check was not run yet.
 
 ### Corners and Monte Carlo
 
@@ -389,7 +444,13 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 | `chip_analog_layout` | Make the block layout with DRC and LVS |
 | `chip_analog_virtuoso` | Write the files for Cadence Virtuoso into a folder |
 | `chip_export_files` | Save all files of a build or a block as a zip |
-| `chip_export_cadence` | Write the scripts for Cadence Genus and Innovus into a folder |
+| `chip_export_cadence` | Write the scripts for Cadence Genus and Innovus, or Synopsys Design Compiler and IC Compiler II |
+| `chip_export_tinytapeout` | Write the design as a Tiny Tapeout project |
+| `chip_simulate` with `gates: true` | Run the testbench on the finished gates |
+| `chip_equivalence` | Prove that the gates do the same as the Verilog |
+| `chip_voltage_drop` | Worst and average voltage drop of the supply grid |
+| `chip_check_gds` | Run the layout rules on a GDS file from another tool |
+| `chip_analog_spec` | The specification table of the analog block |
 | `chip_to_board` | Put the finished chip into the schematic with the parts around it |
 | `chip_datasheet` | Write the datasheet of the chip |
 | `chip_analog_spread` | Corners or Monte Carlo of the analog block, with the yield |
@@ -447,7 +508,9 @@ Not yet:
 
 - Nothing made with ChipPilot on any of the three processes has been manufactured yet.
 - The DRC of a full chip with its metal fill takes 20 to 40 minutes on SkyWater and GlobalFoundries.
-- On SkyWater and GlobalFoundries the wiring of an analog block is not measured from the layout, so the simulation runs without it.
+- The timing file (.lib) of an analog block holds its pins and their loads, but no delays.
+- The scripts for Synopsys, the Spectre netlist and the Calibre run files were not run in those tools.
+- The Tiny Tapeout frame follows their template as it was known when this was written.
 - The voltage drop of the supply grid is not calculated on SkyWater, because the rails join inside the pad cells.
 - The scripts for Cadence Virtuoso, Genus and Innovus have been tested against imitations of these tools, not in the tools themselves.
 - The wiring model counts the capacitance to neighbours and ground and the resistance of each wire. It has been compared with hand

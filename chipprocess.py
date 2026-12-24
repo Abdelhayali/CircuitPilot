@@ -97,6 +97,9 @@ SKY130 = {
                 "pins": {"a": {"layer": "Metal1", "x": ["w/2-0.175", "w/2+0.175"], "y": [-1.4, -1.0]}, "b": {"layer": "Metal1", "x": ["w/2-0.175", "w/2+0.175"], "y": ["l+1.0", "l+1.4"]}}}},
     },
     "layout": {"generator": "rules",
+               # wiring: capacitance from the table of the PDK's Magic file, resistance from the same file (ohm per square, ohm per via)
+               "wires": {"table": "/pdk/sky130A/libs.tech/magic/sky130A.tech", "names": {"*poly": "GatPoly", "allpolynonres": "GatPoly", "allli": "Metal1", "allm1": "Metal2", "allm2": "Metal3", "allm3": "Metal4", "allm4": "Metal5", "nwell": "sub"},
+                         "sheet": {"Metal1": 10.5, "Metal2": 0.105, "Metal3": 0.105, "Metal4": 0.038, "Metal5": 0.038}, "via": 2.0, "vias": [1.6, 2.0, 0.5, 0.5], "contact": 52.0},
                "lef": {"Metal1": "li1", "Metal2": "met1", "Metal3": "met2", "Metal4": "met3", "Metal5": "met4"}, "layers": {"Activ": [65, 20], "Tap": [65, 44], "GatPoly": [66, 20], "Cont": [66, 44], "nSD": [93, 44], "pSD": [94, 20], "NWell": [64, 20], "ThickGateOx": [75, 20], "PolyContact": [95, 20], "Metal1": [67, 20], "Via1": [67, 44],
                           "Metal2": [68, 20], "Via2": [68, 44], "Metal3": [69, 20], "Via3": [69, 44], "Metal4": [70, 20], "Via4": [70, 44], "Metal5": [71, 20], "MIM": [89, 44], "HighRes": [86, 20], "ResMark": [66, 13], "Metal3.pin": [69, 16], "Metal3.text": [69, 5], "Metal4.text": [70, 5],
                           "prBoundary": [235, 4], "Metal1.pin": [67, 16]},
@@ -137,6 +140,8 @@ GF180 = {
                 "pins": {"a": {"layer": "Metal1", "x": [0, "w"], "y": [-0.54, -0.12]}, "b": {"layer": "Metal1", "x": [0, "w"], "y": ["l+0.12", "l+0.54"]}}}},
     },
     "layout": {"generator": "rules",
+               "wires": {"table": "/pdk/gf180mcuD/libs.tech/magic/gf180mcuD.tech", "names": {"*poly": "GatPoly", "allpolynonres": "GatPoly", "allm1": "Metal1", "allm2": "Metal2", "allm3": "Metal3", "allm4": "Metal4", "allm5": "Metal5", "nwell": "sub"},
+                         "sheet": {"Metal1": 0.09, "Metal2": 0.09, "Metal3": 0.09, "Metal4": 0.09, "Metal5": 0.04}, "via": 4.5, "contact": 8.0},
                "lef": {k: k for k in ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5")}, "layers": {"Activ": [22, 0], "GatPoly": [30, 0], "Cont": [33, 0], "nSD": [32, 0], "pSD": [31, 0], "NWell": [21, 0], "ThickGateOx": [55, 0], "Metal1": [34, 0], "Via1": [35, 0], "Metal2": [36, 0], "Via2": [38, 0], "Metal3": [42, 0], "Via3": [40, 0],
                           "Metal4": [46, 0], "Via4": [41, 0], "Metal5": [81, 0], "MIM": [75, 0], "CapMark": [117, 5], "CapLength": [117, 10], "SAB": [49, 0], "ResMark": [110, 5], "Metal3.pin": [42, 0], "Metal3.text": [42, 10], "Metal4.text": [46, 10], "prBoundary": [0, 0], "Metal1.pin": [34, 0]},
                "rules": {"contact": 0.22, "contact_space": 0.28, "active_over_contact": 0.08, "gate_to_contact": 0.16, "gate_over_active": 0.24, "implant_over_active": [0.24, 0.24], "thick_over_active": 0.5, "thick_covers_well": True, "thick_poly_shift": 0.2, "thick_over_poly": 0.42, "m1_width": 0.34, "via": 0.26, "pad": [0.38, 0.42], "wire": 0.3,

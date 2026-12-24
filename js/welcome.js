@@ -8,6 +8,17 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.24', date: '2026-12-24', items: [
+      '▣ ChipPilot has a tour: 22 short stops show everything it can do, first the logic, then the analog side. How to use: Tools → ChipPilot → ▶ Tour.',
+      '▣ ChipPilot, check the finished gates: Run on the gates repeats your testbench on the gates of the last build. Prove gates = Verilog is a proof, without a testbench, that the gates do the same as your Verilog. Both work on all three open processes.',
+      '▣ ChipPilot, voltage drop map: where the supply sags inside the chip, in colours, with the worst and average drop. How to use: press Voltage drop map under a finished build.',
+      '▣ ChipPilot, scan chain: tick Add a scan chain before you build a core block. Every flip-flop becomes a scan flip-flop, so finished chips can be tested.',
+      '▣ ChipPilot, simulate with the wiring of the layout now also on SkyWater 130 nm and GlobalFoundries 180 nm. How to use: Analog → Make the layout → Simulate with the wiring.',
+      '▣ ChipPilot, specification table: one page with every target against simulation, layout wiring, corners and Monte Carlo. How to use: Analog → Run the tests → Specification table.',
+      '▣ ChipPilot, more exports: Synopsys Design Compiler and IC Compiler II, a Tiny Tapeout project (a low-cost place on a shared chip), and Spectre and Calibre files in the Virtuoso export. These scripts were tested against imitations of the tools, not in the tools themselves.',
+      '▣ ChipPilot, check a layout from another tool: open a GDS file, for example from Innovus, and run the layout rules of the chosen process on it.',
+      '▣ ChipPilot, also new: a 10-bit SAR ADC in the library, and analog blocks now come with a timing file (.lib) for the chip build.',
+    ]},
     { v: '2026.12.23.5', date: '2026-12-23', items: [
       '▣ ChipPilot, all files of a design in one zip: GDS, LEF, DEF, netlists, SPICE, Verilog, timing files, picture and reports. How to use: press All files (.zip) under a finished build, or under a finished analog layout.',
       '▣ ChipPilot, export for Cadence Genus and Innovus: your logic, or the full chip with its pads, as ready scripts for synthesis and for place and route. The open processes are filled in; for your own PDK you type the paths once and they stay in your browser. How to use: Tools → ChipPilot, card Cadence Genus and Innovus. You need these tools and a licence; the scripts were not yet run in the real tools.',
@@ -466,10 +477,12 @@ const Welcome = (() => {
     { sel: '#ghBtn', title: 'Your projects on every PC', text: 'Use ⌥ GitHub to keep each design in your own repository: Load all designs and Sync bring them to any PC.' },
     { sel: '#btnFeedback', title: 'Tell us what to improve', text: 'Ideas, bugs or questions go straight to the developer. 🎬 What\'s new opens the welcome, this tour and every update again.' },
   ];
-  let tourEl = null, tourI = 0, tourView = null;
+  let tourEl = null, tourI = 0, tourView = null, S = STEPS, tourDone = null;        // S: the steps of the tour that runs (a tool may bring its own)
   const visibleEl = sel => { for (const s of [].concat(sel)) { const e = $(s); if (e && e.getClientRects().length && e.offsetParent !== null) return e; } return null; };
-  function tour() {
+  // steps: [{ sel, title, text, before() }] for the tour of a tool (default: the tour of the app); done() runs when it ends
+  function tour(steps, done) {
     if (tourEl) return;
+    S = Array.isArray(steps) && steps.length ? steps : STEPS; tourDone = S === STEPS ? null : done || null;
     tourView = document.querySelector('.tab.active') ? document.querySelector('.tab.active').dataset.view : null;
     tourEl = document.createElement('div'); tourEl.className = 'tour';
     tourEl.innerHTML = '<div class="tour-hole"></div><div class="tour-card"><div class="tour-n muted small"></div><b class="tour-t"></b><p class="tour-x small"></p><div class="row"><button class="tour-back">Back</button><button class="tour-next primary">Next</button><span style="flex:1"></span><button class="tour-skip">Skip tour</button></div></div>';
@@ -482,23 +495,25 @@ const Welcome = (() => {
   }
   function tourKey(e) { if (!tourEl) return; if (e.key === 'Escape') endTour(); else if (e.key === 'ArrowRight') go(tourI + 1, 1); else if (e.key === 'ArrowLeft') go(tourI - 1, -1); }
   function go(i, dir) {
-    if (i >= STEPS.length) return endTour();
+    if (i >= S.length) return endTour();
     if (i < 0) i = 0;
-    const s = STEPS[i]; if (s.view && typeof App !== 'undefined' && App.showView) App.showView(s.view);
+    const s = S[i]; if (s.view && typeof App !== 'undefined' && App.showView) App.showView(s.view);
+    if (s.before) { try { s.before(); } catch (e) { } }
     tourI = i;
     setTimeout(() => {
       if (!tourEl) return;
-      if (!visibleEl(s.sel)) { if (i + dir >= 0 && i + dir <= STEPS.length) return go(i + dir, dir); }
-      tourEl.querySelector('.tour-n').textContent = (i + 1) + ' / ' + STEPS.length;
+      const el = visibleEl(s.sel); if (!el) { if (i + dir >= 0 && i + dir <= S.length) return go(i + dir, dir); }
+      if (el && S !== STEPS && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+      tourEl.querySelector('.tour-n').textContent = (i + 1) + ' / ' + S.length;
       tourEl.querySelector('.tour-t').textContent = s.title; tourEl.querySelector('.tour-x').textContent = s.text;
       tourEl.querySelector('.tour-back').disabled = i === 0;
-      tourEl.querySelector('.tour-next').textContent = i === STEPS.length - 1 ? 'Done' : 'Next';
+      tourEl.querySelector('.tour-next').textContent = i === S.length - 1 ? 'Done' : 'Next';
       place();
-    }, s.view ? 250 : 0);
+    }, s.view || s.before ? 250 : 0);
   }
   function place() {
     if (!tourEl) return;
-    const t = visibleEl(STEPS[tourI].sel), hole = tourEl.querySelector('.tour-hole'), card = tourEl.querySelector('.tour-card');
+    const t = visibleEl(S[tourI].sel), hole = tourEl.querySelector('.tour-hole'), card = tourEl.querySelector('.tour-card');
     const R = t ? t.getBoundingClientRect() : { left: innerWidth / 2 - 60, top: innerHeight / 2 - 20, width: 120, height: 40 }, pad = 6;
     Object.assign(hole.style, { left: R.left - pad + 'px', top: R.top - pad + 'px', width: R.width + 2 * pad + 'px', height: R.height + 2 * pad + 'px' });
     const cw = Math.min(340, innerWidth - 24), below = R.top + R.height + 14 + 170 < innerHeight;
@@ -509,6 +524,7 @@ const Welcome = (() => {
   function endTour() {
     if (!tourEl) return;
     tourEl.remove(); tourEl = null; window.removeEventListener('resize', place); document.removeEventListener('keydown', tourKey);
+    if (S !== STEPS) { const d = tourDone; S = STEPS; tourDone = null; if (d) { try { d(); } catch (e) { } } return; }
     store.set('cp.tourDone', '1');
     if (tourView && typeof App !== 'undefined' && App.showView) App.showView(tourView);
     runAfter();

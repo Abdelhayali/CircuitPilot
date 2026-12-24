@@ -610,6 +610,117 @@ ok("inout wire inp, output wire out" in z["amp/verilog/amp.v"], "a block: Verilo
 for bad in ({"block": "../amp"}, {"block": "none"}, {"id": "../x"}, {"id": "20250101-000000"}):
     refuses(lambda: c.api("export_all", bad), "", "export of " + str(bad))
 
+# ----- checks on the finished gates -----
+import re
+nl = """module chip_top (clk_PAD,
+    q_PAD);
+ inout clk_PAD;
+ inout [1:0] q_PAD;
+ wire clk_core;
+ wire \\q_core[0] ;
+ sg13g2_IOPadIn pad_clk (.p2c(clk_core),
+    .pad(clk_PAD));
+ sg13g2_IOPadOut16mA pad_q_0 (.c2p(\\q_core[0] ),
+    .pad(q_PAD[0]));
+ sg13g2_IOPadVdd pad_vdd_0 ();
+ bondpad_70x70 IO_BOND_pad_clk (.pad(clk_PAD));
+ sky130_ef_io__gpiov2_pad_wrapped pad_x (.DM({a,
+    b,
+    c}),
+    .PAD(x));
+ sg13g2_inv_1 _1_ (.A(clk_core), .Y(\\q_core[0] ));
+endmodule
+"""
+p = c.gate_pads(nl)
+ok("module sg13g2_IOPadIn (inout p2c, inout pad);\n    assign p2c = pad;" in p and "assign pad = c2p;" in p and "module bondpad_70x70 (inout pad);\nendmodule" in p, "pad cells become small models: " + p[:120])
+ok("inout [2:0] DM" in p and "assign IN = PAD" not in p and "module sg13g2_IOPadVdd ();" in p, "a bus pin keeps its width; only pins that are there are used")
+gold = """module chip_top (
+`ifdef USE_POWER_PINS
+    inout wire VDD,
+`endif
+    inout wire clk_PAD,
+    inout wire [1:0] q_PAD
+);
+    wire clk_core; wire [1:0] q_core;
+    (* keep *) sg13g2_IOPadVdd pad_vdd_0 (
+`ifdef USE_POWER_PINS
+        .vdd(VDD)
+`endif
+    );
+    sg13g2_IOPadIn pad_clk (
+`ifdef USE_POWER_PINS
+        .vdd(VDD),
+`endif
+        .p2c(clk_core), .pad(clk_PAD));
+    sg13g2_IOPadOut16mA pad_q_0 (.c2p(q_core[0]), .pad(q_PAD[0]));
+    core i_core (.clk(clk_core), .q(q_core));
+endmodule
+"""
+g2, n2, roles = c.pad_free(gold, nl)
+ok(roles == {"pad_clk": "in", "pad_q_0": "out"} and "input wire clk_PAD" in g2 and "output wire [1:0] q_PAD" in g2 and "assign clk_core = clk_PAD ;" in g2 and "assign q_PAD[0] = q_core[0] ;" in g2 and "IOPad" not in g2, "the Verilog without its pads: " + str(roles))
+ok(" input clk_PAD;" in n2 and " output [1:0] q_PAD;" in n2 and "assign clk_core = clk_PAD ;" in n2 and "assign q_PAD[0] = \\q_core[0] ;" in n2 and "bondpad" not in n2 and "sg13g2_inv_1 _1_" in n2, "the gates without their pads, the same way: " + n2)
+sky = "module chip_top (inout wire a_PAD, inout wire b_PAD);\n sky130_ef_io__gpiov2_pad_wrapped pad_a (.IN(a_core), .PAD(a_PAD), .OUT(1'b0), .OE_N(1'b1));\n sky130_ef_io__gpiov2_pad_wrapped pad_b (.IN(), .PAD(b_PAD), .OUT(b_core), .OE_N(1'b0));\nendmodule\n"
+ok(c.pad_free(sky, "")[2] == {"pad_a": "in", "pad_b": "out"} and "input wire a_PAD, output wire b_PAD" in c.pad_free(sky, "")[0], "one pad cell for both directions: the output enable decides")
+sc = "module cnt (clk,\n    scan_enable_0,\n    scan_in_0,\n    q);\n input clk;\n input scan_enable_0;\n input scan_in_0;\n output q;\nendmodule\n"
+t2, off = c.scan_off(sc, "cnt")
+ok(off == ["scan_enable_0", "scan_in_0"] and "wire scan_enable_0 = 1'b0;" in t2 and re.search(r"module cnt \(clk,\s*q\);", t2), "the scan chain is switched off: " + t2[:60].replace("\n", " "))
+ok(c.scan_off(nl, "chip_top") == (nl, []), "a netlist without a scan chain stays as it is")
+sdf = """(DELAYFILE
+ (VOLTAGE 1.200::1.200)
+ (TIMESCALE 1ns)
+ (CELL
+  (CELLTYPE "top")
+  (INSTANCE)
+  (DELAY
+   (ABSOLUTE
+    (INTERCONNECT a b (0.000:0.000:0.000))
+   )
+  )
+ )
+ (CELL
+  (CELLTYPE "sg13g2_IOPadIn")
+  (INSTANCE pad_clk)
+  (DELAY
+   (ABSOLUTE
+    (IOPATH pad p2c (0.1:0.1:0.1) (0.1:0.1:0.1))
+   )
+  )
+ )
+ (CELL
+  (CELLTYPE "sg13g2_a21o_1")
+  (INSTANCE _45_)
+  (DELAY
+   (ABSOLUTE
+    (IOPATH A1 X (0.135:0.135:0.135) (0.135:0.135:0.135))
+    (COND B1 == 1'b0
+     (IOPATH A1 X (0.135:0.135:0.135) (0.135:0.135:0.135)))
+   )
+  )
+  (TIMINGCHECK
+   (SETUP D CLK (0.1))
+  )
+ )
+)
+"""
+s2 = c.sdf_plain(sdf)
+ok("INTERCONNECT" not in s2 and "COND" not in s2 and "TIMINGCHECK" not in s2 and "VOLTAGE" not in s2 and "IOPadIn" not in s2 and s2.count("IOPATH") == 1 and s2.count("(") == s2.count(")"), "a delay file cut down to cell delays: " + str(s2.count("\n")) + " lines")
+lib = c.analog_lib("comp", ["inp", "out", "en"], {"out": "output", "en": "input"}, 3174.5, 1.2, {"en": 6.2})
+ok("cell (comp)" in lib and "pin (en) { direction : input ; capacitance : 0.01620 ; }" in lib and "pin (out) { direction : output" in lib and "pin (inp) { direction : inout ; }" in lib and lib.count("{") == lib.count("}"), "the timing file of an analog block")
+# the voltage drop of a build
+D = os.path.join(J, "runs", "run", "55-openroad-irdropreport")
+put(os.path.join(D, "irdrop.rpt"), "Net              : VDD\nTotal power      : 2.0e-04 W\nSupply voltage   : 1.80e+00 V\nNet              : VSS\nSupply voltage   : 0.00e+00 V\n")
+put(os.path.join(D, "net-VDD.csv"), "Instance,Terminal,Layer,X location,Y location,Voltage\na,VPWR,met1,0,0,1.8\nb,VPWR,met1,100,50,1.79\n")
+put(os.path.join(D, "net-VSS.csv"), "Instance,Terminal,Layer,X location,Y location,Voltage\na,VGND,met1,0,0,0.0\nb,VGND,met1,100,50,0.004\n")
+r = c.api("irdrop", {"id": jid, "cells": 10})
+v = {n["net"]: n for n in r["nets"]}
+ok(abs(v["VDD"]["worst_mv"] - 10) < 1e-6 and abs(v["VSS"]["worst_mv"] - 4) < 1e-6 and v["VDD"]["nx"] == 10 and v["VDD"]["ny"] == 5 and abs(v["VDD"]["grid"][-1] - 10) < 1e-6 and v["VDD"]["grid"][0] == 0 and r["power_w"] == 2e-4, "voltage drop: worst, grid and power")
+ok(abs(v["VDD"]["percent"] - 0.556) < 0.01, "as a share of the supply: " + str(v["VDD"]["percent"]))
+shutil_ = __import__("shutil"); shutil_.rmtree(D)
+refuses(lambda: c.api("irdrop", {"id": jid}), "no voltage-drop analysis", "a build without the analysis")
+refuses(lambda: c.gate_files({"id": jid, "wrapper": "module x; endmodule"}, {}, tmp), "", "gate simulation of a build without a known process")
+# wires: one resistance for every step between the metals, where the process gives them
+ok(c.cproc.get(c.DATA, "sky130A")["layout"]["wires"]["vias"] == [1.6, 2.0, 0.5, 0.5] and "names" in c.cproc.get(c.DATA, "gf180mcuD")["layout"]["wires"], "SkyWater and GlobalFoundries have their wire values")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

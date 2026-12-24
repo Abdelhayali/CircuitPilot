@@ -589,7 +589,7 @@ MET = [m for m in ("Metal1", "Metal2", "Metal3", "Metal4", "Metal5", "TopMetal1"
 VIA = {("Metal1", "Metal2"): "Via1", ("Metal2", "Metal3"): "Via2", ("Metal3", "Metal4"): "Via3", ("Metal4", "Metal5"): "Via4", ("Metal5", "TopMetal1"): "TopVia1"}
 co = cfg.get("coeff") or {}
 if not co:
-    names = {"allpoly": "GatPoly", "allm1": "Metal1", "allm2": "Metal2", "allm3": "Metal3", "allm4": "Metal4", "allm5": "Metal5", "allm6": "TopMetal1", "pwell": "sub"}
+    names = cfg.get("names") or {"allpoly": "GatPoly", "allm1": "Metal1", "allm2": "Metal2", "allm3": "Metal3", "allm4": "Metal4", "allm5": "Metal5", "allm6": "TopMetal1", "pwell": "sub"}
     co = {"side": {}, "area": {}, "edge": {}}
     for l in open(cfg["table"], encoding="utf-8", errors="replace"):
         w = l.split()

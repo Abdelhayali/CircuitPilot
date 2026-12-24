@@ -406,6 +406,33 @@ Change a few parameters per round, by a factor you can justify, and read the res
     return (after || []).filter(x => x.pass != null || (LABELS[x.key] && m[x.key] != null)).map(x => ({ key: x.key, label: x.label, unit: x.unit, digits: x.digits, before: m[x.key], after: x.value, pass: x.pass, min: x.min, max: x.max, change: m[x.key] ? (x.value - m[x.key]) / Math.abs(m[x.key]) * 100 : null }));
   }
   const transcript = (chat, max = 14) => (chat || []).slice(-max).map(m => (m.role === 'user' ? 'USER' : m.role === 'tool' ? 'TOOL RESULT' : 'ASSISTANT') + ':\n' + String(m.text).slice(0, m.role === 'tool' ? 5000 : 3000)).join('\n\n');
+  // The specification table: every target against each check that was run. r: the last simulation ({ rows }).
+  // -> { rows: [{ key, label, unit, min, max, typical, wired, corners: [low, high], mc: [low, high, mean, sigma, passed, runs], state }], stages, all }
+  function specTable(a, r) {
+    const sp = a.spread || {}, by = (q, k) => q && (q.rows || []).find(x => x.key === k), keys = Object.keys(a.targets || {}).filter(k => { const t = a.targets[k] || {}; return (t.min != null && t.min !== '') || (t.max != null && t.max !== ''); });
+    const ok = (v, t) => v == null ? null : (t.min == null || v >= t.min) && (t.max == null || v <= t.max), num = v => v == null || v === '' ? null : +v;
+    const rows = keys.map(k => {
+      const t = { min: num(a.targets[k].min), max: num(a.targets[k].max) }, s = by(r, k), w = by(a.wired, k), c = by(sp.corners, k), m = by(sp.mc, k), lab = LABELS[k] || [k, ''];
+      const row = { key: k, label: (s && s.label) || lab[0], unit: (s && s.unit) || lab[1] || '', digits: s && s.digits, min: t.min, max: t.max, typical: s ? s.value : null, wired: w ? w.after : null, corners: c && c.low != null ? [c.low, c.high] : null, mc: m && m.low != null ? [m.low, m.high, m.mean, m.sigma, m.passed, m.runs] : null };
+      const checks = [['simulation', ok(row.typical, t)], ['layout', ok(row.wired, t)], ['corners', row.corners ? ok(row.corners[0], t) && ok(row.corners[1], t) : null], ['Monte Carlo', row.mc ? row.mc[4] === row.mc[5] : null]];
+      row.fails = checks.filter(x => x[1] === false).map(x => x[0]); row.open = checks.filter(x => x[1] == null).map(x => x[0]); row.state = row.fails.length ? 'fail' : row.open.length ? 'open' : 'pass'; return row;
+    });
+    const stages = { simulation: !!r, layout: !!a.wired, corners: !!sp.corners, 'Monte Carlo': !!sp.mc, yield: sp.mc && sp.mc.yield ? sp.mc.yield.pct : null };
+    return { rows, stages, all: rows.length ? (rows.some(x => x.state === 'fail') ? 'fail' : rows.some(x => x.state === 'open') ? 'open' : 'pass') : 'none' };
+  }
+  // the same as a page to read and print
+  function specHtml(a, r, o = {}) {
+    const t = specTable(a, r), e = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])), f = (v, d) => v == null ? '<span class="na">not run</span>' : fmtVal(v, d), c = Object.assign({}, COND, a.cond);
+    const cell = (v, row) => { const bad = v != null && ((row.min != null && v < row.min) || (row.max != null && v > row.max)); return `<span${bad ? ' class="bad"' : ''}>${f(v, row.digits)}</span>`; };
+    const head = { pass: ['Meets every target in every check that was run', 'ok'], fail: ['Does not meet every target', 'bad'], open: ['No target fails, but not every check was run', 'warn'], none: ['No targets are set', 'warn'] }[t.all];
+    return `<!doctype html><html><head><meta charset="utf-8"><title>${e(a.name || 'Analog block')}: specification</title><style>body{font:14px/1.45 system-ui,Segoe UI,Arial,sans-serif;margin:28px;color:#1a1d24}h1{font-size:20px;margin:0 0 4px}table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #cfd4dc;padding:6px 9px;text-align:right;white-space:nowrap}th{background:#f1f3f6;text-align:center}td:first-child,th:first-child{text-align:left}.bad{color:#c0262d;font-weight:600}.ok{color:#1a7f4b;font-weight:600}.warn{color:#a15c00;font-weight:600}.na{color:#8a909b;font-weight:400}.note{color:#555b66;font-size:12.5px}@media print{body{margin:10mm}}</style></head><body>
+<h1>${e(String(a.name || 'Analog block').replace(/\.\w+$/, ''))}: specification</h1><div class="note">${e(o.process || 'Process: ' + (a.process || 'ihp-sg13g2'))} · supply ${e(c.vdd)} V · ${e(c.temp)} °C · corner ${e(c.corner)} · made by ChipPilot${o.date ? ' · ' + e(o.date) : ''}</div>
+<p class="${head[1]}">${head[0]}.</p>
+<table><tr><th>Measure</th><th>Target</th><th>Simulation</th><th>With layout wiring</th><th>Corners (low to high)</th><th>Monte Carlo (low to high)</th><th>Result</th></tr>
+${t.rows.map(x => `<tr><td>${e(x.label)}${x.unit ? ' (' + e(x.unit) + ')' : ''}</td><td>${e(targetText(x))}</td><td>${cell(x.typical, x)}</td><td>${cell(x.wired, x)}</td><td>${x.corners ? cell(x.corners[0], x) + ' to ' + cell(x.corners[1], x) : f(null)}</td><td>${x.mc ? cell(x.mc[0], x) + ' to ' + cell(x.mc[1], x) + `<br><span class="note">mean ${fmtVal(x.mc[2], x.digits)}, sigma ${fmtVal(x.mc[3], 3)}, ${x.mc[4]} of ${x.mc[5]} pass</span>` : f(null)}</td><td class="${x.state === 'pass' ? 'ok' : x.state === 'fail' ? 'bad' : 'warn'}">${x.state === 'pass' ? 'pass' : x.state === 'fail' ? 'FAIL: ' + e(x.fails.join(', ')) : 'open: ' + e(x.open.join(', '))}</td></tr>`).join('\n')}
+</table>
+<div class="note">Checks run: ${Object.entries(t.stages).filter(x => x[0] !== 'yield').map(([k, v]) => e(k) + (v ? ' yes' : ' no')).join(' · ')}${t.stages.yield != null ? ' · yield ' + t.stages.yield + ' %' : ''}. "Open" names the checks not run yet for that line. Values come from simulation with the foundry's models; nothing here was measured on silicon.</div></body></html>`;
+  }
   // a short report (Markdown) of the last run
   function report(a, r) {
     const c = Object.assign({}, COND, a.cond), p = params(a.netlist);
@@ -650,7 +677,9 @@ Change a few parameters per round, by a factor you can justify, and read the res
       <div class="card" id="caVirtCard"><h3>Export to Cadence Virtuoso</h3>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end"><label class="small">Your library<br><input id="caVLib" spellcheck="false" style="width:150px"></label><label class="small">Device library of the PDK<br><input id="caVPdk" spellcheck="false" placeholder="for example SG13_dev" style="width:170px"></label><button id="caVirt" class="primary">Export (.zip)</button></div>
         <details class="small" id="caVMapBox" style="margin-top:8px"><summary class="muted">Another PDK: names of the devices there</summary><div class="note">For any PDK in Virtuoso. Give the cell name and the names of its parameters as the property form (CDF) shows them. An empty box keeps the name shown in grey; write none when the cell has no such parameter. Kept in this browser for each device library; nothing is uploaded.</div><div id="caVMap" style="overflow-x:auto"></div></details>
-        <div class="note" id="caVNote">Finished layout (GDS), LVS netlist (CDL), and two SKILL scripts that build the schematic and the floor plan with the devices of your own PDK. The README in the file says what to type in Virtuoso.</div></div>
+        <details class="small" id="caVPaths" style="margin-top:6px"><summary class="muted">Spectre and Calibre: files of your PDK</summary><div class="note">The export also holds a Spectre netlist with a first test, and Calibre run files for DRC and LVS. Give the paths as they are on the machine with these tools; they stay in this browser. Empty: you fill them in later in the files.</div>
+          ${[['models', 'Spectre model file', '/pdk/models/spectre/design.scs'], ['section', 'Model section (corner)', 'tt'], ['drcRules', 'Calibre DRC rule file', '/pdk/calibre/drc/rules.drc'], ['lvsRules', 'Calibre LVS rule file', '/pdk/calibre/lvs/rules.lvs']].map(([k, l, ex]) => `<div class="field"><label>${l}</label><input data-vpath="${k}" placeholder="${ex}" spellcheck="false"></div>`).join('')}</details>
+        <div class="note" id="caVNote">Finished layout (GDS), LVS netlist (CDL), a Spectre netlist, Calibre run files, and two SKILL scripts that build the schematic and the floor plan with the devices of your own PDK. The README in the file says what to type in Virtuoso.</div></div>
       <div class="card" style="padding-bottom:6px"><div style="display:flex;align-items:center;gap:10px;margin-bottom:6px"><h3 id="caFileName" style="margin:0"></h3><div class="seg" id="caView"><button data-v="net" class="on">Netlist</button><button data-v="sch">Schematic</button></div><button id="caSchDl" class="small hidden">Download SVG</button></div>
         <div id="caSch" class="hidden" style="overflow:auto;max-height:560px;border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--panel2)"></div>
         <textarea id="caCode" spellcheck="false" autocapitalize="off" autocomplete="off" style="width:100%;height:340px;box-sizing:border-box;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre;tab-size:4;resize:vertical"></textarea>
@@ -719,7 +748,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         ${(res.warnings || []).map(w => `<div class="warnbox" style="margin:4px 0">${esc(w)}</div>`).join('')}
         <table class="small" style="width:100%;max-width:640px;border-collapse:collapse" id="caTable"><tbody>${rows}</tbody></table>
         ${order.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:10px;margin-top:12px">${order.map(k => `<canvas data-plot="${k}" style="width:100%;height:230px;display:block"></canvas>`).join('')}</div>` : (res.plots ? '' : '<div class="note">The curves are shown after a run in this session.</div>')}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button id="caReport">Download the report</button><button id="caNetDl">Download the netlist</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px"><button id="caSpec" title="One page: every target against simulation, layout wiring, corners and Monte Carlo">Specification table</button><button id="caReport">Download the report</button><button id="caNetDl">Download the netlist</button></div>
         ${res.logs ? `<details style="margin-top:8px"><summary class="muted small">Simulator output</summary><pre class="small" style="white-space:pre-wrap;max-height:260px;overflow:auto">${esc(Object.entries(res.logs).map(([t, l]) => `=== ${TESTS[t] || t} ===\n${l}`).join('\n\n'))}</pre></details>` : ''}`;
       const c = res.conditions || cond();
       plots = order.map(k => { const cv = box.querySelector(`[data-plot="${k}"]`), p = Object.assign({}, ps[k], k === 'ac' || k === 'noise' ? { bands: [c.f1, c.f2] } : {}); drawPlot(cv, p); cv.onmousemove = e => drawPlot(cv, p, e.offsetX); cv.onmouseleave = () => drawPlot(cv, p); return [cv, p]; });
@@ -940,6 +969,9 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const used = new Set(usedWords($('#caCode').value)), m = vAll()[vKey()] || {}, F = [['cell', 'Cell'], ['w', 'Width'], ['l', 'Length'], ['fingers', 'Fingers'], ['mult', 'Multiplier']];
       $('#caVMap').innerHTML = `<table class="small" style="border-spacing:4px 2px"><tr class="muted"><td>Here</td>${F.map(f => `<td>${f[1]}</td>`).join('')}</tr>${proc().devices.filter(d => used.has(d.name)).map(d => { const q = m[d.name] || {}, p = d.params || {}, def = { cell: d.name, w: p.w || '', l: p.l || '', fingers: p.fingers || p.bends || '', mult: p.mult || '' }; return `<tr><td><code>${esc(d.name)}</code></td>${F.map(([k]) => `<td><input data-vmap="${esc(d.name)}" data-k="${k}" value="${esc(q[k] == null ? '' : q[k])}" placeholder="${esc(def[k] || (k === 'cell' ? '' : 'none'))}" spellcheck="false" style="width:${k === 'cell' ? 130 : 62}px"></td>`).join('')}</tr>`; }).join('')}</table>`;
     }
+    const vPaths = () => (vAll()['@paths'] || {})[vKey()] || {}, drawVPaths = () => { const p = vPaths(); for (const i of root.querySelectorAll('[data-vpath]')) i.value = p[i.dataset.vpath] || ''; };
+    $('#caVPaths').addEventListener('toggle', drawVPaths); $('#caVPdk').addEventListener('change', drawVPaths);
+    $('#caVPaths').addEventListener('change', e => { const t = e.target; if (!t.dataset.vpath) return; const all = vAll(), P_ = all['@paths'] = all['@paths'] || {}, q = P_[vKey()] = P_[vKey()] || {}; if (t.value.trim()) q[t.dataset.vpath] = t.value.trim(); else delete q[t.dataset.vpath]; try { localStorage.setItem(vStore, JSON.stringify(all)); } catch (x) { } });
     $('#caVMapBox').addEventListener('toggle', drawVMap); $('#caVPdk').addEventListener('change', drawVMap);
     $('#caVMap').addEventListener('change', e => { const t = e.target; if (!t.dataset.vmap) return; const all = vAll(), m = all[vKey()] = all[vKey()] || {}, q = m[t.dataset.vmap] = m[t.dataset.vmap] || {}; if (t.value.trim()) q[t.dataset.k] = t.value.trim() === 'none' ? '' : t.value.trim(); else delete q[t.dataset.k]; try { localStorage.setItem(vStore, JSON.stringify(all)); } catch (x) { } });
     async function toVirtuoso() {
@@ -952,7 +984,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
         // the layout goes along only when it is the drawing of this very circuit and floor plan
         const same = lay && lay.ok && lay.name === x.top && lay.cdl === x.cdl; let gds = null, lef = null;
         if (same) { gds = await bytes('gds'); lef = await bytes('lef'); x.clean = lay.clean; if (!lay.clean) warn.push('the layout is not clean yet'); } else warn.push(lay && lay.ok ? 'the layout belongs to an older circuit or floor plan and was left out: draw it again, then export' : 'there is no layout yet, so no GDS');
-        const f = ChipVirtuoso.files(x, Object.assign({ map: vAll()[vKey()] }, o), { place, gds, lef }); download(x.top + '-virtuoso.zip', makeZip(f), 'application/zip');
+        const f = ChipVirtuoso.files(x, Object.assign({ map: vAll()[vKey()], vdd: cond().vdd }, vPaths(), o), { place, gds, lef }); download(x.top + '-virtuoso.zip', makeZip(f), 'application/zip');
         note.textContent = 'Exported: ' + f.map(q => q.name).join(', ') + '.' + (warn.length ? ' Note: ' + warn.join('; ') + '.' : '');
       } catch (e) { note.textContent = e.message; P.toast(e.message, 7000); } finally { btn.disabled = false; }
     }
@@ -998,6 +1030,7 @@ Change a few parameters per round, by a factor you can justify, and read the res
       const id = e.target.id;
       if (id === 'caSetupBtn') { try { await api('analog_setup'); } catch (er) { P.toast(er.message, 7000); } await host.refresh(); drawSetup(); }
       else if (id === 'caRecheck') { await host.refresh(); drawSetup(); }
+      else if (id === 'caSpec') { const n = (a.name || 'design').replace(/\.\w+$/, '') + '-specification.html', html = specHtml(a, res, { process: proc().name, date: new Date().toISOString().slice(0, 10) }); if (P.openPage) P.openPage(n, async () => html); else download(n, html, 'text/html'); }
       else if (id === 'caReport') download((a.name || 'design').replace(/\.\w+$/, '') + '-report.md', report(a, res), 'text/markdown');
       else if (id === 'caNetDl') download(a.name || 'design.sp', $('#caCode').value);
       else if (e.target.dataset.layfile && lay && lay.name) {
@@ -1025,6 +1058,6 @@ Change a few parameters per round, by a factor you can justify, and read the res
     return { setProcess, status: () => { drawSetup(); drawProc(); }, redraw: onResize, close() { closed = true; if (fp) fp.close(); clearInterval(poll); clearTimeout(typing); if (chatBusy) chatBusy.abort(); if (typeof window !== 'undefined') window.removeEventListener('resize', onResize); a.netlist = $('#caCode') ? $('#caCode').value : a.netlist; save(); } };
   }
 
-  return { mount, retarget, moveDesign, usedWords, aiSystem, PROC_IHP, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, spreadText, histogramSvg, wiredRows, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES, FAMILIES, fromTemplate, digitalOf, tuneRanges };
+  return { mount, retarget, moveDesign, usedWords, aiSystem, PROC_IHP, specTable, specHtml, devices, schematic, schematicSvg, lines, subckts, params, setParam, check, ownTests, ownText, parseReply, chatContext, resultText, layoutText, spreadText, histogramSvg, wiredRows, transcript, report, drawPlot, fmtVal, targetText, AI_SYSTEM, ECG_DRAFT, SIZED, COND, TARGETS, TESTS, LABELS, TEMPLATES, FAMILIES, fromTemplate, digitalOf, tuneRanges };
 })();
 if (typeof module !== 'undefined') module.exports = ChipAnalog;

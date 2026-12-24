@@ -101,6 +101,7 @@ try {
     ok(/Not all targets pass/.test(res) && /Input noise in the band\s+[\d.]+\s*µVrms[\s\S]*?fail/.test(res), 'the first draft fails on noise: ' + (/Input noise in the band\s+([\d.]+)/.exec(res) || [])[1] + ' µVrms');
     ok(/Gain \(mid-band\)\s+3\d\.\d+\s*dB[\s\S]*?pass/.test(res) && /Supply current\s+[\d.]+\s*µA/.test(res), 'gain and current are measured');
     ok((await ev(`document.querySelectorAll('#caRes canvas').length`)) === 4, 'four curves are drawn');
+    ok(await ev(`!!document.querySelector('#caSpec') && /Simulation<\/th>/.test(ChipAnalog.specHtml(Model.S.pilots.chip.analog, Model.S.pilots.chip.analog.last))`), 'the specification table is offered with the results');
     await ev(`document.querySelector('#caResCard').scrollIntoView()`); await sleep(500); await shot('analog-2-draft');
     console.log('AI sizing (a scripted model, the real simulator)');
     const replies = ['The noise is far above the target and it is flicker noise. The largest part comes from the NMOS mirror load, so I make it much longer and larger first.\n\nPARAM: l_ld = 100u\nPARAM: w_ld = 20u\nPARAM: l_o = 100u\nNEXT: simulate',

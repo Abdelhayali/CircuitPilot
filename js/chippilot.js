@@ -924,6 +924,66 @@ Do not claim that something passed unless the tool's result says so. If a result
     const fmt = (v, d = 2) => v == null ? '–' : (+v).toFixed(d);
 
     // ---------- one process for the whole chip: library, simulation, analog layout, logic, pads and seal ring ----------
+    // a process brought in from the files of a foundry kit ("Add a process"): everything about it stays on this PC
+    let imported = [], importedAsked = false, pdkBox = false, pdkScan = null, pdkBusy = '', pdkModels = null;
+    const pdkIn = { name: '', folders: '', models: '', supply: '1.2', drc: '', lvs: '' };
+    const base1 = p => String(p).split(/[\\/]/).pop();
+    function ownNote() { const m = imported.find(x => x.id === cfg.ownImp); if (!m) return '';
+      return `<div class="note"><b>${esc(m.id)}</b>: ${m.supply} V, rows ${m.row_height} µm high, ${m.routing_layers} metal layers, ${m.corners} timing corners.${m.gds ? '' : ' No layout file is written (no cell GDS or no layer map): the build ends with a routed design (DEF and netlist).'}${m.wire_rc ? '' : ' Wire delays are not counted (the technology LEF has no resistance and capacitance).'} Layout checks (DRC, LVS) are not run here on this process: run your foundry's sign-off decks on the result. Build: Core block.</div>`; }
+    function pdkForm() {
+      const r = pdkScan, list = (k, label) => r && r.found && r.found[k].length ? `<details style="margin:2px 0"><summary class="small">${r.found[k].length} ${label}</summary><div class="small muted" style="word-break:break-all">${r.found[k].slice(0, 40).map(x => esc(base1(x))).join(' · ')}${r.found[k].length > 40 ? ' …' : ''}</div></details>` : '';
+      const sm = r && r.summary || {}, M = pdkModels;
+      return `<div class="card" id="cpPdkBox" style="margin:0 0 10px"><h3>Add a process</h3>
+        <p class="small muted" style="margin:0 0 8px">Point at the files your foundry kit ships. ChipPilot reads them on this PC and writes a small settings folder; the kit is not copied, not uploaded and not shown to the AI assistant.</p>
+        <div class="field"><label>Name</label><input id="cpPdkName" placeholder="my65" value="${esc(pdkIn.name)}" spellcheck="false"></div>
+        <b class="small">1 · Standard cells (digital)</b>
+        <div class="field"><label>Folders or files, one per line: timing libraries (.lib), technology LEF, cell LEF, cell GDS, stream-out layer map</label><textarea id="cpPdkFolders" rows="3" spellcheck="false" placeholder="D:\\kit\\stdcells\\lib&#10;D:\\kit\\stdcells\\lef&#10;D:\\kit\\stdcells\\gds">${esc(pdkIn.folders)}</textarea></div>
+        <div class="row" style="gap:6px"><button id="cpPdkScan"${pdkBusy ? ' disabled' : ''}>${pdkBusy === 'scan' ? 'Reading…' : 'Read the files'}</button><button id="cpPdkSave" class="primary"${r && r.ok && !pdkBusy ? '' : ' disabled'}>${pdkBusy === 'save' ? 'Saving…' : 'Add this process'}</button></div>
+        ${r ? `<div style="margin-top:8px">${(r.problems || []).map(x => `<div class="note" style="border-left:3px solid #d33">${esc(x)}</div>`).join('')}
+          ${r.ok ? `<div class="small"><b>${sm.cells}</b> cells (${sm.flip_flops} flip-flops, ${sm.buffers} buffers, ${sm.fillers} fillers), <b>${sm.routing_layers}</b> metal layers, <b>${sm.corners}</b> timing corners, ${sm.supply} V, rows ${sm.row_height} µm. ${sm.excluded} cells are left out (marked not to use, without a layout, scan or clock-gating cells).</div>` : ''}
+          ${list('libs', 'timing libraries')}${list('tech_lefs', 'technology LEFs')}${list('cell_lefs', 'cell LEFs')}${list('gds', 'cell GDS files')}${list('maps', 'layer maps')}${list('verilog', 'Verilog models')}
+          ${r.ok && r.found.tech_lefs.length > 1 ? `<div class="field"><label>Technology LEF (your metal stack)</label><select id="cpPdkTech">${r.found.tech_lefs.map(x => `<option value="${esc(x)}"${x === r.settings.tech_lef ? ' selected' : ''}>${esc(base1(x))}</option>`).join('')}</select></div>` : ''}
+          ${r.ok && r.found.maps.length > 1 ? `<div class="field"><label>Layer map for the layout file</label><select id="cpPdkMap">${r.found.maps.map(x => `<option value="${esc(x)}"${x === r.settings.map ? ' selected' : ''}>${esc(base1(x))}</option>`).join('')}</select></div>` : ''}
+          ${r.ok && sm.taps ? `<div class="field"><label>Distance between well taps, µm</label><input id="cpPdkTap" type="number" step="1" min="2" value="${r.settings.tap_distance}"></div>` : ''}
+          ${(r.notes || []).map(x => `<div class="note">${esc(x)}</div>`).join('')}</div>` : ''}
+        <b class="small" style="display:block;margin-top:10px">2 · Device models (analog), optional</b>
+        <div class="field"><label>Model library for the simulator (HSPICE format, the file with the corner sections)</label><input id="cpPdkModels" placeholder="D:\\kit\\models\\hspice\\models.l" value="${esc(pdkIn.models)}" spellcheck="false"></div>
+        <div class="row" style="gap:6px"><button id="cpPdkRead"${pdkBusy ? ' disabled' : ''}>${pdkBusy === 'models' ? 'Reading…' : 'Read the models'}</button></div>
+        ${M ? (M.spectre ? '<div class="note" style="border-left:3px solid #d33">This is a Spectre model file. The built-in simulator reads the HSPICE form of the models: point at that one.</div>' : `<div style="margin-top:6px">
+          <div class="small">${M.sections.length} corner sections, ${M.devices.length} devices found. Choose the section of each corner and tick the devices to use.</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">${['tt', 'ss', 'ff', 'sf', 'fs'].map(c => `<label class="small">${c} <select data-pc="${c}"><option value="">–</option>${M.sections.map(x => `<option${(M.pick[c] || '') === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select></label>`).join('')}
+            <label class="small">Supply, V <input id="cpPdkSupply" type="number" step="0.05" style="width:70px" value="${esc(pdkIn.supply)}"></label></div>
+          <div style="max-height:180px;overflow:auto;border:1px solid var(--line,#ccc);border-radius:6px;padding:4px;margin:6px 0">${M.devices.map((d, i) => `<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" data-pd="${i}"${d.on ? ' checked' : ''}> <span style="min-width:150px">${esc(d.name)}</span>
+            <select data-pt="${i}">${['nmos', 'pmos', 'res', 'cap', 'diode', 'other'].map(t => `<option${t === d.type ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`).join('')}</div>
+          <div class="field"><label>Calibre DRC rule file (optional; path on the machine that runs Calibre)</label><input id="cpPdkDrc" value="${esc(pdkIn.drc)}" spellcheck="false"></div>
+          <div class="field"><label>Calibre LVS rule file (optional)</label><input id="cpPdkLvs" value="${esc(pdkIn.lvs)}" spellcheck="false"></div>
+          <button id="cpPdkAnalog"${pdkBusy ? ' disabled' : ''}>Save the analog setup</button> <span class="small muted">It then shows in the Analog tab's process list under the same name.</span></div>`) : ''}
+        <div class="small" id="cpPdkMsg" style="margin-top:6px"></div></div>`;
+    }
+    const pdkBody = () => ({ name: pdkIn.name.trim(), folders: pdkIn.folders.split(/\r?\n/).map(x => x.trim()).filter(Boolean), choices: pdkScan && pdkScan.choices || {} });
+    async function pdkClick(t) {
+      const msg = x => { const m = $('#cpPdkMsg'); if (m) m.textContent = x; }, run = async (busy, fn) => { pdkBusy = busy; drawDesign(); try { await fn(); } catch (e) { pdkBusy = ''; drawDesign(); msg(e.message); return; } pdkBusy = ''; drawDesign(); };
+      if (t.id === 'cpPdkAdd') { pdkBox = !pdkBox; drawDesign(); return true; }
+      if (t.id === 'cpPdkDel') { if (!confirm(`Remove the process "${cfg.ownImp}" from ChipPilot? The foundry files are not touched.`)) return true; await run('del', async () => { await apiHere('pdk_remove', { name: cfg.ownImp }); imported = imported.filter(m => m.id !== cfg.ownImp); cfg.ownImp = ''; save(); }); return true; }
+      if (t.id === 'cpPdkScan') { const keep = pdkScan && pdkScan.choices || {}; await run('scan', async () => { pdkScan = await apiHere('pdk_scan', Object.assign(pdkBody(), { choices: keep })); pdkScan.choices = keep; }); return true; }
+      if (t.id === 'cpPdkSave') { if (!/^[A-Za-z][\w.-]{1,40}$/.test(pdkIn.name.trim())) { msg('Give the process a short name without spaces, for example my65.'); return true; }
+        await run('save', async () => { const r = await apiHere('pdk_import', pdkBody()); imported = (await apiHere('pdk_list')).items || []; cfg.ownImp = r.name; cfg.kind = 'core'; pdkBox = false; save(); P.toast(`The process ${r.name} is ready. Build a core block with it.`, 7000); }); return true; }
+      if (t.id === 'cpPdkRead') { await run('models', async () => { const m = await apiHere('pdk_models', { file: pdkIn.models.trim() }); m.pick = {}; for (const c of ['tt', 'ss', 'ff', 'sf', 'fs']) m.pick[c] = m.sections.find(x => new RegExp('^' + c + '(_|$|[a-z]*$)', 'i').test(x)) || m.sections.find(x => x.toLowerCase().includes(c)) || ''; for (const d of m.devices) d.on = d.prefix === 'X' && d.type !== 'other'; pdkModels = m; }); return true; }
+      if (t.id === 'cpPdkAnalog') { if (!/^[A-Za-z][\w.-]{1,40}$/.test(pdkIn.name.trim())) { msg('Give the process a name first (at the top).'); return true; }
+        await run('analog', async () => { const M = pdkModels, corners = {}; for (const [c, x] of Object.entries(M.pick)) if (x) corners[c] = x;
+          const r = await apiHere('pdk_analog', { name: pdkIn.name.trim(), supply: +pdkIn.supply || 1.2, models: M.file, corners, devices: M.devices.filter(d => d.on), checks: { drc: pdkIn.drc.trim(), lvs: pdkIn.lvs.trim() } });
+          st = null; P.toast(`Analog setup saved: ${r.devices} devices, ${r.corners} corners. Choose ${r.id} in the Analog tab.`, 8000); }); return true; }
+      return false;
+    }
+    function pdkChange(t) {
+      const m = { cpPdkName: 'name', cpPdkFolders: 'folders', cpPdkModels: 'models', cpPdkSupply: 'supply', cpPdkDrc: 'drc', cpPdkLvs: 'lvs' }[t.id]; if (m) { pdkIn[m] = t.value; return true; }
+      if (t.id === 'cpOwnImp') { cfg.ownImp = t.value; if (cfg.ownImp) cfg.kind = 'core'; save(); drawDesign(); if ($('#cpKind')) $('#cpKind').value = cfg.kind; return true; }
+      const ch = { cpPdkTech: 'tech_lef', cpPdkMap: 'map', cpPdkTap: 'tap_distance' }[t.id]; if (ch && pdkScan) { pdkScan.choices = Object.assign(pdkScan.choices || {}, { [ch]: t.id === 'cpPdkTap' ? +t.value : t.value }); if (t.id !== 'cpPdkTap') $('#cpPdkScan').click(); else pdkScan.settings.tap_distance = +t.value; return true; }
+      if (t.dataset.pc && pdkModels) { pdkModels.pick[t.dataset.pc] = t.value; return true; }
+      if (t.dataset.pd && pdkModels) { pdkModels.devices[+t.dataset.pd].on = t.checked; return true; }
+      if (t.dataset.pt && pdkModels) { pdkModels.devices[+t.dataset.pt].type = t.value; return true; }
+      return false;
+    }
     const procList = () => ((st && st.processes) || []).filter(p => !(p.broken || []).length), procName = id => PDK_NAMES[id] || (procList().find(p => p.id === id) || {}).name || (id === 'own' ? 'My own process (folder)' : id);
     const chosen = () => !!(cfg.pdkSet || cfg.last || (cfg.analog && (cfg.analog.last || cfg.analog.lay)));
     const FACTS = { sky130A: ['1.8 V, thick oxide 5 V', '0.15 µm'], gf180mcuD: ['3.3 V, thick oxide 6 V', '0.28 µm'], 'ihp-sg13g2': ['1.2 V, thick oxide 3.3 V', '0.13 µm'] };
@@ -1056,11 +1116,14 @@ Do not claim that something passed unless the tool's result says so. If a result
       const pins = ps.reduce((a, p) => a + bits(p.width), 0);
       $('#cpPorts').textContent = top ? `${top.name}: ${ps.length} ports, ${pins} pins (${ps.filter(p => p.dir === 'input').length} in, ${ps.filter(p => p.dir === 'output').length} out)` : '';
       // the process: built in, or the user's own folder
-      $('#cpOwn').innerHTML = cfg.pdk === 'own' ? `<div class="field"><label>Process folder (PDK root)</label><input id="cpOwnRoot" placeholder="D:\\pdks" value="${esc(cfg.ownRoot)}" spellcheck="false"></div>
+      $('#cpOwn').innerHTML = cfg.pdk === 'own' ? `<div class="field"><label>Which one</label><select id="cpOwnImp"><option value="">A ready folder for the open tools (below)</option>${imported.map(m => `<option value="${esc(m.id)}"${m.id === cfg.ownImp ? ' selected' : ''}${m.ready ? '' : ' disabled'}>${esc(m.id)} · ${m.supply} V, ${m.routing_layers} metal layers${m.ready ? '' : ' (its files have moved)'}</option>`).join('')}</select></div>
+        <div class="row" style="gap:6px;margin:4px 0 8px"><button id="cpPdkAdd">${pdkBox ? 'Close' : 'Add a process from foundry files…'}</button>${cfg.ownImp ? '<button id="cpPdkDel" title="Forgets the settings. The foundry files are not touched.">Remove this process</button>' : ''}</div>
+        ${pdkBox ? pdkForm() : ''}${cfg.ownImp ? ownNote() : `<div class="field"><label>Process folder (PDK root)</label><input id="cpOwnRoot" placeholder="D:\\pdks" value="${esc(cfg.ownRoot)}" spellcheck="false"></div>
         <div class="field"><label>Process name</label><input id="cpOwnPdk" placeholder="sky130A" value="${esc(cfg.ownPdk)}" spellcheck="false"></div>
         <div class="field"><label>Standard cell library</label><input id="cpOwnScl" placeholder="the process's default" value="${esc(cfg.ownScl)}" spellcheck="false"></div>
         <div class="field"><label>IO pad library</label><input id="cpOwnPad" placeholder="the process's default" value="${esc(cfg.ownPad)}" spellcheck="false"></div>
-        <div class="note">The folder must hold the process as LibreLane expects it: <code>&lt;folder&gt;/&lt;name&gt;/libs.tech/librelane/config.tcl</code> and <code>libs.ref/&lt;library&gt;</code>.</div>` : '';
+        <div class="note">The folder must hold the process as LibreLane expects it: <code>&lt;folder&gt;/&lt;name&gt;/libs.tech/librelane/config.tcl</code> and <code>libs.ref/&lt;library&gt;</code>.</div>`}` : '';
+      if (cfg.pdk === 'own' && !importedAsked) { importedAsked = true; apiHere('pdk_list').then(r => { imported = r.items || []; if (cfg.ownImp && !imported.some(m => m.id === cfg.ownImp)) { cfg.ownImp = ''; save(); } drawDesign(); }).catch(() => {}); }
       const chipOpts = { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive, minDie: blockDie(cfg.blocks) }, chip = cfg.kind === 'chip' && top ? makeChip(top, chipOpts) : null;
       $('#cpSize').innerHTML = cfg.kind === 'chip' ? (PADS[cfg.pdk] ? `<div class="field"><label>Output pad drive</label><select id="cpDrive">${PADS[cfg.pdk].drives.map(d => `<option value="${d}"${d === +cfg.drive ? ' selected' : ''}>${d} mA</option>`).join('')}</select></div>
         <label class="small" style="display:block;margin:4px 0" title="Magic's rule check is a second opinion. On pad cells it can take more than an hour."><input type="checkbox" id="cpMagic"${cfg.magicDrc ? ' checked' : ''}> Also run Magic's rule check (slow)</label>` : '')
@@ -1075,7 +1138,8 @@ Do not claim that something passed unless the tool's result says so. If a result
       const issues = check(cfg);
       if (chip) for (const e of chip.errors) issues.push({ level: 'error', text: e });
       for (const b of cfg.blocks || []) if (b.process && b.process !== cfg.pdk) issues.push({ level: 'error', text: `The block ${b.name} was drawn for ${procName(b.process)}, not for ${procName(cfg.pdk)}. Draw it again in Analog.` });
-      if (cfg.pdk === 'own' && !(cfg.ownRoot && cfg.ownPdk)) issues.push({ level: 'error', text: 'Give the folder and the name of your own process.' });
+      if (cfg.pdk === 'own' && cfg.ownImp && cfg.kind === 'chip') issues.push({ level: 'error', text: 'A process added from foundry files builds a core block here. Set Build to Core block.' });
+      if (cfg.pdk === 'own' && !cfg.ownImp && !(cfg.ownRoot && cfg.ownPdk)) issues.push({ level: 'error', text: 'Give the folder and the name of your own process.' });
       if (cfg.kind === 'mine' && !/PAD_SOUTH/.test(cfg.extra || '')) issues.push({ level: 'error', text: 'A chip with your own pads needs PAD_SOUTH, PAD_EAST, PAD_NORTH and PAD_WEST in Extra LibreLane settings.' });
       if (extraErr) issues.push({ level: 'error', text: extraErr });
       const mac = macros(cfg.blocks, cfg.kind === 'chip'); for (const e of mac.errors) issues.push({ level: 'error', text: e });
@@ -1259,9 +1323,9 @@ Do not claim that something passed unless the tool's result says so. If a result
         const chip = full && mod ? makeChip(mod, { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive, minDie: blockDie(cfg.blocks) }) : null;
         let extra = {}; try { extra = (cfg.extra || '').trim() ? JSON.parse(cfg.extra) : {}; } catch (e) { }
         const mac = macros(cfg.blocks, !!chip); if (Object.keys(mac.macros).length) extra = Object.assign({ MACROS: mac.macros }, extra);
-        const r = await api('build', { files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk === 'own' ? cfg.ownPdk : cfg.pdk, util: +cfg.util || 40, die: die && cfg.kind === 'core' ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top,
+        const r = await api('build', { files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk === 'own' ? (cfg.ownImp || cfg.ownPdk) : cfg.pdk, util: +cfg.util || 40, die: die && cfg.kind === 'core' ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top,
           chip: chip ? { verilog: chip.verilog, sdc: chip.sdc, pads: chip.pads, die: chip.die, core: chip.core, clockPort: chip.clockPort, clockNet: chip.clockNet } : null, flow: cfg.kind === 'mine' && !to ? 'Chip' : '', magic_drc: !!cfg.magicDrc, scan: !!cfg.scan && cfg.kind === 'core' && !to,
-          own: cfg.pdk === 'own' ? { root: cfg.ownRoot, pdk: cfg.ownPdk, scl: cfg.ownScl, pad: cfg.ownPad } : null, folder: cfg.folder || '', extra });
+          own: cfg.pdk === 'own' ? (cfg.ownImp ? { imported: cfg.ownImp } : { root: cfg.ownRoot, pdk: cfg.ownPdk, scl: cfg.ownScl, pad: cfg.ownPad }) : null, folder: cfg.folder || '', extra });
         cfg.last = r.id; cfg.built = { id: r.id, key: filesKey() }; save(); png = ''; pngFor = '';
         job = await api('job', { id: r.id });
         drawAll(); if (!timer) timer = setInterval(tick, 1500);
@@ -1376,6 +1440,7 @@ Do not claim that something passed unless the tool's result says so. If a result
 
     root.addEventListener('click', async e => {
       const t = e.target;
+      if (/^cpPdk/.test(t.id || '') && await pdkClick(t)) return;
       if (t.dataset.f) { cfg.files[cur] = $('#cpCode').value; cur = t.dataset.f; drawTabs(); return; }
       if (t.id === 'cpBlkBtn') { blkOn = !blkOn; t.classList.toggle('on', blkOn); drawBlk(); return; }
       if (t.id === 'cpAdd') { const n = (prompt('File name', 'module' + (Object.keys(cfg.files).length + 1) + '.v') || '').trim().replace(/[^\w.-]/g, '_'); if (!n) return; const name = /\.(v|sv|vh|svh)$/i.test(n) ? n : n + '.v'; if (cfg.files[name] == null) cfg.files[name] = `module ${name.replace(/\.\w+$/, '')} (\n    input  wire clk\n);\n\nendmodule\n`; cfg.files[cur] = $('#cpCode').value; cur = name; save(); drawTabs(); drawDesign(); return; }
@@ -1433,6 +1498,7 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (t.id === 'cpPdk') { chooseProcess(t.value); return; }
       if (t.id === 'cpKind') { cfg.kind = t.value; if (cfg.kind === 'chip' && !PADS[cfg.pdk]) { cfg.kind = 'core'; t.value = 'core'; P.toast(`${procName(cfg.pdk)} has no pad ring here yet. A full chip is possible on ${Object.keys(PADS).map(k => PDK_NAMES[k]).join(' and ')}.`, 7000); } }
       if (t.id === 'cpDrive') cfg.drive = +t.value;
+      if (pdkChange(t)) return;
       if (t.id === 'cpMagic') { cfg.magicDrc = t.checked; save(); return; }
       if (t.id === 'cpScan') { cfg.scan = t.checked; save(); return; }
       if (t.id === 'cpAuto') { cfg.chatAuto = t.checked; save(); return; }

@@ -105,7 +105,10 @@ A process of your own is under **Another process…**: a [profile file](PROCESS_
 - **Full chip** on all three open processes: pad ring, bond pads, power ring, metal fill and seal ring, then DRC with the
   foundry's KLayout deck, LVS, antenna and density checks (Magic DRC optional).
 - **Block diagram** of the chip: the analog blocks, the logic and the pads.
-- **Your own process:** a process folder with your own standard cells, IO cells and seal-ring script.
+- **Your own process:** **Add a process** reads the files of a foundry kit (timing libraries, LEF, GDS, layer map, device
+  models) on your PC and sets the process up for core blocks and for analog simulation: see
+  [Process profiles](PROCESS_PROFILE.md#add-a-process-from-the-files-of-a-foundry-kit). Or give a process folder that is
+  already laid out for the open tools, with your own standard cells, IO cells and seal-ring script.
 
 New here? Press **▶ Tour** at the top left of ChipPilot: 22 short stops show every feature, first the logic, then the analog side.
 

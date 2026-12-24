@@ -15,6 +15,48 @@ its own, on your PC.
 - **The AI model sees your netlists and results.** With a process under NDA use a model that runs on your PC
   (🔑 AI keys → a local model), not a cloud model, and do not paste PDK text into the chat.
 
+## Add a process from the files of a foundry kit
+
+A foundry kit (for example a 65 nm one) does not come in the folder layout of the open tools. It comes as files: timing
+libraries, a technology LEF, the LEF and GDS of the standard cells, a layer map, model libraries. **Add a process** reads
+those files where they are and sets the process up. You do not write a settings file by hand.
+
+1. ChipPilot → Digital → **Process: My own process** → **Add a process from foundry files…**
+2. Give it a short name, for example `my65`.
+3. **Standard cells.** Paste the folders (or single files), one per line, that hold:
+   - the timing libraries (`.lib`): at least a typical one; a slow and a fast one are used if they are there;
+   - the technology LEF of your metal stack, and the LEF of the cells;
+   - the GDS of the cells and the stream-out layer map (the file that says which GDS layer each LEF layer is). Without
+     these two the build still routes the design, but writes no layout file.
+4. Press **Read the files**. You see what was found and what was worked out: the number of cells, the metal layers, the
+   corners, the supply, the row height. Choose the technology LEF if there are several, and set the distance between well
+   taps your design rules ask for. Then **Add this process**.
+5. **Device models** (optional, for the analog side). Give the model library in HSPICE format, the file with the corner
+   sections. Press **Read the models**, choose the section of each corner, tick the devices to use, and give the Calibre
+   rule files if you have them. **Save the analog setup** makes the process show in the Analog tab under the same name.
+
+What it works out by itself, from the LEF classes and the logic functions in the timing library: the placement site, the
+supply pins, tie-high and tie-low cells, buffers and clock buffers, filler, decap, tap and end-cap cells, the antenna
+diode, the latches synthesis may use, the routing layers and tracks, and a power grid on the two top layers. Cells marked
+not to use, cells without a layout, scan and clock-gating cells are left out.
+
+| | |
+|---|---|
+| Synthesis, placement, clock tree, routing, timing in three corners | works |
+| Layout file (GDS) | written when the kit has the cell GDS and a layer map |
+| DRC and LVS | **not run here**: the foundry's sign-off decks are not in the open tools' formats. Run Calibre on the result (ChipPilot writes the Calibre and Cadence files). |
+| Wire delays | from the resistance and capacitance in the technology LEF, if it has them. There is no sign-off extraction: check timing with yours. |
+| Full chip with IO pads, bond pads and seal ring | not yet: a process added this way builds a **core block** |
+
+Proof that the method is right: the cell files of two open processes (IHP 130 nm and SkyWater 130 nm) were given to it as
+if they were a foundry kit. Without any of their ready-made settings it built a design on each, and both layouts pass the
+real design rules of their process with no error. It has **not** been run on a commercial kit: that needs your files.
+
+**What stays on your PC.** The kit is not copied: its folders are mounted read-only into the tool container during a
+build. The settings folder (`<data folder>/chip/pdks/<name>/`) holds cell and layer names and a few sizes. The process list
+and the AI assistant get numbers only (supply, row height, counts), no cell name, rule value or path. These operations
+are not offered over the phone link or to the MCP server. **Remove this process** deletes the settings folder only.
+
 ## What works with a private profile today
 
 | Step | State |
@@ -24,7 +66,8 @@ its own, on your PC.
 | LVS netlist written in your process' device format | works |
 | DRC and LVS with Calibre on a layout file (`check_layout`) | written from Calibre's documented report formats; **not yet run against a real Calibre** |
 | Drawing the layout of a block from rules and recipes in the profile | works; proven on the open IHP process, where transistors, a poly resistor and a MIM capacitor drawn only from profile data pass IHP's DRC and LVS (`tools/fixtures/ihp-rules.json`). **Not yet tried on another process** |
-| Full chip (standard cells, pad ring) on a private process | use the digital side's *My own process (folder)* |
+| Standard cells (core block) on a private process | **Add a process** (above), or a ready folder for the open tools |
+| Full chip with a pad ring on a private process | a ready folder for the open tools: *My own process* with its IO library |
 
 ## The file
 

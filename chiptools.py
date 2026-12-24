@@ -716,6 +716,14 @@ NAME = r"[A-Za-z_][\w$]*"
 def _own(b):
     """the user's own process: {root (a folder on this PC), pdk, scl, pad} or None"""
     o = b.get("own")
+    if isinstance(o, dict) and str(o.get("imported") or "").strip():       # a foundry kit brought in with "Add a process"
+        import chippdk
+        m = chippdk.load(DATA).get(str(o["imported"]).strip())
+        if not m:
+            raise ValueError(f"there is no imported process '{o['imported']}' on this PC")
+        if m.get("missing"):
+            raise ValueError("the files of this process have moved: " + str(len(m["missing"])) + " of its folders are not there any more. Add the process again.")
+        return {"root": m["root"], "pdk": m["id"], "scl": m["library"], "pad": "", "mounts": {v: k for k, v in m["mounts"].items()}, "flow": m.get("flow") or {}, "skip": m.get("skip") or [], "imported": True, "gds": bool(m.get("gds"))}
     if not isinstance(o, dict) or not str(o.get("root") or "").strip():
         return None
     root = os.path.abspath(os.path.expanduser(str(o["root"]).strip().strip('"')))
@@ -827,6 +835,9 @@ def _config(b, names):
             cfg["FP_CORE_UTIL"] = max(5, min(80, int(float(b.get("util") or 40))))
     if not own and pdk in PDK_SET:
         cfg.update(json.loads(json.dumps(PDK_SET[pdk])))
+    if own and own.get("flow"):                      # an imported foundry kit: no open rule decks, so the open checks are left out
+        cfg.update(own["flow"])
+        cfg["meta"] = {"version": 3, "flow": "Classic", "substituting_steps": {q: None for q in own.get("skip") or []}}
     if flow:
         # the checks stay on; the overlap check Magic reports falsely on pad rings is left out (as the PDK's template does)
         # ... and the picture is taken after the seal ring and the fill, so that it shows the finished chip
@@ -962,6 +973,7 @@ def build(b):
         mounts = {"/work": d}
         if own:
             mounts["/userpdk"] = own["root"]
+            mounts.update(own.get("mounts") or {})
             flow_args = ["--pdk-root", "/userpdk", "--manual-pdk", "--pdk", pdk] + (["--scl", own["scl"]] if own.get("scl") else []) + (["--pad", own["pad"]] if own.get("pad") else [])
         else:
             flow_args = ["--pdk-root", "/pdk", "--pdk", pdk, "--scl", PDKS[pdk]]
@@ -3808,6 +3820,36 @@ def api(op, body=None):
     if op == "check_gds":
         process_files(b.get("process"))
         return check_gds(b)
+    if op in ("pdk_scan", "pdk_import", "pdk_list", "pdk_remove", "pdk_models", "pdk_analog"):
+        import chippdk
+        if op == "pdk_list":
+            return {"items": [chippdk.public(m) for m in chippdk.load(DATA).values()]}
+        if op == "pdk_remove":
+            return {"ok": chippdk.remove(DATA, str(b.get("name") or ""))}
+        if op == "pdk_models":
+            return chippdk.read_models(str(b.get("file") or ""))
+        if op == "pdk_analog":
+            return chippdk.analog_profile(DATA, b)
+        folders = [str(x) for x in (b.get("folders") or []) if str(x).strip()][:20]
+        if not folders:
+            raise ValueError("give the folder that holds the files of the cell library")
+        found = chippdk.scan(folders)
+        picks = b.get("files") if isinstance(b.get("files"), dict) else {}
+        for k in ("libs", "tech_lefs", "cell_lefs", "gds", "verilog", "netlists", "maps"):       # the user's own choice of what was found
+            if isinstance(picks.get(k), list):
+                found[k] = [p for p in found[k] if p in picks[k]]
+        r = chippdk.plan(found, b.get("choices") if isinstance(b.get("choices"), dict) else None)
+        r["problems"] = found["problems"] + r["problems"]
+        r["found"] = {k: found[k] for k in ("libs", "tech_lefs", "cell_lefs", "gds", "verilog", "netlists", "maps")}
+        if op == "pdk_import":
+            if not r["ok"]:
+                raise ValueError("this kit cannot be used yet: " + "; ".join(r["problems"][:4]))
+            name = str(b.get("name") or "").strip()
+            if name in PDKS:
+                raise ValueError("this name belongs to a built-in process")
+            chippdk.write(DATA, name, r["settings"])
+            return {"ok": True, "name": name, "summary": r["summary"], "notes": r["notes"]}
+        return r
     if op == "processes":
         return {"processes": [cproc.public(p) for p in cproc.load(DATA).values()], "folder": cproc.folder(DATA)}
     if op == "process_template":

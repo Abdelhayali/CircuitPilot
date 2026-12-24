@@ -58,7 +58,7 @@ ChipPilot designs chips: analog blocks and digital logic, up to a full chip layo
 | To the foundry and back | Bonding diagram for the package, a list of what is missing before tape-out, and a test plan with a test program for a Pico or ESP32; measured values go into the datasheet. |
 | From the phone | Simulate and build on your own PC from the phone, encrypted, through your own GitHub repository. |
 | AI assistant | Writes the netlist, Verilog and tests from a prompt, sizes the circuit until the targets pass, and fixes layout errors. Drive it from the chat or from MCP clients with the `chip_*` tools. Use a local model for a process under NDA. |
-| Your own process | Private process profiles on your PC (models, device names, layout rules, KLayout or Calibre checks), never uploaded: [Process profiles](docs/PROCESS_PROFILE.md). |
+| Your own process | **Add a process** from the files of a foundry kit (timing libraries, LEF, GDS, layer map, device models): core blocks and analog simulation on your PC, nothing uploaded. Plus private process profiles (layout rules, KLayout or Calibre checks): [Process profiles](docs/PROCESS_PROFILE.md). |
 
 Set up is one click: on Windows the app installs the tools into a private WSL instance (no Docker needed); on Mac and Linux it uses Docker. Everything runs on your PC. ChipPilot is in beta: see what is and is not checked yet in the [ChipPilot guide](docs/CHIPPILOT.md#what-is-checked-and-what-is-not).
 

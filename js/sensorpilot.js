@@ -19,6 +19,11 @@ const SensorPilot = (() => {
     { name: 'TLV9061', en: 10e-9, inn: 23e-15, gbw: 10e6, iq: 538e-6, vmin: 1.8 }, { name: 'MCP6001', en: 28e-9, inn: 0.6e-15, gbw: 1e6, iq: 100e-6, vmin: 1.8 }, { name: 'TLV9001', en: 27e-9, inn: 23e-15, gbw: 1e6, iq: 60e-6, vmin: 1.8 },
     { name: 'OPA2314', en: 14e-9, inn: 5e-15, gbw: 3e6, iq: 150e-6, vmin: 1.8 }, { name: 'ADA4528', en: 5.6e-9, inn: 0.7e-12, gbw: 4e6, iq: 1.4e-3, zero: true, vmin: 2.2 }, { name: 'OPA376', en: 7.5e-9, inn: 2e-15, gbw: 5.5e6, iq: 760e-6, vmin: 2.2 },
     { name: 'LPV821', en: 215e-9, inn: 100e-15, gbw: 8e3, iq: 0.65e-6, zero: true, vmin: 1.7 }, { name: 'MCP6441', en: 190e-9, inn: 0.6e-15, gbw: 9e3, iq: 0.45e-6, vmin: 1.4 }, { name: 'OPA1612', en: 1.1e-9, inn: 1.7e-12, gbw: 40e6, iq: 3.6e-3, vmin: 4.5 },
+    { name: 'MCP6021', en: 8.7e-9, inn: 3e-15, gbw: 10e6, iq: 1e-3, vmin: 2.5 }, { name: 'LMV321', en: 39e-9, inn: 0.2e-12, gbw: 1e6, iq: 130e-6, vmin: 2.7 }, { name: 'TSV911', en: 21e-9, inn: 1e-15, gbw: 8e6, iq: 800e-6, vmin: 2.5 },
+    { name: 'AD8605', en: 8e-9, inn: 10e-15, gbw: 10e6, iq: 1e-3, vmin: 2.7 }, { name: 'AD8628', en: 22e-9, inn: 5e-15, gbw: 2.5e6, iq: 850e-6, zero: true, vmin: 2.7 }, { name: 'TLV9052', en: 15e-9, inn: 2e-15, gbw: 5e6, iq: 330e-6, vmin: 1.8 },
+    { name: 'TLV2371', en: 39e-9, inn: 0.6e-15, gbw: 3e6, iq: 550e-6, vmin: 2.7 }, { name: 'OPA391', en: 55e-9, inn: 20e-15, gbw: 1e6, iq: 22e-6, vmin: 1.7 }, { name: 'MCP6V11', en: 102e-9, inn: 5e-15, gbw: 80e3, iq: 7.5e-6, zero: true, vmin: 1.6 },
+    { name: 'LMP7721', en: 6.5e-9, inn: 0.01e-15, gbw: 17e6, iq: 1.3e-3, vmin: 1.8 }, { name: 'TLV9162', en: 6.8e-9, inn: 2e-15, gbw: 11e6, iq: 600e-6, vmin: 2.7 }, { name: 'MAX4466', en: 80e-9, inn: 1e-15, gbw: 600e3, iq: 24e-6, vmin: 2.4 },
+    { name: 'TLV8811', en: 450e-9, inn: 100e-15, gbw: 6e3, iq: 0.425e-6, vmin: 1.7 }, { name: 'OPA2188', en: 8.8e-9, inn: 7e-15, gbw: 2e6, iq: 425e-6, zero: true, vmin: 4 },
   ];
   // kind: v = voltage source, i = current source, ntc, bridge. Numbers are typical starting points, all can be changed.
   const SENSORS = {
@@ -36,6 +41,8 @@ const SensorPilot = (() => {
   // the nearest standard value (E24 for resistors, E6 for capacitors)
   function e24(v, series = E24) { if (!(v > 0)) return 0; const d = Math.floor(Math.log10(v)), m = v / Math.pow(10, d); let best = series[0], k = d; for (const s of [...series, 10]) if (Math.abs(Math.log(s / m)) < Math.abs(Math.log(best / m))) best = s; if (best === 10) { best = 1; k = d + 1; } return +(best * Math.pow(10, k)).toPrecision(3); }
   const e6 = v => e24(v, E6);
+  // the nearest 1 % value (E96), for the resistors that set a gain: E24 would leave the gain up to 5 % off per stage
+  const e96 = v => v > 0 ? +(Math.pow(10, Math.round(96 * Math.log10(v)) / 96)).toPrecision(3) : 0;
   const eng = (v, u) => { if (!isFinite(v) || v === 0) return '0 ' + u; const a = Math.abs(v), t = [[1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p'], [1e-15, 'f']].find(x => a >= x[0] * 0.9995) || [1e-15, 'f']; return +(v / t[0]).toPrecision(3) + ' ' + t[1] + u; };
   const num = (v, d) => { const n = +v; return isFinite(n) ? n : d; };
   // the amplifier with the lowest supply current that is fast and quiet enough. need: { gbw, en (largest allowed), supply, lowF }
@@ -65,7 +72,7 @@ const SensorPilot = (() => {
       const imax = num(s.imax, 2e-6), imin = num(s.imin, 1e-9), f2 = Math.max(1, num(s.f2, 1e3)), cin = num(s.cin, 20e-12), rfIdeal = 0.8 * vref / imax, rf = e24(rfIdeal);
       const amp = pick({ gbw: Math.max(1e5, 4 * Math.PI * f2 * f2 * rf * cin * 4), en: 60e-9, supply }), cfStable = Math.sqrt(cin / (2 * Math.PI * rf * amp.gbw)), cfBand = 1 / (2 * Math.PI * rf * f2), cf = e6(Math.max(cfStable, Math.min(cfBand, 1e-6), 0.5e-12)), bw = 1 / (2 * Math.PI * rf * cf);
       const inRf = Math.sqrt(KT4 / rf), inAmp = Math.hypot(amp.inn, amp.en * 2 * Math.PI * bw * cin / Math.sqrt(3)), itot = Math.hypot(inRf, inAmp) * Math.sqrt(1.57 * bw);
-      part('U1', amp.name, 'transimpedance amplifier: the photodiode between its inverting input and ground (or a mid-supply reference)'); part('R1', eng(rf, 'Ω') + ' 1 %', 'feedback resistor: sets volts per amp'); part('C1', eng(cf, 'F') + ' C0G', 'across R1: keeps the amplifier stable and sets the bandwidth');
+      part('U1', amp.name, 'transimpedance amplifier: the photodiode from its inverting input to ground, its + input lifted by 0.1 V with a divider'); part('R1', eng(rf, 'Ω') + ' 1 %', 'feedback resistor: sets volts per amp'); part('C1', eng(cf, 'F') + ' C0G', 'across R1: keeps the amplifier stable and sets the bandwidth');
       stages.push(`Transimpedance stage: ${eng(rf, 'V/A')}. The largest current (${eng(imax, 'A')}) gives ${+(imax * rf).toPrecision(3)} V; bandwidth ${eng(bw, 'Hz')}.`);
       add(bw >= f2 * 0.9 ? 'good' : 'warn', bw >= f2 * 0.9 ? `Bandwidth ${eng(bw, 'Hz')} covers the ${eng(f2, 'Hz')} you need.` : `Bandwidth is ${eng(bw, 'Hz')}, below the ${eng(f2, 'Hz')} you need: the capacitor that keeps it stable limits it. Use a faster amplifier or a smaller feedback resistor with a second gain stage.`);
       add(itot <= imin / 3 ? 'good' : itot <= imin ? 'note' : 'warn', `Noise is ${eng(itot, 'A')} rms at the input; your smallest signal is ${eng(imin, 'A')}${itot > imin ? ': it would be buried. Narrow the band, or use a larger feedback resistor' : ''}.`);
@@ -84,16 +91,16 @@ const SensorPilot = (() => {
     const rsAll = rs * (diff ? 2 : 1), dens = Math.sqrt(amp.en * amp.en * (diff ? 2 : 1) + KT4 * rsAll + Math.pow(amp.inn * rs, 2) * (diff ? 2 : 1)), vn = dens * Math.sqrt(f2 - f1), n = 1;
     // parts
     const rin = Math.max(1e6, e24(rs * 100)), rg = 10e3;
-    if (diff) { part('U1', (amp.name === 'OPA1612' ? 'INA' : 'INA333 or 3 × ' + amp.name), `instrumentation amplifier, gain ${+g1.toPrecision(3)}: both inputs high resistance, rejects what is common to both wires`); if (g1 > 1) part('RG', eng(e24(100e3 / Math.max(1e-9, g1 - 1)), 'Ω') + ' 1 %', 'gain resistor (for an INA333: 100 kΩ / (gain − 1))'); }
-    else { part('U1', amp.name, `non-inverting amplifier, gain ${+g1.toPrecision(3)}`); if (g1 > 1) { part('R1', eng(e24(rg * (g1 - 1)), 'Ω') + ' 1 %', 'from the output to the inverting input'); part('R2', eng(rg, 'Ω') + ' 1 %', 'from the inverting input to the reference (ground or mid-supply)'); } }
+    if (diff) { part('U1', (amp.name === 'OPA1612' ? 'INA' : 'INA333 or 3 × ' + amp.name), `instrumentation amplifier, gain ${+g1.toPrecision(3)}: both inputs high resistance, rejects what is common to both wires`); if (g1 > 1) part('RG', eng(e96(100e3 / Math.max(1e-9, g1 - 1)), 'Ω') + ' 1 %', 'gain resistor (for an INA333: 100 kΩ / (gain − 1))'); }
+    else { part('U1', amp.name, `non-inverting amplifier, gain ${+g1.toPrecision(3)}`); if (g1 > 1) { part('R1', eng(e96(rg * (g1 - 1)), 'Ω') + ' 1 %', 'from the output to the inverting input'); part('R2', eng(rg, 'Ω') + ' 1 %', 'from the inverting input to the reference (ground or mid-supply)'); } }
     stages.push(`Stage 1: gain ${+g1.toPrecision(3)}${offset > 0 ? ` (kept low so that the ${eng(offset, 'V')} offset does not reach a supply rail)` : ''}.`);
     if (f1 > 0) { const chp = e6(1 / (2 * Math.PI * f1 * rin)), fhp = 1 / (2 * Math.PI * chp * rin); part('C1', eng(chp, 'F'), `high-pass ${two ? 'between the stages' : 'at the input'}: removes the DC offset below ${eng(fhp, 'Hz')}`); part('R3', eng(rin, 'Ω'), 'from C1 to mid-supply: sets the corner and the working point'); stages.push(`High-pass at ${eng(fhp, 'Hz')} (C1 with R3). It settles in about ${eng(5 * rin * chp, 's')} after switch-on${diff && s.kind !== 'bridge' ? ' or after an electrode moves' : ' or a jump at the input'}.`); }
-    if (two) { part('U2', amp.name, `second stage, gain ${+g2.toPrecision(3)}`); part('R4', eng(e24(rg * Math.max(0, g2 - 1)), 'Ω') + ' 1 %', 'from the output of U2 to its inverting input'); part('R5', eng(rg, 'Ω') + ' 1 %', 'from that input to mid-supply'); stages.push(`Stage 2: gain ${+g2.toPrecision(3)}. Total gain ${+gain.toPrecision(3)} (${(20 * Math.log10(gain)).toFixed(1)} dB).`); }
+    if (two) { part('U2', amp.name, `second stage, gain ${+g2.toPrecision(3)}`); part('R4', eng(e96(rg * Math.max(0, g2 - 1)), 'Ω') + ' 1 %', 'from the output of U2 to its inverting input'); part('R5', eng(rg, 'Ω') + ' 1 %', 'from that input to mid-supply'); stages.push(`Stage 2: gain ${+g2.toPrecision(3)}. Total gain ${+gain.toPrecision(3)} (${(20 * Math.log10(gain)).toFixed(1)} dB).`); }
     else stages.push(`Total gain ${+gain.toPrecision(3)} (${(20 * Math.log10(gain)).toFixed(1)} dB).`);
     const rlp = 1e3, clp = e6(1 / (2 * Math.PI * f2 * rlp)), flp = 1 / (2 * Math.PI * rlp * clp), rate = Math.ceil(flp * 5 / 10) * 10;
     part('R6', eng(rlp, 'Ω'), 'between the last amplifier and the ADC input'); part('C2', eng(clp, 'F'), `from the ADC input to ground: low-pass at ${eng(flp, 'Hz')}, and it feeds the sampling capacitor of the ADC`);
     stages.push(`Low-pass at ${eng(flp, 'Hz')} (R6 with C2) in front of the ADC. Sample at ${eng(rate, 'Hz')} or faster.`);
-    if (bipolar) { part('R7, R8', '100 kΩ + 100 kΩ', 'divider from the reference to ground, with 100 nF: makes the mid-supply level the signal swings around'); stages.push(`The signal swings around ${+(vref / 2).toPrecision(3)} V (half the ADC reference), ${eng(vmax * gain, 'V')} each way at the largest input.`); }
+    if (bipolar) { part('R7, R8', '100 kΩ + 100 kΩ', 'divider from the supply to ground, with 100 nF: half the supply'); part('U3', amp.name, 'buffer behind the divider: the mid-supply level that the signal swings around and the stages refer to'); stages.push(`The signal swings around ${+(vref / 2).toPrecision(3)} V (half the ADC reference), ${eng(vmax * gain, 'V')} each way at the largest input.`); }
     // findings
     add(vn <= vmin / 5 ? 'good' : vn <= vmin ? 'note' : 'warn', `Noise at the input is ${eng(vn, 'V')} rms over the band (amplifier ${eng(amp.en, 'V')}/√Hz, source resistance ${eng(Math.sqrt(KT4 * rsAll), 'V')}/√Hz). Your smallest signal is ${eng(vmin, 'V')}${vn > vmin ? ': it would be buried in noise. Narrow the band, lower the source resistance, or take a quieter amplifier' : vn > vmin / 5 ? ': visible, but with little margin' : ''}.`);
     if (KT4 * rsAll > amp.en * amp.en * (diff ? 2 : 1) * 4) add('note', `Most of the noise comes from the source resistance (${eng(rsAll, 'Ω')}), not from the amplifier. A quieter amplifier would not help.`);
@@ -107,6 +114,41 @@ const SensorPilot = (() => {
     const iq = amp.iq * (diff ? 3 : 1) * (two ? (diff ? 4 / 3 : 2) : 1); add('note', `Supply current of the amplifiers: about ${eng(iq, 'A')}.`);
     return { ok: true, kind: s.kind === 'bridge' ? 'bridge' : 'v', gain, g1, g2, two, diff, stages, parts, findings: F, amp, adc: { bits, lsb, rate, inLsb }, noise: { total: vn, density: dens, unit: 'V' }, numbers: { f1, f2, fhp: f1 > 0 ? 1 / (2 * Math.PI * e6(1 / (2 * Math.PI * f1 * rin)) * rin) : 0, flp, vmax, vmin, iq, swing: vmax * gain } };
   }
+  // The front end as parts and nets for the schematic, so that it can be placed without drawing it by hand.
+  // o.refs: the references the design already uses. -> { components: [{ ref, type, value, footprint, role }], connections: [{ net, pins }], inputs, output }
+  // A sensor with two wires gets an instrumentation amplifier built from three op-amps. Op-amp pins: 3 = +, 2 = −, 6 = output, 7 and 4 = supply.
+  function plan(r, s, o = {}) {
+    if (!r || !r.ok) return null;
+    const used = new Set(o.refs || []), next = {}, comps = [], nets = {}, supply = num(s.supply, 3.3), SUP = Math.abs(supply - 3.3) < 0.05 ? '+3V3' : Math.abs(supply - 5) < 0.05 ? '+5V' : 'VCC';
+    const ref = pre => { let i = next[pre] || 1; while (used.has(pre + i)) i++; next[pre] = i + 1; used.add(pre + i); return pre + i; }, net = (n, ...pins) => { (nets[n] = nets[n] || []).push(...pins); };
+    const v = x => eng(x, '').replace(/\s+/g, '').replace('µ', 'u'), two = (type, pre, fp) => (value, a, b, role) => { const x = ref(pre); comps.push({ ref: x, type, value, footprint: fp, role }); net(a, x + '.1'); net(b, x + '.2'); return x; };
+    const R = two('resistor', 'R', '0603'), C = two('capacitor', 'C', '0603');
+    const U = (inp, inn, out, role) => { const x = ref('U'); comps.push({ ref: x, type: 'opamp', value: (r.amp && r.amp.name) || 'op-amp', footprint: 'SOIC-8', role }); net(inp, x + '.3'); net(inn, x + '.2'); net(out, x + '.6'); net(SUP, x + '.7'); net('GND', x + '.4'); C('100n', SUP, 'GND', 'at the supply pin of ' + x); return x; };
+    // one non-inverting stage: gain g, from net a to net out, around the reference net
+    const stage = (g, a, out, refNet, what) => { if (g > 1.001) { const fb = 'FB_' + out; U(a, fb, out, `${what}, gain ${+g.toPrecision(3)}`); R(v(e96(10e3 * (g - 1))), out, fb, 'from the output to the − input, 1 %'); R('10k', fb, refNet, 'from the − input to ' + refNet); } else U(a, out, out, what + ', follower'); };
+    const tail = from => { R('1k', from, 'ADC_IN', 'in front of the ADC'); C(v(e6(1 / (2 * Math.PI * (r.numbers.flp || r.numbers.bw || 1e3) * 1e3))), 'ADC_IN', 'GND', 'low-pass at the ADC input'); };
+    let inputs = ['SENSE_P'];
+    if (r.kind === 'ntc') { R(v(r.numbers.rf), SUP, 'ADC_IN', 'from the supply (the ADC reference) to the thermistor'); R(v(num(s.r25, 10e3)) + ' NTC', 'ADC_IN', 'GND', 'the thermistor itself'); C('100n', 'ADC_IN', 'GND', 'smooths the reading'); inputs = []; }
+    else if (r.kind === 'i') { U('VBIAS', 'SENSE_P', 'TIA_OUT', 'transimpedance amplifier: the photodiode with its cathode on SENSE_P and its anode on ground'); R('100k', SUP, 'VBIAS', 'divider: lifts the + input by 0.1 V, so the output is not stuck at the ground rail'); R('3.3k', 'VBIAS', 'GND', 'divider for the + input'); C('100n', 'VBIAS', 'GND', 'keeps that level quiet'); R(v(r.numbers.rf), 'SENSE_P', 'TIA_OUT', 'feedback: sets volts per amp'); C(v(r.numbers.cf), 'SENSE_P', 'TIA_OUT', 'across the feedback resistor: keeps it stable'); R('1k', 'TIA_OUT', 'ADC_IN', 'in front of the ADC'); C(v(e6(1 / (2 * Math.PI * Math.max(1, num(s.f2, 1e3)) * 5 * 1e3))), 'ADC_IN', 'GND', 'feeds the sampling capacitor of the ADC'); }
+    else {
+      const bip = r.kind !== 'bridge' && (r.numbers.f1 > 0 || r.diff), REF = bip ? 'VMID' : 'GND', f1 = r.numbers.f1, hp = (a, b) => { const rin = Math.max(1e6, e24(num(s.rs, 1e3) * 100)); C(v(e6(1 / (2 * Math.PI * f1 * rin))), a, b, 'high-pass: removes the DC offset'); R(v(rin), b, 'VMID', 'sets the corner and the working point'); };
+      let node = 'SENSE_P';
+      if (r.diff) {
+        inputs = ['SENSE_P', 'SENSE_N'];
+        if (r.kind !== 'bridge') { R('10M', 'SENSE_P', 'VMID', 'gives the input its working point'); R('10M', 'SENSE_N', 'VMID', 'the same for the other input'); }
+        U('SENSE_P', 'INA_A', 'INA_OA', 'instrumentation amplifier, input buffer +'); U('SENSE_N', 'INA_B', 'INA_OB', 'instrumentation amplifier, input buffer −');
+        R('10k', 'INA_OA', 'INA_A', 'feedback of the + buffer'); R('10k', 'INA_OB', 'INA_B', 'feedback of the − buffer'); if (r.g1 > 1.001) R(v(e96(20e3 / (r.g1 - 1))), 'INA_A', 'INA_B', `gain resistor: gain ${+r.g1.toPrecision(3)} = 1 + 20 kΩ / this`);
+        U('INA_P', 'INA_N', 'OUT1', 'difference amplifier: takes away what both wires share'); R('10k', 'INA_OB', 'INA_N', 'difference amplifier'); R('10k', 'INA_N', 'OUT1', 'difference amplifier'); R('10k', 'INA_OA', 'INA_P', 'difference amplifier'); R('10k', 'INA_P', REF, 'difference amplifier: to ' + REF);
+        node = 'OUT1';
+        if (r.two) { let a = node; if (f1 > 0) { hp(node, 'HP'); a = 'HP'; } stage(r.g2, a, 'OUT2', REF, 'second stage'); node = 'OUT2'; } else if (f1 > 0) { hp(node, 'HP'); stage(1, 'HP', 'OUT2', REF, 'buffer after the high-pass'); node = 'OUT2'; }
+      } else if (r.two) { stage(r.g1, 'SENSE_P', 'OUT1', REF, 'first stage'); let a = 'OUT1'; if (f1 > 0) { hp('OUT1', 'HP'); a = 'HP'; } stage(r.g2, a, 'OUT2', REF, 'second stage'); node = 'OUT2'; }
+      else { let a = 'SENSE_P'; if (f1 > 0) { hp('SENSE_P', 'HP'); a = 'HP'; } stage(r.g1, a, 'OUT1', REF, 'amplifier'); node = 'OUT1'; }
+      tail(node);
+      if (bip) { R('100k', SUP, 'VHALF', 'divider: half the supply'); R('100k', 'VHALF', 'GND', 'divider: half the supply'); C('100n', 'VHALF', 'GND', 'keeps that level quiet'); U('VHALF', 'VMID', 'VMID', 'buffer: makes the mid-supply level strong enough to be the reference of the other stages'); }
+    }
+    return { components: comps, connections: Object.entries(nets).map(([n, pins]) => ({ net: n, pins })), inputs, output: 'ADC_IN', supply: SUP };
+  }
+
   // the same requirement as targets of an analog block in ChipPilot (js/chipanalog.js): { gain_db, f_hp, f_lp, noise_uv, idd_ua }
   function chipTargets(r) {
     if (!r || !r.ok || (r.kind !== 'v' && r.kind !== 'bridge')) return null;
@@ -141,7 +183,7 @@ const SensorPilot = (() => {
         <div class="card"><h3>How it is built</h3>${r.stages.map(x => `<p style="margin:5px 0">${esc(x)}</p>`).join('')}</div>` : '') +
         `<div class="card"><h3>Does it meet what you need?</h3>${r.findings.map(x => `<p class="${cls[x.level]}" style="margin:4px 0">${x.level === 'bad' || x.level === 'warn' ? '⚠ ' : x.level === 'good' ? '✓ ' : ''}${esc(x.text)}</p>`).join('')}</div>` +
         (r.ok ? `<div class="card"><h3>Parts</h3><table class="pt"><tr><th>Part</th><th>Value</th><th>What it does</th></tr>${r.parts.map(p => `<tr><td><b>${esc(p.ref)}</b></td><td>${esc(p.value)}</td><td>${esc(p.role)}</td></tr>`).join('')}</table>
-          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px"><button class="primary" data-act="ask">Ask the copilot to draw it</button>${chip ? '<button data-act="chip">Use as targets in ChipPilot</button>' : ''}<button data-act="txt">Save as text</button></div><div class="note" id="spMsg">The values are a starting point worked out from typical figures. Check the result in SimPilot after the parts are on the schematic.</div></div>` : '');
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:10px"><button class="primary" data-act="add">Add it to the schematic</button><button data-act="ask">Ask the copilot to draw it</button>${chip ? '<button data-act="chip">Use as targets in ChipPilot</button>' : ''}<button data-act="txt">Save as text</button></div><div class="note" id="spMsg">Add it to the schematic places and wires the parts with general symbols; pick the real part numbers afterwards. The values are a starting point from typical figures: check the result in SimPilot.</div></div>` : '');
     }
     const onChange = e => {
       const t = e.target;
@@ -152,7 +194,14 @@ const SensorPilot = (() => {
     };
     const onClick = e => {
       const a = e.target.dataset.act; if (!a) return; const s = cur(), r = design(s), name = (SENSORS[st.sensor] || {}).name || 'the sensor';
-      if (a === 'ask') { const box = document.querySelector('#prompt'); if (!box) { $('#spMsg').textContent = 'The copilot is not on this page.'; return; } box.value = prompt(name, r); box.dispatchEvent(new Event('input', { bubbles: true })); P.close(); P.toast('The request is in the copilot box. Check it and press Send.', 6000); }
+      if (a === 'add') {
+        const pl = plan(r, s, { refs: (P.design().components || []).map(c => c.ref) }), msg = $('#spMsg'); if (!pl || typeof Engine === 'undefined') { msg.textContent = 'The schematic cannot be changed here.'; return; }
+        e.target.disabled = true;
+        Promise.resolve().then(() => Engine.exec('add_components', { components: pl.components.map(c => ({ ref: c.ref, type: c.type, value: c.value, footprint: c.footprint })) }, 'agent')).then(x => { if (x && x.error) throw new Error(x.error); return Engine.exec('connect', { connections: pl.connections }, 'agent'); })
+          .then(x => { if (x && x.error) throw new Error(x.error); P.close(); P.toast(`${pl.components.length} parts are on the schematic, wired. ${pl.inputs.length ? 'Connect the sensor to ' + pl.inputs.join(' and ') + ', the' : 'The'} output is ADC_IN. Press Organize to tidy the drawing, then try it in SimPilot.`, 12000); })
+          .catch(er => { msg.textContent = 'Could not add the parts: ' + er.message; e.target.disabled = false; });
+      }
+      else if (a === 'ask') { const box = document.querySelector('#prompt'); if (!box) { $('#spMsg').textContent = 'The copilot is not on this page.'; return; } box.value = prompt(name, r); box.dispatchEvent(new Event('input', { bubbles: true })); P.close(); P.toast('The request is in the copilot box. Check it and press Send.', 6000); }
       else if (a === 'txt') P.download('sensor-front-end.txt', [`Front end for ${name}, worked out by SensorPilot (CircuitPilot)`, '', ...r.stages, '', 'Parts:', ...r.parts.map(p => `  ${p.ref}  ${p.value}  ${p.role}`), '', 'Checks:', ...r.findings.map(x => `  ${x.level === 'good' ? 'ok' : x.level}: ${x.text}`), ''].join('\n'), 'text/plain');
       else if (a === 'chip') { const c = P.settings('chip'), an = c.analog = c.analog || {}; an.targets = Object.assign({}, an.targets, chipTargets(r)); $('#spMsg').textContent = P.saveSettings('chip', c) ? 'Gain, band and noise are now the targets of the analog block in ChipPilot. Open ChipPilot → Analog, pick an amplifier from the library and press Auto-size.' : 'The design is locked.'; }
     };
@@ -160,7 +209,7 @@ const SensorPilot = (() => {
     fields(); draw();
     return () => { const pending = !!timer; clearTimeout(timer); if (pending) P.saveSettings('sensor', st); root.removeEventListener('change', onChange); root.removeEventListener('click', onClick); };
   }
-  return { design, e24, e6, eng, pick, chipTargets, prompt, open, SENSORS, AMPS };
+  return { design, plan, e24, e6, e96, eng, pick, chipTargets, prompt, open, SENSORS, AMPS };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'sensor', name: 'SensorPilot', icon: '🩺', blurb: 'From a sensor to its amplifier, filter and ADC',
   long: 'Pick the sensor (ECG electrodes, photodiode, microphone, thermistor, bridge …) and the signal you need. It works out the gain, the filters, the noise, the part values and an amplifier that fits.', open: SensorPilot.open });

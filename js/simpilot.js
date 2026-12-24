@@ -192,20 +192,40 @@ const SimPilot = (() => {
   // typical voltage noise of an op-amp at 1 kHz (V/√Hz), by the label of its model; the user can change it per part
   const OP_EN = { 'MCP600x': 28e-9, 'MCP602x': 8.7e-9, 'MCP604x': 170e-9, 'LMV3xx': 39e-9, 'TLV900x': 27e-9, 'TLV906x': 10e-9, 'OPA333': 55e-9, 'OPA340': 25e-9, 'OPA134': 8e-9, 'AD860x': 8e-9, 'TSV91x': 21e-9, 'LM358 / LM324': 40e-9, 'TL07x / TL08x': 18e-9, 'NE5532': 5e-9, '741': 20e-9, 'MAX4466': 80e-9 };
   const KT4 = 1.656e-20;
-  // Noise at one net: every resistor (thermal noise) and every op-amp (its voltage noise at the + input) is turned on alone,
-  // carried to the output by the circuit, and the powers are added. Flicker noise, current noise and the noise of diodes and
-  // transistors are not in it. b: what build(..., 'ac') returned; o: { out, fstart, fstop, en: { op-amp name: V/√Hz } }
-  // -> { ok, f, out: [V/√Hz], inp: [V/√Hz] (seen at the input), totalOut, totalIn (V rms), parts: [{ name, kind, rms, share }] }
+  // typical 1/f corner (Hz) and current noise (A/√Hz) of an op-amp, by the label of its model
+  const OP_FC = { 'MCP600x': 1000, 'MCP602x': 1000, 'MCP604x': 100, 'LMV3xx': 300, 'TLV900x': 500, 'TLV906x': 1000, 'OPA333': 0, 'OPA340': 500, 'OPA134': 100, 'AD860x': 500, 'TSV91x': 1000, 'LM358 / LM324': 30, 'TL07x / TL08x': 100, 'NE5532': 30, '741': 100, 'MAX4466': 300 };
+  const OP_IN = { 'LM358 / LM324': 0.1e-12, 'NE5532': 0.7e-12, '741': 0.5e-12, 'LMV3xx': 0.2e-12, 'TL07x / TL08x': 0.01e-12, 'OPA134': 3e-15 };
+  const Q2 = 3.204e-19;       // twice the charge of an electron
+  // Noise at one net. Every source of noise is turned on alone, carried to the output by the circuit, and the powers are added:
+  //   resistor     thermal noise, 4kTR
+  //   op-amp       its voltage noise at the + input, rising below its 1/f corner, and its current noise at both inputs
+  //   diode        shot noise of its current, 2qI
+  //   transistor   shot noise of the collector and the base current (bipolar); thermal noise of the channel (MOSFET)
+  // The figures of op-amps are typical ones. b: what build(..., 'ac') returned, or { ckt: { els } } of a drawn circuit.
+  // o: { out, source (default VSIG), fstart, fstop, en, fc, inn: { op-amp name: figure } }
+  // -> { ok, f, out: [V/√Hz], inp: [V/√Hz] (seen at the source), totalOut, totalIn (V rms), parts: [{ name, kind, rms, share }] }
   function noise(b, o = {}) {
-    const els = b.ckt.els, out = o.out, ppd = els.length > 60 ? 10 : 20, opt = { fstart: +o.fstart || 1, fstop: +o.fstop || 1e5, points: ppd };
-    const sig = SimCore.ac({ els }, Object.assign({ source: 'VSIG' }, opt));
+    const els = b.ckt.els, out = o.out, source = o.source || 'VSIG', ppd = els.length > 60 ? 10 : 20, opt = { fstart: +o.fstart || 1, fstop: +o.fstop || 1e5, points: ppd };
+    const sig = SimCore.ac({ els }, Object.assign({ source }, opt));
     if (!sig.ok) return { ok: false, warnings: sig.warnings };
     if (!sig.v[out]) return { ok: false, warnings: ['Choose a net to look at.'] };
-    const f = Array.from(sig.f), N = f.length, sum = new Float64Array(N), parts = [], mag2 = (r, k) => r.re[k] * r.re[k] + r.im[k] * r.im[k];
-    const run = (name, kind, list, s2) => { const a = SimCore.ac({ els: list }, Object.assign({ source: 'VNOISE' }, opt)); if (!a.ok || !a.v[out]) return; let p = 0; const d = new Float64Array(N); for (let k = 0; k < N; k++) { d[k] = s2 * mag2(a.v[out], k); sum[k] += d[k]; if (k) p += (d[k] + d[k - 1]) / 2 * (f[k] - f[k - 1]); } parts.push({ name, kind, power: p }); };
+    const f = Array.from(sig.f), N = f.length, sum = new Float64Array(N), parts = [], mag2 = (r, k) => r.re[k] * r.re[k] + r.im[k] * r.im[k], V = n => /^(0|gnd)$/i.test(String(n)) ? 0 : (sig.op.v[n] || 0), VT = SimCore.VT || 0.02585;
+    const pick = (map, e, d) => { const m = map || {}; return +(m[e.n] != null ? m[e.n] : m[e.part] != null ? m[e.part] : d); };
+    // s2: the power density of the source (V²/Hz or A²/Hz), a number or a function of the frequency
+    const take = (name, kind, a, s2) => { if (!a.ok || !a.v[out]) return; let p = 0; const d = new Float64Array(N); for (let k = 0; k < N; k++) { d[k] = (typeof s2 === 'function' ? s2(f[k]) : s2) * mag2(a.v[out], k); sum[k] += d[k]; if (k) p += (d[k] + d[k - 1]) / 2 * (f[k] - f[k - 1]); }
+      const old = parts.find(x => x.name === name); if (old) old.power += p; else parts.push({ name, kind, power: p }); };
+    const volt = (name, kind, i, patch, minus, s2) => take(name, kind, SimCore.ac({ els: [...els.slice(0, i), Object.assign({}, els[i], patch), { t: 'V', n: 'VNOISE', p: '#nz', m: minus, dc: 0 }, ...els.slice(i + 1)] }, Object.assign({ source: 'VNOISE' }, opt)), s2);
+    const amps = (name, kind, from, to, s2) => { if (s2 > 0 && from !== to) take(name, kind, SimCore.ac({ els }, Object.assign({ inject: [from, to] }, opt)), s2); };
     els.forEach((e, i) => {
-      if (e.t === 'R' && e.r > 0.5) run(e.n === 'RSIG' ? 'the source resistance' : e.n, 'resistor', [...els.slice(0, i), Object.assign({}, e, { b: '#nz' }), { t: 'V', n: 'VNOISE', p: '#nz', m: e.b, dc: 0 }, ...els.slice(i + 1)], KT4 * e.r);
-      else if (e.t === 'OP') { const en = +((o.en || {})[e.n] != null ? (o.en || {})[e.n] : (o.en || {})[e.part] != null ? (o.en || {})[e.part] : 20e-9); run(e.n, 'op-amp', [...els.slice(0, i), Object.assign({}, e, { inp: '#nz' }), { t: 'V', n: 'VNOISE', p: '#nz', m: e.inp, dc: 0 }, ...els.slice(i + 1)], en * en); }
+      if (e.t === 'R' && e.r > 0.5) volt(e.n === 'RSIG' ? 'the source resistance' : e.n, 'resistor', i, { b: '#nz' }, e.b, KT4 * e.r);
+      else if (e.t === 'OP') {
+        const en = pick(o.en, e, e.en || 20e-9), fc = Math.max(0, pick(o.fc, e, e.fc == null ? 100 : e.fc)), inn = pick(o.inn, e, e.in_ == null ? 10e-15 : e.in_);
+        volt(e.n, 'op-amp', i, { inp: '#nz' }, e.inp, fr => en * en * (1 + fc / Math.max(fr, 1e-6)));
+        amps(e.n, 'op-amp', e.inp, '0', inn * inn); amps(e.n, 'op-amp', e.inn, '0', inn * inn);
+      }
+      else if (e.t === 'D') amps(e.n, 'diode', e.a, e.k, Q2 * Math.abs((sig.op.i || {})[e.n] || 0));
+      else if (e.t === 'Q') { const s = e.pnp ? -1 : 1, ic = (e.is || 1e-14) * Math.exp(Math.min(s * (V(e.b) - V(e.e)) / VT, 60)); amps(e.n, 'transistor', e.c, e.e, Q2 * ic); amps(e.n, 'transistor', e.b, e.e, Q2 * ic / (e.bf || 200)); }
+      else if (e.t === 'M') { const s = e.pmos ? -1 : 1, vov = s * (V(e.g) - V(e.s)) - Math.abs(e.vt == null ? 1.5 : e.vt); if (vov > 0) amps(e.n, 'transistor', e.d, e.s, KT4 * 2 / 3 * (e.kp || 0.5) * vov); }
     });
     let pOut = 0, pIn = 0; const dOut = [], dIn = [];
     for (let k = 0; k < N; k++) { const g2 = Math.max(mag2(sig.v[out], k), 1e-30); dOut.push(Math.sqrt(sum[k])); dIn.push(Math.sqrt(sum[k] / g2)); if (k) { pOut += (sum[k] + sum[k - 1]) / 2 * (f[k] - f[k - 1]); pIn += (sum[k] / g2 + sum[k - 1] / Math.max(mag2(sig.v[out], k - 1), 1e-30)) / 2 * (f[k] - f[k - 1]); } }
@@ -286,7 +306,7 @@ const SimPilot = (() => {
           <div class="field"><label>and (optional)</label><select id="smO2"><option value="">–</option>${netOpts(set.out[1], b.nets)}</select></div>
           <p class="note">The input net is driven by a test source. A sensor or an electrode is not in the schematic, so its signal is set here.</p></div>
         ${b.notes.length ? `<div class="card"><h3>Notes</h3>${b.notes.map(n => `<p class="note">${esc(n)}</p>`).join('')}</div>` : ''}
-        <div class="card"><h3>About the result</h3><p class="note">SimPilot uses simple models: an op-amp has gain, one pole, a slew rate and rail limits; a regulator holds its voltage or follows its input; other ICs are left out. That is right for gain, filter corners, bias points and rail currents. The Noise tab counts resistors and op-amp voltage noise. For distortion or stability margins, save the SPICE netlist and use the makers' models.</p>
+        <div class="card"><h3>About the result</h3><p class="note">SimPilot uses simple models: an op-amp has gain, one pole, a slew rate and rail limits; a regulator holds its voltage or follows its input; other ICs are left out. That is right for gain, filter corners, bias points and rail currents. For distortion or stability margins, save the SPICE netlist and use the makers' models.</p>
           <div class="row"><button id="smCir">Save SPICE netlist (.cir)</button></div></div>`;
       $('#smSetup').querySelectorAll('[data-rail]').forEach(i => i.onchange = () => { set.rails[i.dataset.rail] = i.value.trim(); save(); run(); });
       $('#smIn').onchange = e => { set.input.net = e.target.value; save(); run(); };
@@ -383,22 +403,22 @@ const SimPilot = (() => {
     }
     // ----- noise at the output and seen at the input -----
     function showNoise() {
-      const c = build(S, h, set, 'ac'), out = outs()[0], en = {}; for (const e of c.ckt.els) if (e.t === 'OP') { const m = set.models[e.part] || {}, p = b.parts.find(x => x.ref === e.part) || {}; en[e.n] = m.en > 0 ? +m.en : OP_EN[p.label] || 20e-9; }
-      const r = out ? noise(c, { out, fstart: +set.ac.fstart || 0.1, fstop: +set.ac.fstop || 1e6, en }) : { ok: false, warnings: ['Choose a net to look at.'] };
+      const c = build(S, h, set, 'ac'), out = outs()[0], en = {}, fc = {}, inn = {}; for (const e of c.ckt.els) if (e.t === 'OP') { const m = set.models[e.part] || {}, p = b.parts.find(x => x.ref === e.part) || {}; en[e.n] = m.en > 0 ? +m.en : OP_EN[p.label] || 20e-9; fc[e.n] = m.fc != null && m.fc !== '' ? +m.fc : OP_FC[p.label] != null ? OP_FC[p.label] : 100; inn[e.n] = OP_IN[p.label] || 10e-15; }
+      const r = out ? noise(c, { out, fstart: +set.ac.fstart || 0.1, fstop: +set.ac.fstop || 1e6, en, fc, inn }) : { ok: false, warnings: ['Choose a net to look at.'] };
       const head = `<div class="card"><div class="row" style="gap:10px;flex-wrap:wrap"><span>From</span><input id="smF0" class="n" value="${set.ac.fstart}" style="width:80px"><span>Hz to</span><input id="smF1" class="n" value="${set.ac.fstop}" style="width:90px"><span>Hz</span><span class="muted small">noise at <b>${esc(out || '?')}</b>, and what it is worth at <b>${esc(set.input.net || '?')}</b></span></div></div>`;
       if (!r.ok) { $('#smOut').innerHTML = head + warnBox(r.warnings || []); wireAc(); return; }
       const dens = v => P.eng(v, 'V/√Hz');
       $('#smOut').innerHTML = head + `<div class="kpis"><div class="kpi"><b>${esc(P.eng(r.totalOut, 'V'))}</b><span>noise at ${esc(out)}, rms over the band</span></div><div class="kpi"><b>${esc(P.eng(r.totalIn, 'V'))}</b><span>the same seen at the input: a signal must be larger than this</span></div><div class="kpi"><b>${esc(r.parts[0] ? r.parts[0].name : '–')}</b><span>makes the most noise${r.parts[0] ? ' (' + r.parts[0].share.toFixed(0) + ' %)' : ''}</span></div></div>
         <div class="card"><h3>Noise density</h3><canvas class="pl-plot" id="smN" style="height:300px"></canvas></div>
         <div class="card"><h3>Where the noise comes from</h3><table class="pt"><tr><th>Part</th><th>Kind</th><th class="num">At the output (rms)</th><th class="num">Share of the noise power</th></tr>${r.parts.slice(0, 12).map(p => `<tr><td>${esc(p.name)}</td><td>${esc(p.kind)}</td><td class="num">${esc(P.eng(p.rms, 'V'))}</td><td class="num">${p.share < 0.1 ? '< 0.1' : p.share.toFixed(1)} %</td></tr>`).join('')}</table>
-          <p class="note">Counted: the thermal noise of every resistor and the voltage noise of every op-amp (${Object.entries(en).map(([n, v]) => esc(n) + ' ' + esc(dens(v))).join(', ') || 'none in this design'}; change it under Parts and models). Not counted: flicker (1/f) noise, the current noise of the op-amps, diodes and transistors. Below about 10 Hz and with sources above 100 kΩ the real noise is higher.</p></div>${warnBox(r.warnings)}`;
+          <p class="note">Counted: the thermal noise of every resistor; for every op-amp its voltage noise (${Object.entries(en).map(([n, v]) => esc(n) + ' ' + esc(dens(v)) + ', 1/f corner ' + esc(P.eng(fc[n], 'Hz'))).join('; ') || 'none in this design'}; change both under Parts and models) and its current noise; the shot noise of diodes and bipolar transistors and the channel noise of MOSFETs. The op-amp figures are typical ones from the datasheets: for a final answer use the makers' models.</p></div>${warnBox(r.warnings)}`;
       P.plot($('#smN'), [{ name: 'at ' + out, x: r.f, y: r.out }, { name: 'seen at the input', x: r.f, y: r.inp }], { xlog: true, ylog: true, xlabel: 'Frequency (Hz)', ylabel: 'V/√Hz', xunit: ' Hz', yfmt: v => P.eng(v, '', 3).trim() });
       wireAc();
     }
     function showParts() {
       const rows = b.parts.map(p => {
         const m = set.models[p.ref] || {}; let edit = '';
-        if (p.kind === 'opamp') edit = `GBW <input class="n" data-m="gbw" data-ref="${esc(p.ref)}" value="${m.gbw || p.gbw}" style="width:80px"> Hz · supply <input class="n" data-m="iq" data-ref="${esc(p.ref)}" value="${m.iq != null && m.iq !== '' ? m.iq : p.iq}" style="width:70px"> A each · noise <input class="n" data-m="en" data-ref="${esc(p.ref)}" value="${m.en > 0 ? m.en : OP_EN[p.label] || 20e-9}" style="width:70px"> V/√Hz`;
+        if (p.kind === 'opamp') edit = `GBW <input class="n" data-m="gbw" data-ref="${esc(p.ref)}" value="${m.gbw || p.gbw}" style="width:80px"> Hz · supply <input class="n" data-m="iq" data-ref="${esc(p.ref)}" value="${m.iq != null && m.iq !== '' ? m.iq : p.iq}" style="width:70px"> A each · noise <input class="n" data-m="en" data-ref="${esc(p.ref)}" value="${m.en > 0 ? m.en : OP_EN[p.label] || 20e-9}" style="width:70px"> V/√Hz · 1/f corner <input class="n" data-m="fc" data-ref="${esc(p.ref)}" value="${m.fc != null && m.fc !== '' ? m.fc : OP_FC[p.label] != null ? OP_FC[p.label] : 100}" style="width:60px"> Hz`;
         else if (p.kind === 'reg') edit = `output <input class="n" data-m="vset" data-ref="${esc(p.ref)}" value="${m.vset || p.vset}" style="width:56px"> V · needs <input class="n" data-m="dropout" data-ref="${esc(p.ref)}" value="${m.dropout != null && m.dropout !== '' ? m.dropout : p.dropout}" style="width:56px"> V above · own current <input class="n" data-m="iq" data-ref="${esc(p.ref)}" value="${m.iq != null && m.iq !== '' ? m.iq : p.iq}" style="width:70px"> A`;
         else if (p.kind === 'ic') edit = `draws <input class="n" data-m="ima" data-ref="${esc(p.ref)}" value="${m.ima || ''}" placeholder="0" style="width:60px"> mA${p.hasSupply === false ? ' <span class="muted">(no supply pin found)</span>' : ''} · treat as <select data-m="kind" data-ref="${esc(p.ref)}" style="width:auto"><option value="">other IC</option><option value="opamp">op-amp</option><option value="reg">regulator</option></select>`;
         else if (p.kind === 'pot') edit = `wiper at <input class="n" data-pot="${esc(p.ref)}" value="${Math.round(p.pos * 100)}" style="width:50px"> %`;
@@ -431,7 +451,7 @@ const SimPilot = (() => {
     return () => { window.removeEventListener('resize', onResize); clearTimeout(saveT); P.saveSettings('sim', Object.assign({}, set, { mode: (P.settings('sim') || {}).mode })); };
   }
 
-  const api = { build, findings, railCurrents, regVolts, dcSweep, stepped, stepValues, noise, OP_EN, open };
+  const api = { build, findings, railCurrents, regVolts, dcSweep, stepped, stepValues, noise, OP_EN, OP_FC, OP_IN, open };
   if (typeof Pilots !== 'undefined') Pilots.register({ id: 'sim', name: 'SimPilot', icon: '∿', blurb: 'Circuit simulation of the schematic', long: 'Draw a circuit and simulate it, as in LTspice, or simulate the schematic of the project: voltages, time and frequency response, sweeps and noise. Finds a wrong value before you order boards.', open });
   return api;
 })();

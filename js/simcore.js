@@ -265,8 +265,11 @@ const SimCore = (() => {
       else if (e.t === 'L') B[e.k * n + e.k] -= e.l;
       else if (e.t === 'OP' && e.X >= 0) { const R1 = 1e6; B[e.X * n + e.X] += (e.a0 || 1e5) / (2 * Math.PI * (e.gbw || 1e6) * R1); }
     }
-    const src = c.els.find(e => e.t === 'V' && e.n === opts.source) || c.els.find(e => e.t === 'V' && e.ac);
-    if (!src) return { ok: false, warnings: ['Choose the input source for the frequency response.'] };
+    // the drive: a voltage source at 1 V, or (opts.inject: [from, to]) a current of 1 A pushed from one node into another
+    const inj = Array.isArray(opts.inject) ? opts.inject.map(nm => /^(0|gnd)$/i.test(String(nm)) ? -1 : c.idx.has(String(nm)) ? c.idx.get(String(nm)) : null) : null;
+    if (inj && inj.some(v => v == null)) return { ok: false, warnings: ['A node of the injected current is not in the circuit.'] };
+    const src = inj ? null : c.els.find(e => e.t === 'V' && e.n === opts.source) || c.els.find(e => e.t === 'V' && e.ac);
+    if (!src && !inj) return { ok: false, warnings: ['Choose the input source for the frequency response.'] };
     const f0 = Math.max(1e-3, +opts.fstart || 1), f1 = Math.max(f0 * 10, +opts.fstop || 1e6), ppd = Math.max(5, Math.min(200, +opts.points || 40));
     const N = Math.ceil(Math.log10(f1 / f0) * ppd) + 1, f = new Float64Array(N), out = {};
     c.names.forEach(nm => { if (nm[0] !== '#') out[nm] = { re: new Float64Array(N), im: new Float64Array(N) }; });
@@ -274,7 +277,7 @@ const SimCore = (() => {
     for (let q = 0; q < N; q++) {
       const fr = f0 * Math.pow(10, q / ppd), w = 2 * Math.PI * fr; f[q] = fr;
       Ar.set(G); for (let i = 0; i < n * n; i++) Ai[i] = w * B[i];
-      br.fill(0); bi.fill(0); br[src.k] = 1;
+      br.fill(0); bi.fill(0); if (inj) { if (inj[0] >= 0) br[inj[0]] -= 1; if (inj[1] >= 0) br[inj[1]] += 1; } else br[src.k] = 1;
       if (!solveComplex(Ar, Ai, br, bi, n)) return { ok: false, warnings: ['The circuit cannot be solved at ' + fr.toPrecision(3) + ' Hz.'] };
       c.names.forEach((nm, k) => { if (nm[0] !== '#') { out[nm].re[q] = br[k]; out[nm].im[q] = bi[k]; } });
     }

@@ -69,6 +69,26 @@ const FlexPilot = (() => {
 <polyline points="${p.map(q => X(q[0]).toFixed(1) + ',' + Y(q[1]).toFixed(1)).join(' ')}" fill="none" stroke="#d98a1f" stroke-width="${Math.max(2, thickness * k).toFixed(1)}" stroke-linejoin="round" stroke-linecap="round"/>
 <text x="${pad}" y="${(hgt * k + 2 * pad + 10).toFixed(0)}" fill="currentColor">side view, folded: ${rd(w)} mm long, ${rd(hgt)} mm high</text></svg>`;
   }
+  // the folded board as flat pieces in space: [{ pts: [[x, y, z] × 4], bent }] (y runs across the board, `width` wide)
+  function mesh(length, width, bends) {
+    const p = profile(length, bends), list = (bends || []).map(zone), out = []; let run = 0;
+    for (let i = 0; i + 1 < p.length; i++) { const a = p[i], b = p[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1]), mid = run + len / 2; run += len;
+      out.push({ pts: [[a[0], 0, a[1]], [b[0], 0, b[1]], [b[0], width, b[1]], [a[0], width, a[1]]], bent: list.some(z => mid >= z[0] - 1e-6 && mid <= z[1] + 1e-6 && z[2] > 0) }); }
+    return out;
+  }
+  // draws the mesh on a canvas, seen from the direction (turn, tilt in degrees); pieces further away first
+  function draw3d(cv, quads, view = {}) {
+    const W = cv.clientWidth || 520, H = cv.clientHeight || 300, dpr = (typeof devicePixelRatio !== 'undefined' && devicePixelRatio) || 1, g = cv.getContext('2d'); cv.width = W * dpr; cv.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    if (!quads.length) return;
+    const az = (view.turn == null ? -35 : view.turn) * Math.PI / 180, el = (view.tilt == null ? 25 : view.tilt) * Math.PI / 180, ca = Math.cos(az), sa = Math.sin(az), ce = Math.cos(el), se = Math.sin(el);
+    const all = quads.flatMap(q => q.pts), c = [0, 1, 2].map(k => (Math.min(...all.map(p => p[k])) + Math.max(...all.map(p => p[k]))) / 2);
+    const rot = p => { const x = p[0] - c[0], y = p[1] - c[1], z = p[2] - c[2], x1 = x * ca - y * sa, y1 = x * sa + y * ca; return [x1, y1 * se + z * ce, y1 * ce - z * se]; };     // [right, up, away]
+    const R = quads.map(q => ({ q, p: q.pts.map(rot) })), ex = Math.max(1e-6, ...R.flatMap(r => r.p.map(p => Math.abs(p[0])))), ey = Math.max(1e-6, ...R.flatMap(r => r.p.map(p => Math.abs(p[1])))), k = Math.min((W / 2 - 14) / ex, (H / 2 - 14) / ey);
+    R.sort((a, b) => b.p.reduce((s, p) => s + p[2], 0) - a.p.reduce((s, p) => s + p[2], 0));
+    for (const r of R) { const [a, b, d] = r.p, n = [(b[1] - a[1]) * (d[2] - a[2]) - (b[2] - a[2]) * (d[1] - a[1]), (b[2] - a[2]) * (d[0] - a[0]) - (b[0] - a[0]) * (d[2] - a[2]), (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0])], l = Math.hypot(...n) || 1, shade = 0.55 + 0.45 * Math.abs(n[1] * 0.8 + n[2] * 0.6) / l;
+      g.beginPath(); r.p.forEach((p, i) => { const x = W / 2 + p[0] * k, y = H / 2 - p[1] * k; if (i) g.lineTo(x, y); else g.moveTo(x, y); }); g.closePath();
+      g.fillStyle = r.q.bent ? `rgb(${Math.round(225 * shade)},${Math.round(95 * shade)},${Math.round(70 * shade)})` : `rgb(${Math.round(230 * shade)},${Math.round(150 * shade)},${Math.round(45 * shade)})`; g.fill(); g.strokeStyle = 'rgba(90,50,0,.55)'; g.lineWidth = 0.6; g.stroke(); }
+  }
   // the board from above with the bent strips
   function topSvg(D, s) {
     const B = D.board || {}, w = num(B.w, 0), hgt = num(B.h, 0); if (!(w > 0 && hgt > 0)) return '';
@@ -83,7 +103,7 @@ ${(D.components || []).filter(c => c.pcb && c.pcb.x != null).map(c => `<circle c
   function open(root, P) {
     const esc = P.esc; let D = P.design();
     if (!(D.board && D.board.w > 0)) { root.innerHTML = '<div class="pilot-main"><div class="card">This design has no board yet. Make the PCB first (the PCB view, Generate PCB), then open FlexPilot.</div></div>'; return; }
-    const s = Object.assign({ bends: [] }, P.settings('flex')); let timer = 0;
+    const s = Object.assign({ bends: [] }, P.settings('flex')), view = { turn: -35, tilt: 25 }; let timer = 0;
     const save = () => { clearTimeout(timer); timer = setTimeout(() => P.saveSettings('flex', s), 500); };
     const box = c => { try { return typeof Pcb !== 'undefined' && Pcb.fpBox ? Pcb.fpBox(c, 0) : null; } catch (e) { return null; } };
     const exec = async (input) => { if (typeof Engine === 'undefined') throw new Error('The design cannot be changed here.'); const r = await Engine.exec('set_flex', input, 'agent'); if (r && r.error) throw new Error(r.error); D = P.design(); return r; };
@@ -111,7 +131,10 @@ ${(D.components || []).filter(c => c.pcb && c.pcb.x != null).map(c => `<circle c
       const F = check(D, s, { box }), ax = s.bends.some(b => b.axis === 'y') && !s.bends.some(b => b.axis !== 'y') ? 'y' : 'x', len = ax === 'y' ? D.board.h : D.board.w, cls = { bad: 'bad', warn: 'warn', good: 'good', note: 'muted' };
       $('#fxOut').innerHTML = `<div class="card"><h3>Checks</h3>${F.map(x => `<p class="${cls[x.level]}" style="margin:4px 0">${x.level === 'bad' || x.level === 'warn' ? '⚠ ' : x.level === 'good' ? '✓ ' : ''}${esc(x.text)}</p>`).join('')}</div>
         <div class="card"><h3>The board from above</h3><div style="color:var(--text)">${topSvg(D, s)}</div><div class="small muted" style="margin-top:6px">orange: flex · red: bent strips and fold lines · blue: stiffeners · dots: parts</div></div>
-        ${s.bends.length ? `<div class="card"><h3>Folded shape</h3><div style="color:var(--text)">${sideSvg(len, s.bends.filter(b => (b.axis === 'y' ? 'y' : 'x') === ax), flex().thickness || 0.12)}</div>${s.bends.some(b => (b.axis === 'y' ? 'y' : 'x') !== ax) ? '<p class="note">Bends across the other direction are not in this view.</p>' : ''}</div>` : ''}`;
+        ${s.bends.length ? `<div class="card"><h3>Folded shape</h3><div style="color:var(--text)">${sideSvg(len, s.bends.filter(b => (b.axis === 'y' ? 'y' : 'x') === ax), flex().thickness || 0.12)}</div>${s.bends.some(b => (b.axis === 'y' ? 'y' : 'x') !== ax) ? '<p class="note">Bends across the other direction are not in this view.</p>' : ''}</div>
+          <div class="card"><h3>Folded shape in 3D</h3><canvas id="fx3d" style="width:100%;max-width:640px;height:320px;display:block;cursor:grab;touch-action:none"></canvas><div class="small muted" style="margin-top:6px">Drag to turn it. Orange: flat areas · red: bent strips. The board alone, without its parts and without the case.</div></div>` : ''}`;
+      const cv = $('#fx3d'); if (cv) { const quads = mesh(len, ax === 'y' ? D.board.w : D.board.h, s.bends.filter(b => (b.axis === 'y' ? 'y' : 'x') === ax)), paint = () => draw3d(cv, quads, view); paint();
+        cv.onpointerdown = e => { const x0 = e.clientX, y0 = e.clientY, t0 = view.turn, e0 = view.tilt; cv.setPointerCapture(e.pointerId); cv.onpointermove = m => { view.turn = t0 + (m.clientX - x0) * 0.5; view.tilt = Math.max(-89, Math.min(89, e0 + (m.clientY - y0) * 0.5)); paint(); }; cv.onpointerup = () => { cv.onpointermove = null; }; }; }
     }
     const all = () => { drawSide(); drawBends(); drawOut(); };
     const onClick = async e => {
@@ -137,7 +160,7 @@ ${(D.components || []).filter(c => c.pcb && c.pcb.x != null).map(c => `<circle c
     all();
     return () => { const pending = !!timer; clearTimeout(timer); if (pending) P.saveSettings('flex', s); root.removeEventListener('click', onClick); root.removeEventListener('change', onChange); };
   }
-  return { minRadius, zone, check, profile, sideSvg, topSvg, copperLayers, open, FACTOR };
+  return { minRadius, zone, check, profile, mesh, draw3d, sideSvg, topSvg, copperLayers, open, FACTOR };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'flex', name: 'FlexPilot', icon: '〰', blurb: 'Flexible boards: bends, stiffeners, checks',
   long: 'Makes the board a flex board, puts stiffeners under connectors, and checks every bend: radius, vias, parts and tracks in the bent area. Shows the folded shape from the side.', open: FlexPilot.open });

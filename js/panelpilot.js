@@ -2,7 +2,8 @@
 // PanelPilot: many copies of the open board on one production panel. It answers: how many boards fit on a panel of a given size,
 // with which cut (V-cut or routed slots with break-off tabs), with or without edge rails, and what one board then costs.
 // It gives a drawing of the panel and the settings to type into the fab's order form ("panel by the fab"), which is how small
-// runs are normally ordered. It does not write panel Gerbers.
+// runs are normally ordered. For a single row or column of boards it can also make the panel as a real project of its own
+// (the boards joined by break-off tabs, each with its parts and tracks), from which Gerbers are exported as for any board.
 //   V-cut   straight score lines across the whole panel: no gap between boards; only for rectangular boards
 //   tabs    routed slots (gap, 2 mm by default) with tabs that break off along a row of small holes ("mouse bites")
 //   rails   strips at two or four edges (5 mm) that the assembly machine holds; they carry fiducials and tooling holes
@@ -115,7 +116,7 @@ ${L.fiducials.map(f => `<circle cx="${(f.x * k).toFixed(1)}" cy="${Y(f.y).toFixe
         <div class="field"><label>Edge rails</label><select id="ppRails"><option value="lr">Left and right</option><option value="tb">Top and bottom</option><option value="all">All four edges</option><option value="none">None (bare boards)</option></select></div>
         <div class="field" id="ppRailRow"><label>Rail width (mm)</label><input id="ppRail" class="n"></div>
         <div class="field"><label>Turn the boards</label><select id="ppRot"><option value="auto">As fits best</option><option value="no">No</option><option value="yes">By 90°</option></select></div></div>
-      <div class="card"><h3>About</h3><p class="note">The fab makes the panel from the settings below ("panel by the fab"): you upload the single board. PanelPilot shows what you get and what it costs. Prices are the board estimate of CostPilot, not a quote.</p></div></div>
+      <div class="card"><h3>About</h3><p class="note">The fab makes the panel from the settings below ("panel by the fab"): you upload the single board. PanelPilot shows what you get and what it costs, and can make a row of boards as a project of its own. Prices are the board estimate of CostPilot, not a quote.</p></div></div>
       <div class="pilot-main"><div id="ppOut"></div></div>`;
     const $ = q => root.querySelector(q);
     function fill() {
@@ -123,13 +124,25 @@ ${L.fiducials.map(f => `<circle cx="${(f.x * k).toFixed(1)}" cy="${Y(f.y).toFixe
       $('#ppW').value = s.maxW; $('#ppH').value = s.maxH; $('#ppQty').value = s.qty; $('#ppMethod').value = s.method; $('#ppGap').value = s.gap; $('#ppRails').value = s.rails; $('#ppRail').value = s.rail; $('#ppRot').value = s.rotate;
       $('#ppGapRow').classList.toggle('hidden', s.method === 'vcut'); $('#ppRailRow').classList.toggle('hidden', s.rails === 'none');
     }
+    const canMake = typeof Pcb !== 'undefined' && Pcb.boardForMerge && Pcb.mergeBoard && typeof Projects !== 'undefined' && Projects.saveAs && typeof Model !== 'undefined' && (D.components || []).some(c => c.pcb);
+    // the longer line of the layout: that many boards, to the right or below
+    const rowOf = L => (L.nx >= L.ny ? { n: Math.min(20, L.nx), side: L.rot ? 'below' : 'right' } : { n: Math.min(20, L.ny), side: L.rot ? 'right' : 'below' });      // the board itself is not turned in the project
+    async function make(L) {
+      const q = rowOf(L), msg = $('#ppMsg'); if (q.n < 2) { msg.textContent = 'Only one board fits in a line on this panel: choose a larger panel.'; return; }
+      if (!confirm(`Make a new project "${D.name || 'Board'} panel" with ${q.n} boards in a ${q.side === 'right' ? 'row' : 'column'}? Your design stays as it is.`)) return;
+      const B = JSON.stringify(Pcb.boardForMerge()), base = D.name || 'Board';
+      await Projects.saveAs(base + ' panel');
+      for (let k = 2; k <= q.n; k++) { const b = JSON.parse(B); b.name = (b.name || base) + ' ' + k; Model.mutate(() => Pcb.mergeBoard(b, { side: q.side, gap: Math.max(0.8, Math.min(20, +s.gap || 2)), tab: Math.max(1, Math.min(10, +s.tab || 3)) })); }
+      P.close(); if (typeof App !== 'undefined' && App.showView) App.showView('pcb'); P.toast(`The panel project has ${q.n} boards joined by tabs. Run DRC, then export the Gerbers from it.`, 9000);
+    }
     function draw() {
       const L = layout(board, s), c = cost(board, L, Math.max(1, Math.round(+s.qty || 1)), cb.layers, s), F = findings(board, L, { near }), rowsC = compare(board, Object.assign({}, s, { layers: cb.layers }));
       const money = v => v == null ? '–' : '$' + (v < 1 ? v.toFixed(3) : v.toFixed(2));
       $('#ppOut').innerHTML = (L.count ? `<div class="kpis"><div class="kpi"><b>${L.count}</b><span>boards per panel (${L.nx} × ${L.ny}${L.rot ? ', turned' : ''})</span></div><div class="kpi"><b>${L.w} × ${L.h} mm</b><span>panel size</span></div><div class="kpi"><b>${L.used} %</b><span>of the panel is board</span></div>
           <div class="kpi"><b>${c.panels}</b><span>panels for ${s.qty} boards${c.spare ? ` (${c.spare} spare)` : ''}</span></div><div class="kpi"><b>${money(c.perPanel)}</b><span>per board on panels · ${money(c.perSingle)} as single boards</span></div></div>
         <div class="card"><h3>The panel</h3><div id="ppSvg" style="color:var(--text)">${svg(L, { name: D.name })}</div><div class="small muted" style="margin-top:6px">green: boards · yellow: break-off tabs · red lines: V-cuts · copper dots: fiducials · white circles: tooling holes</div>
-          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px"><button data-act="svg">Drawing (.svg)</button><button data-act="txt" class="primary">Settings for the fab (.txt)</button></div></div>` : '') +
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px"><button data-act="svg">Drawing (.svg)</button><button data-act="txt" class="primary">Settings for the fab (.txt)</button>${canMake ? `<button data-act="make" title="A new project with the boards side by side, joined by break-off tabs. Your design stays as it is.">Make a panel project: ${rowOf(L).n} in a ${rowOf(L).side === 'right' ? 'row' : 'column'}</button>` : ''}</div>
+          <div class="note" id="ppMsg">${canMake ? 'Make a panel project gives a real board with every copy on it, to export Gerbers from. It makes one row or one column with break-off tabs; for a grid or a V-cut panel use the settings for the fab.' : 'The fab makes the panel from the settings. A panel project of its own needs the PCB of this design with parts on it.'}</div></div>` : '') +
         `<div class="card"><h3>Before you order</h3>${F.map(x => `<p class="${x.level === 'bad' ? 'bad' : x.level === 'warn' ? 'warn' : 'muted'}" style="margin:4px 0">${x.level === 'note' ? '' : '⚠ '}${esc(x.text)}</p>`).join('')}</div>
         ${rowsC.length ? `<div class="card"><h3>Other panel sizes for ${esc(String(s.qty))} boards</h3><table class="pt"><tr><th>Largest panel</th><th class="num">Boards</th><th class="num">Panel made</th><th class="num">Used</th><th class="num">Panels</th><th class="num">Per board</th><th></th></tr>${rowsC.map((r, i) => `<tr><td>${r.size[0]} × ${r.size[1]} mm</td><td class="num">${r.count} (${r.nx} × ${r.ny}${r.rot ? ', turned' : ''})</td><td class="num">${r.w} × ${r.h}</td><td class="num">${r.used} %</td><td class="num">${r.panels}</td><td class="num">${money(r.per)}${i === 0 ? ' ★' : ''}</td><td><button data-size="${r.size.join('x')}">Use</button></td></tr>`).join('')}</table><p class="note">★ lowest estimated price per board. Fabs often charge extra above 100 × 100 mm and for panels with different designs; check the live quote.</p></div>` : ''}`;
     }
@@ -144,6 +157,7 @@ ${L.fiducials.map(f => `<circle cx="${(f.x * k).toFixed(1)}" cy="${Y(f.y).toFixe
       const t = e.target, L = layout(board, s), slug = String(D.name || 'board').replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'board';
       if (t.dataset.act === 'svg') P.download(slug + '-panel.svg', svg(L, { name: D.name }), 'image/svg+xml');
       else if (t.dataset.act === 'txt') P.download(slug + '-panel.txt', notes(board, L, { name: D.name, qty: s.qty }), 'text/plain');
+      else if (t.dataset.act === 'make') { t.disabled = true; make(L).catch(er => { $('#ppMsg').textContent = 'The panel project could not be made: ' + er.message; t.disabled = false; }); }
       else if (t.dataset.size) { s.ownSize = false; [s.maxW, s.maxH] = t.dataset.size.split('x').map(Number); save(); fill(); draw(); }
     };
     root.addEventListener('change', onChange); root.addEventListener('click', onClick);

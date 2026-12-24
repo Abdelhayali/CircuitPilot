@@ -186,14 +186,16 @@ SimPilot works in two ways.
 3. Pick **Wire**, click where it starts and where it ends. A wire that ends on a pin or on another wire is connected; a dot
    shows a junction. Red circles mark pins that are not connected yet. A **net name** gives a net a name, and the same name in
    two places joins them without a wire.
-4. Click a part to change its value. A voltage source can be steady, a sine or a pulse.
-5. Choose **Operating point**, **Time**, **Frequency** or **DC sweep** and press **Run**. The operating point writes the
-   voltages on the sheet. Tick the nets to show, or click a wire.
+4. Click a part to change its value, or pick a **model** by name (2N3904, BC547B, 2N7000, TL072, LM358, 1N4148, LED colours
+   and more). A voltage source can be steady, a sine or a pulse. Drag a part to move it: its wires follow.
+5. Choose **Operating point**, **Time**, **Frequency**, **DC sweep**, **Step a part** or **Noise** and press **Run**. The
+   operating point writes the voltages on the sheet. Tick the nets to show, or click a wire.
+6. **−**, **+** and **Fit** under the sheet change the zoom (also Ctrl and the mouse wheel). The sheet grows with the circuit.
 
 **Start from** has four ready circuits: an RC filter, an inverting amplifier, a rectifier and a transistor amplifier. The sketch
 is saved with the design but stays apart from the board. **SPICE netlist (.cir)** saves it for ngspice or LTspice. The models
-are simple ones: an op-amp has gain, one pole and rail limits; a transistor has its gain or threshold. There are no models of
-named parts (a 2N3904, a TL072) yet.
+are simple ones: an op-amp has gain, one pole and rail limits; a transistor has its gain or threshold. A named model sets
+these figures to typical values from the datasheet. It is not the maker's own SPICE model.
 
 **Simulate the project schematic.** This is the other way: SimPilot reads the schematic that is open. Besides the operating
 point, the frequency response and the time response it has:
@@ -203,9 +205,9 @@ point, the frequency response and the time response it has:
 - **Step a part:** type up to eight values for one resistor, capacitor or inductor. The gain curves are drawn side by side, with
   the largest gain and both corners for each value. The design itself is not changed.
 - **Noise:** the noise at the net you look at and the same seen at the input, as a curve and as one number over the band, and a
-  table of the parts that cause it. Counted: the thermal noise of resistors and the voltage noise of op-amps (a typical figure
-  per type, which you can change under Parts and models). Not counted: flicker (1/f) noise, the current noise of op-amps, diodes
-  and transistors.
+  table of the parts that cause it. Counted: the thermal noise of resistors; the voltage noise of op-amps with its 1/f part,
+  and their current noise; the shot noise of diodes and bipolar transistors; the channel noise of MOSFETs. The op-amp figures
+  are typical ones per type, which you can change under Parts and models.
 - **Cursors:** move the mouse over any curve to read every trace at that point. Click to set a mark; the line under the plot
   then shows the difference to the mark. Click again to remove it.
 
@@ -215,24 +217,27 @@ The models stay simple. For distortion and stability margins, save the SPICE net
 
 Pick the sensor and say how small and how large the signal is, the band, the source resistance, and the ADC (bits, reference).
 SensorPilot gives the gain and how it is split into stages, the high-pass and low-pass corners, the noise against your smallest
-signal, one ADC step seen at the sensor, the part values (standard E24 and E6 values) and an amplifier that fits. **Ask the
-copilot to draw it** puts the request into the copilot box. **Use as targets in ChipPilot** sets gain, band and noise as the
+signal, one ADC step seen at the sensor, the part values (standard values; 1 % values where they set a gain) and an amplifier
+that fits from a list of 25. **Add it to the schematic** places and wires the whole circuit with general symbols: a two-wire
+sensor gets an instrumentation amplifier from three op-amps and a buffered mid-supply reference. **Ask the copilot to draw it**
+puts the request into the copilot box instead. **Use as targets in ChipPilot** sets gain, band and noise as the
 targets of an analog block. The figures are typical ones: check the result in SimPilot once the parts are on the schematic.
 
 ### PanelPilot
 
 For the board that is open: choose the largest panel, the number of boards you need, the cut (**V-cut** for rectangular boards,
 or **slots with break-off tabs**) and the edge rails. You get the number of boards per panel, the panel size, the price per board
-against single boards, a drawing, what to check, and the settings to type into the fab's order form. PanelPilot does not write
-panel Gerbers: the fab makes the panel from these settings and the Gerbers of the single board. Prices are estimates.
+against single boards, a drawing, what to check, and the settings to type into the fab's order form. **Make a panel project**
+makes one row or one column of the boards as a new project, joined by break-off tabs, with every part and track; export its
+Gerbers as for any board. For a grid of boards or a V-cut panel, the fab makes the panel from the settings. Prices are estimates.
 
 ### FlexPilot
 
 **Make it a flex board** sets the thickness; **Add a stiffener** puts a stiff plate under a connector. **Add a bend** marks a
 fold: where it is, its radius, its angle and whether it is bent once or keeps moving. Every bend is checked: the radius against
 the thickness (6 times the thickness for one copper layer and 12 times for two when bent once, 100 and 150 times when it keeps
-moving), vias, parts and stiffeners in the bent strip, tracks that cross it at a slant, and copper on both sides. The side view
-shows the folded shape. A folded 3D view inside the enclosure is not there yet.
+moving), vias, parts and stiffeners in the bent strip, tracks that cross it at a slant, and copper on both sides. A side view
+and a 3D view that you can turn show the folded shape. The 3D view shows the board alone, not inside the enclosure.
 
 ### IP manager
 

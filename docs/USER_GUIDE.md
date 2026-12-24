@@ -171,3 +171,53 @@ The REST server listens on loopback by default. Retrieve **`GET /tools`** for th
 | A part search has no result | Check My Library and the catalogue archives, then review supported public libraries or create a part from verified pins and pads. |
 
 For a reproducible issue, include the app version, platform, steps, and the error message. [GitHub Issues](https://github.com/Abdelhayali/CircuitPilot/issues)
+
+## More tools (Tools menu)
+
+### SimPilot, like LTspice
+
+SimPilot simulates the schematic that is open. Besides the operating point, the frequency response and the time response it has:
+
+- **DC sweep:** the DC level of the input, or a supply, from one voltage to another. The curve shows where an amplifier reaches a
+  rail or a diode starts to conduct.
+- **Step a part:** type up to eight values for one resistor, capacitor or inductor. The gain curves are drawn side by side, with
+  the largest gain and both corners for each value. The design itself is not changed.
+- **Noise:** the noise at the net you look at and the same seen at the input, as a curve and as one number over the band, and a
+  table of the parts that cause it. Counted: the thermal noise of resistors and the voltage noise of op-amps (a typical figure
+  per type, which you can change under Parts and models). Not counted: flicker (1/f) noise, the current noise of op-amps, diodes
+  and transistors.
+- **Cursors:** move the mouse over any curve to read every trace at that point. Click to set a mark; the line under the plot
+  then shows the difference to the mark. Click again to remove it.
+
+The models stay simple. For distortion and stability margins, save the SPICE netlist and use the makers' models.
+
+### SensorPilot
+
+Pick the sensor and say how small and how large the signal is, the band, the source resistance, and the ADC (bits, reference).
+SensorPilot gives the gain and how it is split into stages, the high-pass and low-pass corners, the noise against your smallest
+signal, one ADC step seen at the sensor, the part values (standard E24 and E6 values) and an amplifier that fits. **Ask the
+copilot to draw it** puts the request into the copilot box. **Use as targets in ChipPilot** sets gain, band and noise as the
+targets of an analog block. The figures are typical ones: check the result in SimPilot once the parts are on the schematic.
+
+### PanelPilot
+
+For the board that is open: choose the largest panel, the number of boards you need, the cut (**V-cut** for rectangular boards,
+or **slots with break-off tabs**) and the edge rails. You get the number of boards per panel, the panel size, the price per board
+against single boards, a drawing, what to check, and the settings to type into the fab's order form. PanelPilot does not write
+panel Gerbers: the fab makes the panel from these settings and the Gerbers of the single board. Prices are estimates.
+
+### FlexPilot
+
+**Make it a flex board** sets the thickness; **Add a stiffener** puts a stiff plate under a connector. **Add a bend** marks a
+fold: where it is, its radius, its angle and whether it is bent once or keeps moving. Every bend is checked: the radius against
+the thickness (6 times the thickness for one copper layer and 12 times for two when bent once, 100 and 150 times when it keeps
+moving), vias, parts and stiffeners in the bent strip, tracks that cross it at a slant, and copper on both sides. The side view
+shows the folded shape. A folded 3D view inside the enclosure is not there yet.
+
+### IP manager
+
+Your finished chip blocks, kept on your PC with every version. **Save** adds the layout of an analog block, or a finished core
+block, as a new version with its GDS, LEF, netlists, timing file and check results. Each block shows its process, size, clean
+state, pins and your notes and tags. **Use in this chip** puts a version into the chip that is open: its entry under own blocks
+and its empty Verilog module. A block cannot move to a chip on another process. **All files (.zip)** saves one version; nothing
+is ever uploaded. It needs the CircuitPilot app on the PC.

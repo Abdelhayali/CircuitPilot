@@ -6,6 +6,10 @@
 //   AppPilot (js/apppilot.js)     a phone / web app for the device
 //   BreadPilot (js/breadpilot.js) the circuit on a 3D breadboard, one step at a time (engine: js/breadcore.js)
 //   ChipPilot (js/chippilot.js)   experimental: Verilog to a GDS layout (the build runs in the app, chiptools.py)
+//   PanelPilot (js/panelpilot.js) many copies of the board on one production panel
+//   FlexPilot (js/flexpilot.js)   flexible boards: bends, stiffeners, checks
+//   SensorPilot (js/sensorpilot.js) from a sensor to its amplifier, filter and ADC
+//   IP manager (js/ippilot.js)    finished chip blocks with their versions, on this PC
 // A tool is one file that calls Pilots.register({ id, name, icon, blurb, open(root, P) }). open() draws into root and
 // may return a function that is called when the workspace closes. P is this module: the helpers below.
 const Pilots = (() => {
@@ -70,6 +74,17 @@ const Pilots = (() => {
     try { Model.mutate(() => { if (!Model.S.pilots) Model.S.pilots = {}; Model.S.pilots[id] = JSON.parse(JSON.stringify(value)); }); return true; } catch (e) { return false; }
   }
 
+  // ---------- the chip tools of the CircuitPilot app on this PC (or, from a phone, on the paired PC) ----------
+  async function chipApi(op, body) {
+    const base = (typeof AI !== 'undefined' && AI.websiteLocalOrigin) || '', link = typeof ChipLink !== 'undefined' && ChipLink.paired && ChipLink.paired();
+    let r;
+    try { r = await fetch(base + '/api/chip-tools/' + op, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CircuitPilot-App': '1' }, body: JSON.stringify(body || {}) }); }
+    catch (e) { if (link) return ChipLink.call(op, body || {}); const er = new Error(window.PCBgoAndroid ? 'This runs on a PC, not on a phone: pair the phone with your PC in ChipPilot first.' : 'This needs the CircuitPilot app on this PC: start it, then try again.'); er.offline = true; throw er; }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { if (r.status === 404 && link) return ChipLink.call(op, body || {}); throw new Error(j.error || (r.status === 404 ? 'The CircuitPilot app on this PC is too old for this: update it first.' : 'The app answered ' + r.status)); }
+    return j;
+  }
+
   // ---------- small UI pieces ----------
   const toast = (t, ms) => App.toast(t, ms);
   function download(name, data, type) {
@@ -116,6 +131,20 @@ const Pilots = (() => {
     for (const m of o.marks || []) { const x = X(m.x); g.strokeStyle = dim; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(x, T); g.lineTo(x, H - B); g.stroke(); g.setLineDash([]); g.fillStyle = ink; g.textAlign = x > W - 90 ? 'right' : 'left'; g.textBaseline = 'bottom'; g.fillText(m.label, x + (x > W - 90 ? -4 : 4), H - B - 3); }
     g.restore();
     let lx = L + 8; g.textAlign = 'left'; g.textBaseline = 'top';
+    // cursors: move over the plot to read every curve at that x; click to set a mark and read the difference to it
+    cv._p = { series, o: o._base || o, L, R, W, x0, x1, xf, yf };
+    if (!cv._cur) {
+      cv._cur = true; cv.style.cursor = 'crosshair';
+      const read = () => { let d = cv.nextElementSibling; if (!d || !d.classList || !d.classList.contains('pl-read')) { d = document.createElement('div'); d.className = 'pl-read small muted'; d.style.cssText = 'min-height:1.4em;margin-top:4px;font-variant-numeric:tabular-nums'; cv.insertAdjacentElement('afterend', d); } return d; };
+      const at = ev => { const p = cv._p, r = cv.getBoundingClientRect(), px = ev.clientX - r.left; if (px < p.L || px > p.W - p.R) return null; const t = p.x0 + (px - p.L) / (p.W - p.L - p.R) * (p.x1 - p.x0), x = p.o.xlog ? Math.pow(10, t) : t;
+        return { x, ys: p.series.map(s => { let k = 0, best = Infinity; for (let i = 0; i < s.x.length; i++) { const d = Math.abs((p.o.xlog ? Math.log10(Math.max(s.x[i], 1e-30)) : s.x[i]) - t); if (d < best) { best = d; k = i; } } return { name: s.name || '', y: s.y[k] }; }) }; };
+      const show = c => { const p = cv._p, a = cv._mark, u = p.o.xunit || '', txt = q => `${p.xf(q.x)}${u}: ` + q.ys.map(y => (y.name ? y.name + ' ' : '') + p.yf(y.y)).join(' · ');
+        read().textContent = c ? txt(c) + (a ? `   |   from the mark at ${p.xf(a.x)}${u}: ` + c.ys.map((y, i) => (y.name ? y.name + ' ' : '') + 'Δ ' + p.yf(y.y - a.ys[i].y)).join(' · ') + ` · Δx ${p.xf(c.x - a.x)}${u}${p.o.xlog && a.x > 0 ? ' (×' + (+(c.x / a.x).toPrecision(3)) + ')' : ''}` : '   (click to set a mark)') : a ? 'Mark at ' + txt(a) + '   (click again to remove it)' : '';
+        plot(cv, p.series, Object.assign({}, p.o, { _base: p.o, marks: [...(p.o.marks || []), ...(a ? [{ x: a.x, label: 'mark' }] : []), ...(c ? [{ x: c.x, label: '' }] : [])] })); };
+      cv.addEventListener('pointermove', ev => { const c = at(ev); if (c) show(c); });
+      cv.addEventListener('pointerleave', () => show(null));
+      cv.addEventListener('click', ev => { const c = at(ev); if (!c) return; cv._mark = cv._mark ? null : c; show(c); });
+    }
     if (series.length > 1 || (series[0] && series[0].name)) series.forEach((s, k) => { if (!s.name) return; g.fillStyle = s.color || COLORS[k % COLORS.length]; g.fillRect(lx, T + 5, 10, 3); g.fillStyle = ink; g.fillText(s.name, lx + 14, T); lx += 22 + g.measureText(s.name).width; });
   }
   // horizontal bars: items [{ label, value, color, note }]
@@ -158,7 +187,7 @@ const Pilots = (() => {
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && current && !document.querySelector('dialog[open]')) close(); });
     const want = new URLSearchParams(location.search).get('tool'); if (want) setTimeout(() => open(want), 800);
   }
-  const api = { register, open, close, menu, init, esc, parseValue, eng, money, design, pins, pinNets, partText, isGround, isPower, railVolts, settings, saveSettings, toast, download, openPage, plot, bars, COLORS, get tools() { return tools.slice(); } };
+  const api = { register, open, close, menu, init, esc, parseValue, eng, money, design, pins, pinNets, partText, isGround, isPower, railVolts, settings, saveSettings, chipApi, toast, download, openPage, plot, bars, COLORS, get tools() { return tools.slice(); } };
   return api;
 })();
 if (typeof module !== 'undefined') module.exports = Pilots;

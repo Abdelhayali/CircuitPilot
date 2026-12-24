@@ -89,5 +89,37 @@ ok(Sim.build({ components: [], nets: {} }, h, {}, 'op').ckt.els.length === 0, 'a
   const wb = Sim.build(weak, h, { input: { net: 'ECG_IN' } }, 'ac'), wa = S.ac(wb.ckt, { source: 'VSIG', fstart: 0.01, fstop: 1e5, points: 50 }), wd = S.describe(wa.f, wa.v.ECG_OUT);
   if (!(wa.ok && wd.peakGain < 40)) { console.log('  FAIL a weak reference lowers the gain (got ' + wd.peakGain + ')'); process.exit(1); } else console.log('weak reference: gain falls from 110 to ' + wd.peakGain.toFixed(1) + ' (as a real board would)'); }
 
+// ----- as in LTspice: DC sweep, a stepped part, noise -----
+{
+  const set = { input: { net: 'ECG_IN', offset: 1.65, rs: 0 }, out: ['ECG_OUT'], ac: { fstart: 0.1, fstop: 1e5 } };
+  // a plain RC low-pass: the noise of the resistor, added up over all frequencies, is sqrt(kT / C), whatever the resistor
+  const rc = { name: 'rc', lib: {}, components: [{ ref: 'R1', type: 'resistor', value: '10k' }, { ref: 'C1', type: 'capacitor', value: '1n' }, { ref: 'BT1', type: 'battery', value: '3V' }], nets: { IN: ['R1.1'], OUT: ['R1.2', 'C1.1'], GND: ['C1.2', 'BT1.2'], VBAT: ['BT1.1'] } };
+  const b = Sim.build(rc, h, { input: { net: 'IN' } }, 'ac'), n = Sim.noise(b, { out: 'OUT', fstart: 1, fstop: 1e8 });
+  ok(n.ok && n.parts[0].name === 'R1', 'noise of an RC filter: the resistor is found');
+  near(n.totalOut * 1e6, Math.sqrt(1.38e-23 * 300 / 1e-9) * 1e6, 0.06, 'noise of an RC filter is sqrt(kT/C), in µV');
+  near(n.out[0] * 1e9, Math.sqrt(1.656e-20 * 1e4) * 1e9, 0.2, 'its density at low frequency is sqrt(4kTR), in nV/√Hz');
+  const n2 = Sim.noise(Sim.build(Object.assign({}, rc, { components: rc.components.map(c => c.ref === 'R1' ? Object.assign({}, c, { value: '100k' }) : c) }), h, { input: { net: 'IN' } }, 'ac'), { out: 'OUT', fstart: 0.1, fstop: 1e8 });
+  near(n2.totalOut / n.totalOut, 1, 0.03, 'and does not depend on the resistor');
+  // the amplifier of the test design: gain 110 in the pass band
+  const bb = Sim.build(design, h, set, 'ac'), na = Sim.noise(bb, { out: 'ECG_OUT', fstart: 0.1, fstop: 1e4, en: { U1A: 28e-9, U1B: 28e-9, U1: 28e-9 } });
+  ok(na.ok && na.totalOut > 0 && na.parts.some(p => p.kind === 'op-amp') && na.parts.some(p => p.kind === 'resistor') && Math.abs(na.parts.reduce((s, p) => s + p.share, 0) - 100) < 0.01, 'noise of the amplifier: op-amps and resistors, shares add up to 100 %');
+  const mid = na.f.findIndex(f => f >= 5); near(na.out[mid] / na.inp[mid], 110, 8, 'noise seen at the input is the output noise divided by the gain');
+  ok(na.totalIn > 0.3e-6 && na.totalIn < 30e-6, 'input noise of this amplifier is in the microvolt range: ' + (na.totalIn * 1e6).toFixed(2) + ' µV');
+  const quiet = Sim.noise(bb, { out: 'ECG_OUT', fstart: 0.1, fstop: 1e4, en: { U1A: 1e-9, U1B: 1e-9, U1: 1e-9 } }); ok(quiet.totalOut < na.totalOut, 'a quieter op-amp gives less noise');
+  ok(!Sim.noise(bb, { out: 'NOPE' }).ok, 'noise at a net that is not there is refused');
+  // DC sweep of the input: the output follows with the DC gain of the path, then stops at a rail
+  const div = { name: 'd', lib: {}, components: [{ ref: 'R1', type: 'resistor', value: '10k' }, { ref: 'R2', type: 'resistor', value: '10k' }, { ref: 'BT1', type: 'battery', value: '3V' }], nets: { IN: ['R1.1'], OUT: ['R1.2', 'R2.1'], GND: ['R2.2', 'BT1.2'], VBAT: ['BT1.1'] } };
+  const d = Sim.dcSweep(div, h, { input: { net: 'IN' } }, { what: 'input', from: 0, to: 2, points: 21 });
+  ok(d.ok && d.x.length === 21 && d.x[20] === 2, 'DC sweep: 21 points from 0 to 2 V'); near(d.v.OUT[20], 1, 1e-6, 'a divider gives half at the end'); near(d.v.OUT[10], 0.5, 1e-6, 'and in the middle');
+  const rail = { name: 'r', lib: {}, components: [{ ref: 'R1', type: 'resistor', value: '10k' }, { ref: 'R2', type: 'resistor', value: '30k' }], nets: { '+5V': ['R1.1'], OUT: ['R1.2', 'R2.1'], GND: ['R2.2'] } };
+  const dr = Sim.dcSweep(rail, h, {}, { what: '+5V', from: 1, to: 4, points: 7 }); ok(dr.ok && Math.abs(dr.v.OUT[0] - 0.75) < 1e-6 && Math.abs(dr.v.OUT[6] - 3) < 1e-6, 'DC sweep of a supply rail: the divider follows it');
+  ok(!Sim.dcSweep(div, h, {}, { from: 1, to: 1 }).ok, 'a sweep needs two different voltages');
+  // one part stepped: the design itself is not changed
+  const st = Sim.stepped(design, 'R4', ['47k', '100k', '220k']); ok(st.length === 3 && st[2].design.components.find(c => c.ref === 'R4').value === '220k' && design.components.find(c => c.ref === 'R4').value === '100k', 'a stepped part: three designs, the original untouched');
+  const gains = st.map(x => { const c = Sim.build(x.design, h, set, 'ac'), a = S.ac(c.ckt, { source: 'VSIG', fstart: 0.1, fstop: 1e5, points: 30 }); return S.describe(a.f, a.v.ECG_OUT).peakGain; });
+  ok(gains[0] < gains[1] && gains[1] < gains[2], 'a larger feedback resistor gives more gain: ' + gains.map(g => g.toFixed(0)).join(', '));
+  ok(Sim.stepValues('1k, 2.2k;4k7  10k').join() === '1k,2.2k,4k7,10k' && Sim.stepValues('').length === 0 && Sim.stepValues('1 2 3 4 5 6 7 8 9 10').length === 8, 'the list of values is read, at most eight');
+}
+
 console.log(failed ? '\n' + failed + ' FAILED, ' + passed + ' passed' : '\nAll ' + passed + ' checks passed');
 process.exit(failed ? 1 : 0);

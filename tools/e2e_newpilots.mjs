@@ -1,0 +1,105 @@
+// PanelPilot, FlexPilot, SensorPilot, the IP manager and the new SimPilot analyses in a real browser, on a small design.
+//   node tools/e2e_newpilots.mjs [--shots <folder>]
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cp-analog-')), sleep = ms => new Promise(r => setTimeout(r, ms)), kids = [];
+const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : null;
+if (shots) fs.mkdirSync(shots, { recursive: true });
+let failed = 0, passed = 0;
+const ok = (c, what) => { if (c) { passed++; console.log('  ok   ' + what); } else { failed++; console.log('  FAIL ' + what); } };
+const port = 6200 + Math.floor(Math.random() * 300), dbg = 9300 + Math.floor(Math.random() * 500), url = 'http://127.0.0.1:' + port;
+const keep = process.argv.includes('--data') ? process.argv[process.argv.indexOf('--data') + 1] : null;   // an existing data folder with builds (not deleted)
+fs.mkdirSync(path.join(tmp, 'data'));
+const put = (p, t) => { p = path.join(tmp, 'data', 'chip', p); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof t === 'string' ? t : JSON.stringify(t)); };
+for (const x of ['gds', 'lef', 'cdl', 'sp', 'lib']) put(`blocks/amp/amp.${x}`, 'amp ' + x); put('blocks/amp/result.json', { ok: true, clean: true, name: 'amp', width: 80, height: 40, pins: ['inp', 'out'], digital: { out: 'output' }, process: 'ihp-sg13g2' });
+kids.push(spawn('python', ['server.py', String(port)], { cwd: root, env: Object.assign({}, process.env, { CP_DATA_DIR: keep || path.join(tmp, 'data'), CP_PASSWORD: '' }), stdio: 'ignore' }));
+const exe = ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].find(p => fs.existsSync(p));
+if (!exe) { console.log('No Edge or Chrome found: test skipped'); process.exit(0); }
+kids.push(spawn(exe, ['--headless=new', '--remote-debugging-port=' + dbg, '--user-data-dir=' + path.join(tmp, 'browser'), '--no-first-run', '--window-size=1500,950', 'about:blank'], { stdio: 'ignore' }));
+for (let i = 0; i < 80; i++) { try { if ((await fetch(url + '/api/projects')).ok && (await fetch('http://127.0.0.1:' + dbg + '/json/version')).ok) break; } catch (e) { } await sleep(250); }
+
+const t = await (await fetch('http://127.0.0.1:' + dbg + '/json/new?about:blank', { method: 'PUT' })).json(), ws = new WebSocket(t.webSocketDebuggerUrl), wait = new Map(), errors = [];
+let id = 0;
+await new Promise(r => ws.addEventListener('open', r));
+ws.addEventListener('message', e => {
+  const m = JSON.parse(e.data);
+  if (m.id && wait.has(m.id)) { wait.get(m.id)(m); wait.delete(m.id); }
+  if (m.method === 'Runtime.exceptionThrown') { const d = m.params.exceptionDetails; errors.push((d.exception?.description || d.text) + ' @ ' + (d.url || '') + ':' + d.lineNumber + ':' + d.columnNumber); }
+  if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value || a.description).join(' '));
+});
+const send = (method, params = {}) => { const n = ++id; ws.send(JSON.stringify({ id: n, method, params })); return new Promise(r => wait.set(n, r)); };
+const ev = async expression => { const r = await send('Runtime.evaluate', { expression: `(async () => { return ${expression}; })()`, awaitPromise: true, returnByValue: true }); if (r.result.exceptionDetails) throw new Error('page: ' + (r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text) + '\n  in: ' + expression.slice(0, 160)); return r.result.result.value; };
+const until = async (expr, what, ms = 15000) => { for (let k = 0; k < ms; k += 250) { if (await ev(expr).catch(() => false)) return; await sleep(250); } throw new Error('timed out waiting for ' + what); };
+const shot = async name => { if (!shots) return; const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(shots, name + '.png'), Buffer.from(r.result.data, 'base64')); };
+const text = sel => ev(`document.querySelector(${JSON.stringify(sel)}).innerText`);
+const click = async (sel, ms = 500) => { await ev(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) throw new Error('nothing matches ' + ${JSON.stringify(sel)}); b.click(); })()`); await sleep(ms); };
+
+try {
+  await send('Runtime.enable'); await send('Page.enable');
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `try { localStorage.setItem('cp.welcome.seen', '9999'); localStorage.setItem('cp.github.auto', ''); } catch (e) { } window.confirm = () => true;
+    window.saved = []; const old = URL.createObjectURL; URL.createObjectURL = b => { const u = old.call(URL, b); window.lastBlob = b; return u; }; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download, b = window.lastBlob; b.text().then(t => window.saved.push({ n, t })); } else HTMLElement.prototype.click.call(this); };` });
+  await send('Emulation.setDeviceMetricsOverride', { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
+  await send('Page.navigate', { url });
+  await until(`typeof Projects !== 'undefined' && Projects.online === true && typeof Pilots !== 'undefined' && ['panel', 'flex', 'sensor', 'ip', 'sim'].every(id => Pilots.tools.some(t => t.id === id))`, 'the page with the new tools');
+  await ev(`Projects.create('New tools test')`); await sleep(500);
+  const tool = async (n, i) => { const r = await ev(`Engine.exec(${JSON.stringify(n)}, ${JSON.stringify(i)}, 'agent')`); return r; };
+  await tool('add_components', { components: [{ ref: 'R1', type: 'resistor', value: '10k', footprint: '0603' }, { ref: 'R2', type: 'resistor', value: '100k', footprint: '0603' }, { ref: 'C1', type: 'capacitor', value: '1n', footprint: '0603' }, { ref: 'BT1', type: 'battery', value: '3V' }] });
+  await tool('connect', { connections: [{ net: 'SIG_IN', pins: ['R1.1'] }, { net: 'OUT', pins: ['R1.2', 'C1.1', 'R2.1'] }, { net: 'GND', pins: ['C1.2', 'R2.2', 'BT1.2'] }, { net: 'VBAT', pins: ['BT1.1'] }] });
+  const g = await tool('generate_pcb', { board_width: 40, board_height: 14 }); ok(await ev(`Model.S.board.w > 0 && Model.S.components.length === 4`), 'a small design with a board: ' + JSON.stringify(g).slice(0, 120));
+  const text = sel => ev(`(document.querySelector(${JSON.stringify(sel)}) || {}).innerText || ''`), setv = async (sel, v) => { await ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(250); };
+  const last = async re => { await until(`window.saved.some(s => ${re}.test(s.n))`, 'the download ' + re); return ev(`window.saved.filter(s => ${re}.test(s.n)).pop()`); };
+  // PanelPilot
+  await ev(`Pilots.open('panel')`); await until(`!!document.querySelector('#ppSvg svg')`, 'PanelPilot'); let t = await text('#ppOut');
+  ok(/boards per panel/.test(t) && /per board on panels/.test(t) && /Other panel sizes/i.test(t), 'PanelPilot: boards per panel, price and other sizes: ' + t.slice(0, 300).replace(/\n/g, ' | ')); await shot('panel');
+  const n1 = await ev(`document.querySelectorAll('#ppSvg rect').length`); await setv('#ppMethod', 'vcut'); await setv('#ppRails', 'none'); ok((await ev(`document.querySelectorAll('#ppSvg line').length`)) > 0 && (await ev(`document.querySelectorAll('#ppSvg rect').length`)) !== n1, 'V-cut lines replace the tabs');
+  await click('[data-act="txt"]', 200); ok(/Delivery format:\s+Panel by the fab/.test((await last('/panel\\.txt/')).t), 'the settings for the fab are saved as text');
+  // FlexPilot
+  await ev(`Pilots.open('flex')`); await until(`!!document.querySelector('#fxOn')`, 'FlexPilot'); ok(/not set as a flex board/.test(await text('#fxOut')), 'FlexPilot: a rigid board is named as such');
+  await click('#fxOn', 500); ok(await ev(`Model.S.pcb.flex && Model.S.pcb.flex.on === true && !!document.querySelector('#fxTh')`), 'made a flex board');
+  await click('#fxAdd', 400); ok((await ev(`document.querySelectorAll('#fxBends tr[data-i]').length`)) === 1 && /radius .* is enough/.test(await text('#fxOut')) && (await ev(`document.querySelectorAll('#fxOut svg').length`)) === 2, 'a bend with its checks, the top view and the folded side view');
+  await setv('#fxBends [data-k="radius"]', '0.2'); ok(/too tight/.test(await text('#fxOut')), 'a radius that is too tight is flagged'); await shot('flex'); await sleep(700); ok(await ev(`Model.S.pilots.flex.bends.length === 1`), 'the bends are kept with the design');
+  // SensorPilot
+  await ev(`Pilots.open('sensor')`); await until(`!!document.querySelector('#spOut .kpi')`, 'SensorPilot'); t = await text('#spOut'); ok(/264×/.test(t) && /OPA333/.test(t) && /High-pass/.test(t) && /Parts/i.test(t), 'SensorPilot: an ECG front end'); await shot('sensor');
+  await setv('#spKind', 'photo'); ok(/V\/A/.test(await text('#spOut')) && /Capacitance of the diode/.test(await text('#spFields')), 'a photodiode gets a transimpedance stage and its own fields');
+  await setv('#spKind', 'ecg'); await click('[data-act="chip"]', 300); ok(await ev(`Model.S.pilots.chip.analog.targets.gain_db.min > 40 && Model.S.pilots.chip.analog.targets.noise_uv.max === 4`), 'its numbers become targets in ChipPilot');
+  await click('[data-act="ask"]', 400); ok(/Add an analog front end for ECG/.test(await ev(`document.querySelector('#prompt').value`)) && (await ev(`document.querySelector('#pilotView').classList.contains('hidden')`)), 'the request goes to the copilot box'); await ev(`document.querySelector('#prompt').value = ''`);
+  // SimPilot: the new analyses and the cursor
+  await ev(`Pilots.open('sim')`); await until(`!!document.querySelector('#smTabs')`, 'SimPilot'); ok((await ev(`document.querySelectorAll('#smTabs button').length`)) === 7, 'SimPilot has seven tabs');
+  await click('#smTabs [data-tab="dc"]', 500); ok(await ev(`!!document.querySelector('#smD')`) && /per volt/.test(await text('#smOut')), 'DC sweep: a curve and the slope'); await shot('sim-dc');
+  await click('#smTabs [data-tab="step"]', 600); ok(await ev(`!!document.querySelector('#smS') && document.querySelectorAll('#smOut table tr').length === 4`), 'Step a part: three values side by side: ' + (await text('#smOut')).slice(0, 60).replace(/\n/g, ' '));
+  await click('#smTabs [data-tab="noise"]', 700); t = await text('#smOut'); ok(await ev(`!!document.querySelector('#smN')`) && /makes the most noise/.test(t) && /Where the noise comes from/i.test(t), 'Noise: totals, a curve and the parts that make it'); await shot('sim-noise');
+  await ev(`(() => { const c = document.querySelector('#smN'), r = c.getBoundingClientRect(); c.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width / 2, clientY: r.top + 40, bubbles: true })); })()`); await sleep(200);
+  ok(/Hz: /.test(await text('#smN + .pl-read')), 'the cursor reads the curves: ' + (await text('#smN + .pl-read')).slice(0, 80));
+  await ev(`(() => { const c = document.querySelector('#smN'), r = c.getBoundingClientRect(); c.dispatchEvent(new MouseEvent('click', { clientX: r.left + r.width / 3, clientY: r.top + 40, bubbles: true })); c.dispatchEvent(new PointerEvent('pointermove', { clientX: r.left + r.width * 0.7, clientY: r.top + 40, bubbles: true })); })()`); await sleep(200);
+  ok(/from the mark at/.test(await text('#smN + .pl-read')), 'a mark gives the difference between two points');
+  // IP manager
+  await ev(`Pilots.open('ip')`); await until(`!!document.querySelector('[data-save-block="amp"]')`, 'the IP manager with the block of this PC'); ok(/library is empty/.test(await text('#ipList')), 'IP manager: an empty library and a block to save');
+  await click('[data-save-block="amp"]', 300); await until(`!!document.querySelector('[data-ip="amp"]')`, 'the saved block'); t = await text('[data-ip="amp"]'); ok(/analog · IHP 130 nm · 80 × 40 µm/.test(t) && /✓ clean/.test(t) && /2 pins: inp, out/.test(t), 'the block is in the library with its facts'); await shot('ip');
+  await setv('[data-ip="amp"] [data-notes]', 'for the ECG chip'); await sleep(300); await click('[data-ip="amp"] [data-act="use"]', 600);
+  ok(await ev(`Model.S.pilots.chip.blocks.some(b => b.name === 'amp' && b.ip === 'v1' && b.lib) && /module amp \\(inout wire inp, output wire out\\)/.test(Model.S.pilots.chip.files['amp_block.v'])`), 'Use in this chip puts the block and its empty module into the chip: ' + (await text('[data-ip="amp"] [data-msg]')).slice(0, 70));
+  await ev(`document.querySelector('#ipFind').value = 'ecg'; document.querySelector('#ipFind').dispatchEvent(new Event('input', { bubbles: true }))`); await sleep(300); await ev(`Pilots.open('ip')`); await until(`!!document.querySelector('[data-ip="amp"]')`, 'the library again'); ok((await ev(`document.querySelector('[data-ip="amp"] [data-notes]').value`)) === 'for the ECG chip', 'notes are kept');
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 800, deviceScaleFactor: 1, mobile: true }); await sleep(300); for (const id of ['panel', 'flex', 'sensor', 'ip']) { await ev(`Pilots.open('${id}')`); await sleep(400); ok(await ev(`document.documentElement.scrollWidth <= 392`), id + ' fits a phone'); }
+  ok(!errors.length, 'no script errors ' + errors.slice(0, 2).join(' | '));
+  // the same through the MCP server
+  const mp = port + 1000, env = Object.assign({}, process.env, { CP_DATA_DIR: path.join(tmp, 'data'), CP_PASSWORD: '', CP_URL: url, CP_PROJECT: '' }), M = 'http://127.0.0.1:' + mp; kids.push(spawn('node', ['mcp/circuitpilot-mcp.mjs', '--http', String(mp)], { cwd: root, env, stdio: 'ignore' }));
+  let pw = ''; try { pw = fs.readFileSync(path.join(root, 'access-password.txt'), 'utf8').trim(); } catch (e) { } const auth = pw ? { authorization: 'Bearer ' + pw } : {};
+  for (let i = 0; i < 80; i++) { try { if ((await fetch(M + '/tools', { headers: auth })).ok) break; } catch (e) { } await sleep(250); }
+  const call = async (name, input = {}) => { const r = await fetch(M + '/tools/' + name, { method: 'POST', headers: Object.assign({ 'content-type': 'application/json' }, auth), body: JSON.stringify(input) }), x = await r.text(); try { const j = JSON.parse(x); return j.result !== undefined ? j.result : j; } catch (e) { return x; } };
+  let r = await call('sensor_front_end', { sensor: 'ecg', bits: 16 }); ok(Math.round(r.gain) === 264 && r.amplifier === 'OPA333' && r.parts.length > 5 && r.chip_targets.noise_uv.max === 4, 'MCP: sensor_front_end: ' + JSON.stringify(r).slice(0, 120));
+  r = await call('sensor_front_end', { sensor: 'nope' }); ok(/one of ecg/.test(JSON.stringify(r)), 'MCP: an unknown sensor is refused');
+  await call('create_project', { name: 'MCP new tools' }); await call('add_components', { components: [{ ref: 'R1', type: 'resistor', value: '10k', footprint: '0603' }, { ref: 'R2', type: 'resistor', value: '10k', footprint: '0603' }] }); await call('connect', { connections: [{ net: 'A', pins: ['R1.1'] }, { net: 'B', pins: ['R1.2', 'R2.1'] }, { net: 'GND', pins: ['R2.2'] }] });
+  let g2 = await call('generate_pcb', { board_width: 30, board_height: 20 }); for (let k = 0; k < 60 && g2.job_id && !g2.done && (g2.status || g2.state || 'running') === 'running'; k++) { await sleep(1000); g2 = await call('job_status', { job_id: g2.job_id }); }
+  r = await call('panel_plan', { max_w: 100, max_h: 100, method: 'vcut', rails: 'none', qty: 100, compare: true }); ok(r.boards_per_panel === 15 && r.panel_mm.join() === '90,100' && /Columns:\s+3/.test(r.order_settings) && r.other_sizes.length >= 5 && r.cost.panels === 7, 'MCP: panel_plan: ' + JSON.stringify(r).slice(0, 140));
+  await call('set_flex', { flex: true }); r = await call('flex_check', { bends: [{ name: 'B1', axis: 'x', pos: 15, radius: 0.3, angle: 90 }], save: true }); ok(r.flex === true && r.min_radius_mm.bent_once > 0.5 && r.findings.some(f => f.level === 'bad' && /too tight/.test(f.text)), 'MCP: flex_check: ' + JSON.stringify(r).slice(0, 160));
+  r = await call('flex_check', {}); ok(r.findings.some(f => /B1/.test(f.text)), 'MCP: the saved bends are checked again');
+  r = await call('chip_ip', { action: 'list' }); ok(r.blocks.length === 1 && r.blocks[0].name === 'amp' && r.blocks[0].notes === 'for the ECG chip', 'MCP: chip_ip list: ' + JSON.stringify(r).slice(0, 140));
+  r = await call('chip_ip', { action: 'use', name: 'amp', version: 'v1' }); const st = await call('chip_get_design'); ok(/amp v1/.test(r.used || '') && JSON.stringify(st).includes('amp_block.v'), 'MCP: chip_ip use puts the block into the chip: ' + JSON.stringify(r).slice(0, 120));
+  r = await call('chip_ip', { action: 'note', name: 'amp', version: 'v1', notes: 'checked', tags: ['x'] }); ok(r.notes === 'checked' && r.tags.join() === 'x', 'MCP: chip_ip note');
+} catch (e) { failed++; console.log('  FAIL ' + e.message); }
+finally { try { ws.close(); } catch (e) { } for (const k of kids) { try { k.kill(); } catch (e) { } } await sleep(500); try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { } }
+console.log(`${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

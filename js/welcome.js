@@ -8,6 +8,13 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.24.2', date: '2026-12-24', items: [
+      '∿ SimPilot works more like LTspice: three new tabs. DC sweep runs the input or a supply from one voltage to another. Step a part shows the response for several values of one resistor or capacitor side by side. Noise gives the noise at the output and at the input, and which part causes it. Move the mouse over any curve to read it; click to set a mark and read the difference.',
+      '🩺 SensorPilot (new tool): pick a sensor (ECG electrodes, photodiode, microphone, thermistor, bridge) and the signal you need. It works out the gain, the filters, the noise, the part values and an amplifier that fits. It can hand the result to the copilot to draw, or to ChipPilot as targets. How to use: Tools → SensorPilot.',
+      '▥ PanelPilot (new tool): how many copies of your board fit on one panel, with V-cuts or break-off tabs and edge rails, the price per board, and the settings for the fab. How to use: Tools → PanelPilot.',
+      '〰 FlexPilot (new tool): makes the board a flex board, puts stiffeners under connectors and checks every bend: radius, vias, parts and tracks in the bent area. A side view shows the folded shape. How to use: Tools → FlexPilot.',
+      '🗄 IP manager (new tool): your finished chip blocks as a private library on your PC, with versions, files, check results and notes. Use a block in the next chip with one click. How to use: Tools → IP manager.',
+    ]},
     { v: '2026.12.24', date: '2026-12-24', items: [
       '▣ ChipPilot has a tour: 22 short stops show everything it can do, first the logic, then the analog side. How to use: Tools → ChipPilot → ▶ Tour.',
       '▣ ChipPilot, check the finished gates: Run on the gates repeats your testbench on the gates of the last build. Prove gates = Verilog is a proof, without a testbench, that the gates do the same as your Verilog. Both work on all three open processes.',

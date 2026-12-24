@@ -1241,7 +1241,7 @@ def runs():
         except ValueError:
             continue
         if m:
-            out.append({"id": n, "name": m.get("name") or m.get("top"), "top": m.get("top"), "pdk": m.get("pdk"), "to": m.get("to") or "",
+            out.append({"id": n, "name": m.get("name") or m.get("top"), "top": m.get("top"), "pdk": m.get("pdk"), "to": m.get("to") or "", "full": bool(m.get("full")),
                         "state": _job_state(n), "started": m.get("started")})
     return {"runs": out}
 
@@ -3277,6 +3277,7 @@ def layout(b):
             res["drc"] = {"ran": bool(rep) or "No DRC violations" in dlog, "count": sum(r["count"] for r in rules), "rules": rules, "density_checked": False}
             if not res["drc"]["ran"]:
                 res["drc"]["log"] = _plain(dlog)[-800:]
+        res["process"] = proc["id"]
         res["checked"] = {"drc": tool["drc"] if drc else "", "lvs": tool["lvs"]}
         res["clean"] = bool(tool["lvs"] and lvs["match"] and (b.get("drc") is False or (drc and res["drc"]["ran"] and res["drc"]["count"] == 0)))
         res["wires"] = {"ok": False, "why": "this process has no wire values in its profile (layout.wires)"}
@@ -3577,6 +3578,181 @@ def blocks(b=None):
     return {"blocks": out}
 
 
+# ---------- the IP library: finished blocks kept with their versions, on this PC only ----------
+# DATA/chip/ip/<name>/<version>/ holds the files of one version and meta.json. Nothing here is uploaded.
+IP = os.path.join(DATA, "chip", "ip")
+IP_NAME, IP_VER = r"[A-Za-z_]\w{0,40}", r"v\d{1,4}"
+IP_FILES = (".gds", ".lef", ".lib", ".cdl", ".sp", "_wires.sp", "_extracted.cir", ".png", ".v")
+
+
+def _ip_meta(name, ver):
+    try:
+        return json.loads(_read(os.path.join(IP, name, ver, "meta.json"), "") or "")
+    except ValueError:
+        return None
+
+
+def _ip_hash(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return ""
+    return h.hexdigest()[:16]
+
+
+def ip_list(b=None):
+    """the library: {items: [{name, versions: [meta, newest first]}], folder}"""
+    out = []
+    for n in sorted(os.listdir(IP)) if os.path.isdir(IP) else []:
+        if not re.fullmatch(IP_NAME, n):
+            continue
+        vs = [m for v in sorted(os.listdir(os.path.join(IP, n)), key=lambda x: -int(x[1:]) if re.fullmatch(IP_VER, x) else 0) if re.fullmatch(IP_VER, v) for m in [_ip_meta(n, v)] if m]
+        if vs:
+            out.append({"name": n, "versions": vs})
+    return {"items": out, "folder": IP}
+
+
+def ip_save(b):
+    """keep a finished block as a new version: {block} an analog block with a layout, or {id} a core-block build with a LEF.
+    Optional: notes, tags, process, stub (the empty Verilog module of a digital block), results (figures to keep with it)."""
+    files, meta = {}, {}
+    if b.get("block"):
+        name = str(b["block"])
+        d = os.path.join(BLOCKS, name)
+        if not re.fullmatch(r"[a-z_]\w{0,40}", name) or not os.path.isfile(os.path.join(d, name + ".gds")):
+            raise ValueError("this block has no layout yet: make the layout first")
+        try:
+            r = json.loads(_read(os.path.join(d, "result.json"), "") or "{}")
+        except ValueError:
+            r = {}
+        for ext in IP_FILES:
+            if os.path.isfile(os.path.join(d, name + ext)):
+                files[name + ext] = os.path.join(d, name + ext)
+        meta = {"kind": "analog", "process": r.get("process") or str(b.get("process") or ""), "width": r.get("width"), "height": r.get("height"), "clean": bool(r.get("clean")), "pins": r.get("pins") or [], "digital": r.get("digital") or {},
+                "devices": r.get("devices"), "checks": _checks(name)}
+    else:
+        jid = str(b.get("id") or "")
+        m = _meta(jid) if os.path.isdir(_dir(jid)) else {}
+        if not m or _job_state(jid) != "done":
+            raise ValueError("save a build that has finished")
+        if m.get("full"):
+            raise ValueError("a full chip with pads is not a block for another chip: build the core block")
+        name = str(m.get("top") or "")
+        lef, gds = _find(jid, "lef"), _find(jid, "gds")
+        if not re.fullmatch(IP_NAME, name) or not lef or not gds:
+            raise ValueError("this build has no LEF and GDS: build to the end first")
+        files = {name + ".gds": gds, name + ".lef": lef}
+        fin = os.path.join(_dir(jid), "runs", "run", "final", "lib")
+        libs = sorted(os.path.join(base, n) for base, _d, ns in os.walk(fin) for n in ns if n.endswith(".lib"))
+        lib = next((f for f in libs if re.search(r"nom_t", f)), libs[0] if libs else "")
+        if lib:
+            files[name + ".lib"] = lib
+        nl = _find(jid, "netlist")
+        if nl:
+            files[name + ".nl.v"] = nl
+        mt, lt = _metrics(jid), _read(lef, "") or ""
+        size = re.search(r"SIZE\s+([\d.]+)\s+BY\s+([\d.]+)", lt)
+        errs = [mt.get(k) for k in ("magic__drc_error__count", "klayout__drc_error__count", "design__lvs_error__count", "route__drc_errors") if mt.get(k) is not None]
+        meta = {"kind": "digital", "process": m.get("pdk") or "", "width": float(size.group(1)) if size else None, "height": float(size.group(2)) if size else None, "clean": bool(errs) and not any(errs),
+                "pins": [p for p in re.findall(r"^\s*PIN\s+(\S+)", lt, re.M) if not re.fullmatch(r"(?i)v(dd|ss|pwr|gnd|cc)\w*", p)], "digital": {}, "cells": mt.get("design__instance__count"), "clock_ns": m.get("period"), "scan": bool(m.get("scan")), "build": jid}
+    stub = str(b.get("stub") or "")
+    if stub and len(stub) < 100_000 and re.search(r"\bmodule\s+" + re.escape(name) + r"\b", stub):
+        files[name + ".v"] = stub.encode()
+    old = [v for v in (os.listdir(os.path.join(IP, name)) if os.path.isdir(os.path.join(IP, name)) else []) if re.fullmatch(IP_VER, v)]
+    key = _ip_hash(files[name + ".gds"])
+    same = next((v for v in old if (_ip_meta(name, v) or {}).get("gds_hash") == key), "")
+    if same and not b.get("again"):
+        raise ValueError(f"this layout is already in the library as {name} {same}")
+    ver = "v%d" % (max([int(v[1:]) for v in old] or [0]) + 1)
+    d = os.path.join(IP, name, ver)
+    os.makedirs(d)
+    for n, src in files.items():
+        if isinstance(src, bytes):
+            with open(os.path.join(d, n), "wb") as fh:
+                fh.write(src)
+        else:
+            shutil.copyfile(src, os.path.join(d, n))
+    res = b.get("results") if isinstance(b.get("results"), dict) else {}
+    meta.update(name=name, version=ver, saved=time.strftime("%Y-%m-%d %H:%M"), notes=str(b.get("notes") or "")[:2000], tags=[str(t)[:30] for t in (b.get("tags") or [])][:12], files=sorted(files), gds_hash=key,
+                results={str(k)[:40]: v for k, v in list(res.items())[:60] if isinstance(v, (int, float, str, bool))})
+    with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as fh:
+        json.dump(meta, fh, indent=1)
+    return meta
+
+
+def _ip_at(b):
+    name, ver = str(b.get("name") or ""), str(b.get("version") or "")
+    if not re.fullmatch(IP_NAME, name) or not re.fullmatch(IP_VER, ver) or not _ip_meta(name, ver):
+        raise ValueError("there is no such block version in the library")
+    return name, ver, os.path.join(IP, name, ver)
+
+
+def ip_use(b):
+    """bring a version back as the working block of this PC, so a chip can use it: -> {block, pins, digital, stub, ...}.
+    A working layout that is in no version is not written over without replace: true."""
+    name, ver, d = _ip_at(b)
+    m = _ip_meta(name, ver)
+    w = os.path.join(BLOCKS, name)
+    cur = _ip_hash(os.path.join(w, name + ".gds")) if os.path.isfile(os.path.join(w, name + ".gds")) else ""
+    known = {(_ip_meta(name, v) or {}).get("gds_hash") for v in os.listdir(os.path.join(IP, name)) if re.fullmatch(IP_VER, v)}
+    if cur and cur not in known and not b.get("replace"):
+        raise ValueError(f"the block {name} on this PC has a layout that is not in the library. Save it first, or it would be lost.")
+    if cur != m.get("gds_hash"):
+        os.makedirs(w, exist_ok=True)
+        for n in m.get("files") or []:
+            if os.path.isfile(os.path.join(d, n)) and re.fullmatch(r"[\w.-]+", n):
+                shutil.copyfile(os.path.join(d, n), os.path.join(w, n))
+        if m.get("kind") == "analog":           # what the rest of the tool reads about a working block
+            with open(os.path.join(w, "result.json"), "w", encoding="utf-8") as fh:
+                json.dump({"ok": True, "name": name, "width": m.get("width"), "height": m.get("height"), "clean": m.get("clean"), "pins": m.get("pins"), "digital": m.get("digital"), "process": m.get("process"), "devices": m.get("devices"),
+                           "block": {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef", "spice": f"/blocks/{name}/{name}.cdl", "lib": f"/blocks/{name}/{name}.lib"}, "from_library": ver}, fh)
+    has = lambda ext: os.path.isfile(os.path.join(w, name + ext))
+    blk = {"name": name, "gds": f"/blocks/{name}/{name}.gds", "lef": f"/blocks/{name}/{name}.lef"}
+    if has(".cdl"):
+        blk["spice"] = f"/blocks/{name}/{name}.cdl"
+    if has(".lib"):
+        blk["lib"] = f"/blocks/{name}/{name}.lib"
+    return dict(m, block=blk, stub=_read(os.path.join(d, name + ".v"), "") or "")
+
+
+def ip_note(b):
+    name, ver, d = _ip_at(b)
+    m = _ip_meta(name, ver)
+    if "notes" in b:
+        m["notes"] = str(b.get("notes") or "")[:2000]
+    if "tags" in b:
+        m["tags"] = [str(t)[:30] for t in (b.get("tags") or [])][:12]
+    with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as fh:
+        json.dump(m, fh, indent=1)
+    return m
+
+
+def ip_remove(b):
+    name, ver, d = _ip_at(b)
+    shutil.rmtree(d)
+    if not os.listdir(os.path.join(IP, name)):
+        os.rmdir(os.path.join(IP, name))
+    return {"removed": f"{name} {ver}"}
+
+
+def ip_export(b):
+    """one version as a zip: {name, b64, files}"""
+    import io
+    import zipfile
+    name, ver, d = _ip_at(b)
+    buf = io.BytesIO()
+    names = sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n)))
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as z:
+        for n in names:
+            z.write(os.path.join(d, n), f"{name}-{ver}/{n}")
+    if buf.tell() > MAX_FILE:
+        raise ValueError("the files are too large to send")
+    return {"name": f"{name}-{ver}.zip", "b64": base64.b64encode(buf.getvalue()).decode(), "size": buf.tell(), "files": names}
+
+
 # The files of SkyWater and GlobalFoundries come from the same place the digital flow takes them from, once, when the process is
 # chosen (some 1.6 GB on disk each). The versions are the ones LibreLane 3.0.17 uses. IHP comes with the analog set-up.
 PDK_FILES = {"sky130A": ("sky130", "8afc8346a57fe1ab7934ba5a6056ea8b43078e71"), "gf180mcuD": ("gf180mcu", "54435919abffb937387ec956209f9cf5fd2dfbee")}
@@ -3621,6 +3797,8 @@ def api(op, body=None):
         return virtuoso(b)
     if op == "export_all":
         return export_all(b)
+    if op in ("ip_list", "ip_save", "ip_use", "ip_note", "ip_remove", "ip_export"):
+        return {"ip_list": ip_list, "ip_save": ip_save, "ip_use": ip_use, "ip_note": ip_note, "ip_remove": ip_remove, "ip_export": ip_export}[op](b)
     if op == "layout_file":
         return layout_file(b)
     if op == "blocks":

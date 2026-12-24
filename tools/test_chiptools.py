@@ -721,6 +721,37 @@ refuses(lambda: c.gate_files({"id": jid, "wrapper": "module x; endmodule"}, {}, 
 # wires: one resistance for every step between the metals, where the process gives them
 ok(c.cproc.get(c.DATA, "sky130A")["layout"]["wires"]["vias"] == [1.6, 2.0, 0.5, 0.5] and "names" in c.cproc.get(c.DATA, "gf180mcuD")["layout"]["wires"], "SkyWater and GlobalFoundries have their wire values")
 
+# ----- the IP library -----
+put(os.path.join(c.BLOCKS, "amp", "amp.lib"), "library")
+m1 = c.api("ip_save", {"block": "amp", "process": "ihp-sg13g2", "notes": "first", "tags": ["ecg"], "results": {"Gain": 40.1, "bad": [1]}})
+ok(m1["version"] == "v1" and m1["kind"] == "analog" and m1["clean"] and m1["pins"] == ["inp", "out"] and m1["process"] == "ihp-sg13g2" and "amp.gds" in m1["files"] and "amp.lib" in m1["files"] and m1["results"] == {"Gain": 40.1}, "a block is kept as version 1: " + str(m1["files"]))
+refuses(lambda: c.api("ip_save", {"block": "amp"}), "already in the library as amp v1", "the same layout twice")
+put(os.path.join(c.BLOCKS, "amp", "amp.gds"), "AG2")
+m2 = c.api("ip_save", {"block": "amp"})
+L = c.api("ip_list")
+ok(m2["version"] == "v2" and [v["version"] for v in L["items"][0]["versions"]] == ["v2", "v1"] and L["items"][0]["name"] == "amp", "a changed layout becomes version 2, newest first")
+put(os.path.join(c.BLOCKS, "amp", "amp.gds"), "unsaved work")
+refuses(lambda: c.api("ip_use", {"name": "amp", "version": "v1"}), "would be lost", "a working layout that is in no version is not written over")
+u = c.api("ip_use", {"name": "amp", "version": "v1", "replace": True})
+ok(open(os.path.join(c.BLOCKS, "amp", "amp.gds")).read() == "AG" and u["block"]["gds"] == "/blocks/amp/amp.gds" and u["block"]["lib"] == "/blocks/amp/amp.lib" and u["version"] == "v1", "version 1 is brought back as the working block")
+ok(json.load(open(os.path.join(c.BLOCKS, "amp", "result.json")))["from_library"] == "v1" and c.api("blocks")["blocks"][0]["name"] == "amp", "and the tool sees it as a finished block")
+ok(c.api("ip_use", {"name": "amp", "version": "v2"})["version"] == "v2" and open(os.path.join(c.BLOCKS, "amp", "amp.gds")).read() == "AG2", "switching between saved versions needs no question")
+n = c.api("ip_note", {"name": "amp", "version": "v2", "notes": "taped out", "tags": ["a", "b"]})
+ok(n["notes"] == "taped out" and c.api("ip_list")["items"][0]["versions"][0]["tags"] == ["a", "b"], "notes and tags")
+z = unzip(c.api("ip_export", {"name": "amp", "version": "v1"}))
+ok(z["amp-v1/amp.gds"] == "AG" and "amp-v1/meta.json" in z, "one version as a zip")
+put(os.path.join(J, "runs", "run", "final", "lef", "cnt.lef"), "MACRO cnt\n  SIZE 50.5 BY 40 ;\n  PIN clk\n  END clk\n  PIN VDD\n  END VDD\n  PIN q\n  END q\nEND cnt\n")
+d1 = c.api("ip_save", {"id": jid, "stub": "module cnt (input clk, output q);\nendmodule\n"})
+ok(d1["kind"] == "digital" and d1["width"] == 50.5 and d1["pins"] == ["clk", "q"] and "cnt.v" in d1["files"] and "cnt.lib" in d1["files"] and d1["build"] == jid, "a core-block build is kept too: " + str(d1["files"]))
+ud = c.api("ip_use", {"name": "cnt", "version": "v1"})
+ok("module cnt" in ud["stub"] and os.path.isfile(os.path.join(c.BLOCKS, "cnt", "cnt.lef")) and "spice" not in ud["block"] and ud["block"]["lib"], "and can be used as a block of another chip")
+for bad in ({"name": "../amp", "version": "v1"}, {"name": "amp", "version": "v9"}, {"name": "amp", "version": "../v1"}):
+    refuses(lambda: c.api("ip_use", bad), "no such block version", "library entry " + str(bad))
+refuses(lambda: c.api("ip_save", {"block": "none"}), "no layout", "a block without a layout")
+ok(c.api("ip_remove", {"name": "amp", "version": "v1"})["removed"] == "amp v1" and [v["version"] for v in c.api("ip_list")["items"][0]["versions"]] == ["v2"], "a version is deleted, the others stay")
+c.api("ip_remove", {"name": "cnt", "version": "v1"})
+ok([i["name"] for i in c.api("ip_list")["items"]] == ["amp"], "a block with no version left is gone from the list")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

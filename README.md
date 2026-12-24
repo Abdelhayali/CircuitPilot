@@ -24,7 +24,11 @@ CircuitPilot is an AI-assisted schematic and PCB editor. Describe a circuit in p
 
 Six tools work on the design that is open (press **Tools** in the app). Each keeps its settings in the design.
 
-- **SimPilot**: circuit simulation. The voltage of every net, the current of every supply rail, gain and filter corners of an analog front end, and how the supplies come up. Op-amps and regulators use simple models; a SPICE netlist can be saved for ngspice or LTspice.
+- **SimPilot**: circuit simulation, with the analyses you know from LTspice. The voltage of every net, the current of every supply rail, gain and filter corners, time response, a DC sweep, one part stepped through several values, and noise with the parts that cause it. Cursors read any curve. Op-amps and regulators use simple models; a SPICE netlist can be saved for ngspice or LTspice.
+- **SensorPilot**: from a sensor to its front end. Pick ECG electrodes, a photodiode, a microphone, a thermistor or a bridge and say what signal you need: it works out the gain, the filters, the noise, the part values and an amplifier that fits.
+- **PanelPilot**: many copies of the board on one production panel, with V-cuts or break-off tabs and edge rails, the price per board, and the settings to give the fab.
+- **FlexPilot**: flexible boards. Stiffeners under connectors, and a check of every bend: radius, vias, parts and tracks in the bent area, with the folded shape from the side.
+- **IP manager**: your finished chip blocks as a private library on your PC, with versions, files and check results, ready for the next chip.
 - **PowerPilot**: battery life from the parts and the share of time asleep, sampling and transmitting, with the changes that would help most. It can also read a USB current meter.
 - **CostPilot**: cost per unit at 10, 100 and 1000 pieces across parts, board, assembly, case and battery, and which lines drive the cost. Board and assembly figures are estimates.
 - **AppPilot**: a phone or web app for your device under your own name, with live plots, recording and firmware update over BLE.

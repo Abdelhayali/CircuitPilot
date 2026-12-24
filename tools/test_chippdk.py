@@ -109,6 +109,42 @@ os.rename(os.path.join(kit, "cells", "gds_moved"), os.path.join(kit, "cells", "g
 ok(T.api("pdk_remove", {"name": "demo65b"})["ok"] and os.path.isdir(os.path.join(kit, "cells", "lib")) and [m["id"] for m in T.api("pdk_list")["items"]] == ["demo65"], "removing forgets the settings and leaves the kit alone")
 refuses(lambda: T.api("pdk_remove", {"name": "../x"}), "no imported process", "remove takes a plain name only")
 
+# the pad ring of a full chip: IO cells, a separate bond pad cell, a ready seal ring
+io, bond, seal = P.scan([os.path.join(kit, "io")]), P.scan([os.path.join(kit, "bond")]), os.path.join(kit, "seal", "dk_seal_800.gds")
+q = P.plan_pads(io, s, {"seal_size": [800, 800]}, bond, seal)
+p = q["pads"]
+ok(q["ok"] and p["roles"] == {"in": "dk_io_in", "out": "dk_io_out", "analog": "dk_io_ana", "vdd": "dk_io_vdd", "vss": "dk_io_vss", "iovdd": "dk_io_vddio", "iovss": "dk_io_vssio"}, "the IO cells by role: " + json.dumps(p.get("roles")) + str(q["problems"]))
+ok(p["pin"] == {"pad": "PAD", "toCore": "C", "fromCore": "I", "analog": "AIO"}, "the pins: to the bond pad, to and from the core: " + json.dumps(p["pin"]))
+ok(p["ties"] == {"in": {"PE": 0}, "out": {"OEN": 0, "DS": 0}} and any("control pins" in n for n in q["notes"]), "control pins are tied to 0 and the user is told to check them")
+ok(p["power"] == [["VDDPST", "IOVDD"], ["VSSPST", "IOVSS"], ["VDD", "VDD"], ["VSS", "VSS"]] and p["lacks"] == {"vdd": ["VDDPST"]} and p["nets"] == ["IOVDD", "IOVSS", "VDD", "VSS"], "supply pins to the nets of the ring; a pad without one pin")
+ok(p["corner"] == "dk_io_corner" and p["fillers"] == ["dk_io_fill10", "dk_io_fill1"] and p["site"] == "dk_iosite" and p["corner_site"] == "dk_corsite" and p["w"] == 60 and p["h"] == 120 and not p["fake_sites"], "corner, fillers (widest first), sites, size")
+ok(p["bond"]["name"] == "dk_bond_50" and p["bond"]["offset"] == [5.0, -50.0] and p["edge"] == 100 and p["seal_size"] == [800, 800], "the bond pad cell: in the middle, just outside; the edge distance; the seal ring size")
+ok(list(p["libs"]) == list(s["lib"]) and all("dk_io_" in v[0] for v in p["libs"].values()), "the IO timing libraries follow the corners of the standard cells")
+ok(p["stubs"]["dk_io_out"] == ["I OEN DS", "", "PAD", "VDD VSS VDDPST VSSPST"] and "dk_io_corner" in p["stubs"], "the pad cells as black boxes: " + json.dumps(p["stubs"]["dk_io_out"]))
+q2 = P.plan_pads(io, s, {"ties": {"out": {"OEN": 0, "DS": 1}}, "in": "dk_io_ana", "edge": 77, "bond_offset": [1, 2]}, bond, "")
+ok(q2["pads"]["ties"]["out"] == {"OEN": 0, "DS": 1} and q2["pads"]["roles"]["in"] == "dk_io_ana" and q2["pads"]["edge"] == 77 and q2["pads"]["bond"]["offset"] == [1.0, 2.0] and any("without a seal ring" in n for n in q2["notes"]), "every guess can be overridden; no seal ring is said")
+ok(not P.plan_pads(P.scan([os.path.join(kit, "cells", "lef")]), s)["ok"], "standard cells are not taken for IO cells")
+root = P.write(T.DATA, "demo65c", s, p)
+meta = json.load(open(os.path.join(root, "import.json")))
+c = meta["chip"]["config"]
+ok(c["PAD_SITE_NAME"] == "dk_iosite" and c["PAD_CORNER"] == ["dk_io_corner"] and c["PAD_BONDPAD_NAME"] == "dk_bond_50" and c["PAD_BONDPAD_OFFSETS"]["dk_io_in"] == [5.0, -50.0] and c["PAD_EDGE_SPACING"] == 100
+   and all(x.startswith("/kit") for x in c["PAD_LEFS"] + c["PAD_GDS"] + c["EXTRA_GDS"] + c["EXTRA_LEFS"]) and c["KLAYOUT_SEALRING_SCRIPT"] == "dir::ip/sealring.py", "the pad settings of the build point into the mounted kit")
+ok("/kit" in meta["chip"]["seal"] and "must be the same size" in meta["chip"]["seal"] and "KLayout.Density" in meta["chip"]["skip"] and "KLayout.SealRing" not in meta["chip"]["skip"] and len(meta["mounts"]) == 9, "the seal ring script; the checks without decks are left out; the IO folders are mounted")
+pp = P.page_pads(P.load(T.DATA)["demo65c"])
+ok(pp["in"] == "dk_io_in" and pp["fixedDie"] == [800, 800] and pp["bond"] == "dk_bond_50" and pp["power"][0] == ["VDDPST", "IOVDD"] and not pp["bondOnCell"], "what the page's chip generator gets")
+pub = P.public(P.load(T.DATA)["demo65c"])
+ok(pub["chip"] and pub["seal"] and pub["bond"] and not any(isinstance(v, str) and "dk_" in v for v in pub.values()), "the list says a full chip is possible, without names")
+own = T._own({"own": {"imported": "demo65c"}})
+chipb = {"verilog": "module chip_top(); endmodule", "pads": {k: ["pad_a"] for k in ("south", "east", "north", "west")}, "die": [800, 800], "core": [250, 250, 550, 550]}
+cfg = next(x for x in T._config({"top": "t", "clock": "", "period": 10, "own": {"imported": "demo65c"}, "chip": chipb}, ["t.v"]) if isinstance(x, dict))
+ok(cfg["meta"]["flow"] == "Chip" and cfg["meta"]["substituting_steps"]["KLayout.DRC"] is None and "Magic.WriteLEF" not in cfg["meta"]["substituting_steps"] and cfg["PAD_SOUTH"] == ["pad_a"] and cfg["PAD_BONDPAD_NAME"] == "dk_bond_50"
+   and cfg["DIE_AREA"] == [0, 0, 800, 800] and "MAGIC_EXT_UNIQUE" not in cfg, "a full-chip build on the added process: the chip flow with the pad settings")
+refuses(lambda: T._config({"top": "t", "period": 10, "own": {"imported": "demo65"}, "chip": chipb}, ["t.v"]), "without its IO pads", "a process added without IO pads cannot build a full chip")
+r = T.api("pdk_scan", {"folders": [os.path.join(kit, "cells")], "choices": {"tech_lef": six}, "pad_folders": [os.path.join(kit, "io")], "bond_folders": [os.path.join(kit, "bond")], "seal": seal, "pad_choices": {"seal_size": [800, 800]}})
+ok(r["pads"]["ok"] and r["pads"]["found"] == {"libs": 3, "cell_lefs": 1, "gds": 1} and r["pads"]["pads"]["roles"]["out"] == "dk_io_out", "pdk_scan with the IO library")
+ok(T.api("pdk_pads", {"name": "demo65c"})["pads"]["out"] == "dk_io_out" and T.api("pdk_pads", {"name": "demo65"})["pads"] is None, "pdk_pads: for the page of this PC")
+T.api("pdk_remove", {"name": "demo65c"})
+
 # the analog side
 m = T.api("pdk_models", {"file": os.path.join(kit, "models", "dk_models.l")})
 ok(m["sections"][:3] == ["tt", "ss", "ff"] and {"nch_dk": "nmos", "pch_dk": "pmos", "rpoly_dk": "res"}.items() <= {d["name"]: d["type"] for d in m["devices"]}.items() and not m["spectre"], "the model library: corner sections and devices")

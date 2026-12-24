@@ -31,7 +31,15 @@ those files where they are and sets the process up. You do not write a settings 
 4. Press **Read the files**. You see what was found and what was worked out: the number of cells, the metal layers, the
    corners, the supply, the row height. Choose the technology LEF if there are several, and set the distance between well
    taps your design rules ask for. Then **Add this process**.
-5. **Device models** (optional, for the analog side). Give the model library in HSPICE format, the file with the corner
+5. **IO pads, bond pad, seal ring** (optional, for a full chip). Give the folders of the IO library (LEF, GDS, timing
+   libraries), the folder of the bond pad cell if it is a cell of its own, and the ready seal ring GDS. Press **Read the
+   files** again. ChipPilot sorts the IO cells into their jobs (input, output, analog, core supply and ground, IO supply
+   and ground) and fills in the pins. **Check every choice against your IO library's documents**, above all:
+   - the control pins of the pads (enable, pull, drive strength). They are tied to 0 until you set them, as `OEN=0 PE=0`;
+   - the bond pad offset, if your library does not put the bond pad in the middle, just outside the IO cell;
+   - the distance from the die edge to the IO cells: it must leave room for the bond pad and the seal ring.
+   The seal ring GDS is placed as it is, so the chip is made exactly its size (a square one).
+6. **Device models** (optional, for the analog side). Give the model library in HSPICE format, the file with the corner
    sections. Press **Read the models**, choose the section of each corner, tick the devices to use, and give the Calibre
    rule files if you have them. **Save the analog setup** makes the process show in the Analog tab under the same name.
 
@@ -46,11 +54,12 @@ not to use, cells without a layout, scan and clock-gating cells are left out.
 | Layout file (GDS) | written when the kit has the cell GDS and a layer map |
 | DRC and LVS | **not run here**: the foundry's sign-off decks are not in the open tools' formats. Run Calibre on the result (ChipPilot writes the Calibre and Cadence files). |
 | Wire delays | from the resistance and capacitance in the technology LEF, if it has them. There is no sign-off extraction: check timing with yours. |
-| Full chip with IO pads, bond pads and seal ring | not yet: a process added this way builds a **core block** |
+| Full chip with IO pads, bond pads and seal ring | works when the IO library is given (step 5). No metal fill, no density or antenna deck: these are the foundry's. |
 
 Proof that the method is right: the cell files of two open processes (IHP 130 nm and SkyWater 130 nm) were given to it as
 if they were a foundry kit. Without any of their ready-made settings it built a design on each, and both layouts pass the
-real design rules of their process with no error. It has **not** been run on a commercial kit: that needs your files.
+real design rules of their process with no error. The IO cells of IHP, a bond pad cell and a ready seal ring were given the
+same way, and a full chip with 12 pads was built. It has **not** been run on a commercial kit: that needs your files.
 
 **What stays on your PC.** The kit is not copied: its folders are mounted read-only into the tool container during a
 build. The settings folder (`<data folder>/chip/pdks/<name>/`) holds cell and layer names and a few sizes. The process list

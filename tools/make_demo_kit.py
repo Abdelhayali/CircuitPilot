@@ -101,6 +101,30 @@ R1 p n 'l/w*300'
 """
 
 
+PADS = [  # name, class, width, signal pins {name: direction}
+    ("dk_io_in", "PAD INPUT", 60, {"PAD": "INOUT", "C": "OUTPUT", "PE": "INPUT"}), ("dk_io_out", "PAD OUTPUT", 60, {"PAD": "INOUT", "I": "INPUT", "OEN": "INPUT", "DS": "INPUT"}),
+    ("dk_io_ana", "PAD INOUT", 60, {"PAD": "INOUT", "AIO": "INOUT"}), ("dk_io_vdd", "PAD POWER", 60, {}), ("dk_io_vss", "PAD POWER", 60, {}),
+    ("dk_io_vddio", "PAD POWER", 60, {}), ("dk_io_vssio", "PAD POWER", 60, {}), ("dk_io_fill10", "PAD SPACER", 10, {}), ("dk_io_fill1", "PAD SPACER", 1, {}),
+    ("dk_io_corner", "ENDCAP BOTTOMLEFT", 120, {})]
+
+
+def pad_lef():
+    t = "VERSION 5.8 ;\n\nSITE dk_iosite\n  CLASS PAD ;\n  SIZE 1 BY 120 ;\nEND dk_iosite\n\nSITE dk_corsite\n  CLASS PAD ;\n  SIZE 120 BY 120 ;\nEND dk_corsite\n\n"
+    for n, cls, w, pins in PADS:
+        t += f"MACRO {n}\n  CLASS {cls} ;\n  ORIGIN 0 0 ;\n  SIZE {w} BY 120 ;\n  SITE {'dk_corsite' if 'corner' in n else 'dk_iosite'} ;\n"
+        for p, use in (("VDD", "POWER"), ("VSS", "GROUND"), ("VDDPST", "POWER"), ("VSSPST", "GROUND")):
+            if n == "dk_io_vdd" and p == "VDDPST":
+                continue
+            t += f"  PIN {p}\n    DIRECTION INOUT ;\n    USE {use} ;\n    PORT\n      LAYER M3 ;\n        RECT 0 10 {w} 20 ;\n    END\n  END {p}\n"
+        for p, d in pins.items():
+            t += f"  PIN {p}\n    DIRECTION {d} ;\n    USE SIGNAL ;\n    PORT\n      LAYER M2 ;\n        RECT 1 110 2 120 ;\n    END\n  END {p}\n"
+        t += f"END {n}\n\n"
+    return t + "END LIBRARY\n"
+
+
+BOND_LEF = "VERSION 5.8 ;\nMACRO dk_bond_50\n  CLASS COVER BUMP ;\n  ORIGIN 0 0 ;\n  SIZE 50 BY 50 ;\n  PIN PAD\n    DIRECTION INOUT ;\n    PORT\n      LAYER M6 ;\n        RECT 0 0 50 50 ;\n    END\n  END PAD\nEND dk_bond_50\nEND LIBRARY\n"
+
+
 def make(root):
     def put(rel, text, mode="w"):
         p = os.path.join(root, rel)
@@ -116,6 +140,13 @@ def make(root):
     put("cells/map/dk_streamout.map", "# layer purpose gds datatype\n" + "".join(f"M{i} NET,SPNET,PIN,LEFPIN,VIA {30 + i} 0\nM{i} LABEL {30 + i} 10\n" for i in range(1, 7)) + "".join(f"VIA{i} VIA,PIN {50 + i} 0\n" for i in range(1, 6)))
     put("cells/map/notes.map", "this is not a layer map\nat all\n")
     put("cells/lib/packed.lib.gz", b"x", "wb")
+    put("io/lef/dk_io.lef", pad_lef())
+    put("io/gds/dk_io.gds", b"\x00\x06\x00\x02\x02\x58", "wb")
+    for name, v, temp in (("dk_io_tt_1p2v_25c", 1.2, 25), ("dk_io_ss_1p08v_125c", 1.08, 125), ("dk_io_ff_1p32v_m40c", 1.32, -40)):
+        put(f"io/lib/{name}.lib", f"library ({name}) {{\n  nom_process : 1;\n  nom_temperature : {temp};\n  nom_voltage : {v};\n}}\n")
+    put("bond/dk_bond.lef", BOND_LEF)
+    put("bond/dk_bond.gds", b"\x00\x06\x00\x02\x02\x58", "wb")
+    put("seal/dk_seal_800.gds", b"\x00\x06\x00\x02\x02\x58", "wb")
     put("models/dk_models.l", MODELS)
     put("models/dk_models.scs", "simulator lang=spectre\nsection tt\nendsection tt\n")
     return root

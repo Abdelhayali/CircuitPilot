@@ -723,7 +723,7 @@ def _own(b):
             raise ValueError(f"there is no imported process '{o['imported']}' on this PC")
         if m.get("missing"):
             raise ValueError("the files of this process have moved: " + str(len(m["missing"])) + " of its folders are not there any more. Add the process again.")
-        return {"root": m["root"], "pdk": m["id"], "scl": m["library"], "pad": "", "mounts": {v: k for k, v in m["mounts"].items()}, "flow": m.get("flow") or {}, "skip": m.get("skip") or [], "imported": True, "gds": bool(m.get("gds"))}
+        return {"root": m["root"], "pdk": m["id"], "scl": m["library"], "pad": "", "mounts": {v: k for k, v in m["mounts"].items()}, "flow": m.get("flow") or {}, "skip": m.get("skip") or [], "chip": m.get("chip"), "imported": True, "gds": bool(m.get("gds"))}
     if not isinstance(o, dict) or not str(o.get("root") or "").strip():
         return None
     root = os.path.abspath(os.path.expanduser(str(o["root"]).strip().strip('"')))
@@ -779,7 +779,9 @@ def _config(b, names):
     chip = b.get("chip") if isinstance(b.get("chip"), dict) else None
     flow = "Chip" if chip or b.get("flow") == "Chip" else ""
     if chip:                                         # a pad ring made by the page around the design
-        if pdk not in CHIP or own:
+        if own and own.get("imported") and not own.get("chip"):
+            raise ValueError("this process was added without its IO pads: add the IO library to it, or set Build to Core block")
+        if pdk not in CHIP and not own or own and not own.get("imported"):
             raise ValueError("a generated pad ring is available on: " + ", ".join(CHIP))
         pads = chip.get("pads") or {}
         sides = {}
@@ -794,7 +796,7 @@ def _config(b, names):
         cp, cn = str(chip.get("clockPort") or ""), str(chip.get("clockNet") or "")
         if (cp and not re.fullmatch(NAME, cp)) or (cn and not re.fullmatch(NAME + "/" + NAME, cn)):
             raise ValueError("the clock of the chip is not a plain name")
-        c = CHIP[pdk]
+        c = own["chip"] if own else CHIP[pdk]
         cfg.update({
             "DESIGN_NAME": "chip_top",
             "PRIMARY_GDSII_STREAMOUT_TOOL": "klayout",
@@ -838,6 +840,10 @@ def _config(b, names):
     if own and own.get("flow"):                      # an imported foundry kit: no open rule decks, so the open checks are left out
         cfg.update(own["flow"])
         cfg["meta"] = {"version": 3, "flow": "Classic", "substituting_steps": {q: None for q in own.get("skip") or []}}
+        cfg.pop("MAGIC_EXT_UNIQUE", None)
+    if own and own.get("chip") and chip:
+        cfg["meta"] = {"version": 3, "flow": "Chip", "substituting_steps": {q: None for q in (own.get("skip") or []) + own["chip"]["skip"] if q not in ("Magic.WriteLEF", "Odb.CheckDesignAntennaProperties")}}     # two steps the chip flow does not have
+        flow = ""                                    # the open checks of a pad ring are not set up below
     if flow:
         # the checks stay on; the overlap check Magic reports falsely on pad rings is left out (as the PDK's template does)
         # ... and the picture is taken after the seal ring and the fill, so that it shows the finished chip
@@ -846,16 +852,17 @@ def _config(b, names):
             # Magic's rule check takes very long on pad cells (over an hour on a small chip) and is not the foundry's deck:
             # KLayout DRC is. It runs only when asked for.
             cfg["meta"]["substituting_steps"].update({"Magic.DRC": None, "Checker.MagicDRC": None})
-    if chip and CHIP[pdk].get("joined"):
-        cfg["CP_JOINED_PINS"] = json.dumps(CHIP[pdk]["joined"])
+    cc = (own["chip"] if own else CHIP[pdk]) if chip else {}
+    if chip and cc.get("joined"):
+        cfg["CP_JOINED_PINS"] = json.dumps(cc["joined"])
         cfg["meta"]["substituting_steps"]["+Magic.SpiceExtraction"] = "CircuitPilot.JoinPads"
-    for q in (CHIP[pdk].get("skip") or []) if chip else []:         # steps that cannot work with these pads
+    for q in (cc.get("skip") or []) if chip else []:         # steps that cannot work with these pads
         cfg["meta"]["substituting_steps"][q] = None
     direct = direct_nets(chip.get("verilog")) if chip else []
     if direct:                                       # pads without the series resistor: wide wires straight to the analog blocks
         cfg["CP_DIRECT_NETS"] = direct
-        if CHIP[pdk].get("direct"):
-            cfg["CP_DIRECT_TECH"] = json.dumps(CHIP[pdk]["direct"])
+        if cc.get("direct"):
+            cfg["CP_DIRECT_TECH"] = json.dumps(cc["direct"])
         cfg["meta"]["substituting_steps"]["+OpenROAD.GeneratePDN"] = "CircuitPilot.DirectWires"     # right after the power grid, around it
     extra = b.get("extra")
     if isinstance(extra, dict):     # advanced: any LibreLane variable (own cells, IO, seal ring script ...)
@@ -929,7 +936,7 @@ def build(b):
             raise
         prelude = ""
         if chip:
-            c = CHIP[pdk]
+            c = own["chip"] if own and own.get("chip") else CHIP[pdk]
             os.makedirs(os.path.join(d, "ip"))
             files_out = {"chip_top.sdc": str(chip.get("sdc") or "")}
             if c.get("grid"):
@@ -3393,6 +3400,19 @@ open("top.json", "w").write('{"top": "%s", "width": %.3f, "height": %.3f, "cells
 _gds_lock = threading.Lock()
 
 
+def _gds_size(path):
+    """[width, height] in µm of the top cell of a GDS on this PC (read by KLayout in the tools' Linux); None when the tools are not ready"""
+    if not _engine(True)["ready"]:
+        return None
+    script = ("cat > /tmp/size.py <<'EOF'\nimport pya\nl = pya.Layout()\nl.read('/g/" + os.path.basename(path) + "')\nb = l.top_cell().dbbox()\nprint('SIZE', round(b.width(), 4), round(b.height(), 4))\nEOF\nklayout -zz -r /tmp/size.py")
+    try:
+        r = subprocess.run(_argv("cp-chip-gdssize", {"/g": os.path.dirname(os.path.abspath(path))}, "/tmp", script), capture_output=True, text=True, timeout=300, creationflags=NO_WINDOW, env=_env())
+        m = re.search(r"SIZE ([\d.]+) ([\d.]+)", r.stdout or "")
+        return [float(m.group(1)), float(m.group(2))] if m else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def check_gds(b):
     """the layout rules of an open process on a layout made elsewhere (Innovus, IC Compiler II, Virtuoso ...):
     {process, gds (a file on this PC) or data (base64), top} -> {clean, count, rules, top, width, height, seconds}. DRC only: no LVS, no density."""
@@ -3820,7 +3840,7 @@ def api(op, body=None):
     if op == "check_gds":
         process_files(b.get("process"))
         return check_gds(b)
-    if op in ("pdk_scan", "pdk_import", "pdk_list", "pdk_remove", "pdk_models", "pdk_analog"):
+    if op in ("pdk_scan", "pdk_import", "pdk_list", "pdk_remove", "pdk_models", "pdk_analog", "pdk_pads"):
         import chippdk
         if op == "pdk_list":
             return {"items": [chippdk.public(m) for m in chippdk.load(DATA).values()]}
@@ -3828,6 +3848,9 @@ def api(op, body=None):
             return {"ok": chippdk.remove(DATA, str(b.get("name") or ""))}
         if op == "pdk_models":
             return chippdk.read_models(str(b.get("file") or ""))
+        if op == "pdk_pads":                          # for the page on this PC: the pad ring of an imported process
+            m = chippdk.load(DATA).get(str(b.get("name") or ""))
+            return {"pads": chippdk.page_pads(m) if m else None}
         if op == "pdk_analog":
             return chippdk.analog_profile(DATA, b)
         folders = [str(x) for x in (b.get("folders") or []) if str(x).strip()][:20]
@@ -3841,14 +3864,29 @@ def api(op, body=None):
         r = chippdk.plan(found, b.get("choices") if isinstance(b.get("choices"), dict) else None)
         r["problems"] = found["problems"] + r["problems"]
         r["found"] = {k: found[k] for k in ("libs", "tech_lefs", "cell_lefs", "gds", "verilog", "netlists", "maps")}
+        pad_folders = [str(x) for x in (b.get("pad_folders") or []) if str(x).strip()][:20]
+        pads = None
+        if pad_folders and r["ok"]:                   # the IO library, the bond pad (a separate cell) and the ready seal ring
+            pf = chippdk.scan(pad_folders)
+            bf = chippdk.scan([str(x) for x in (b.get("bond_folders") or []) if str(x).strip()][:8]) if b.get("bond_folders") else None
+            pc = dict(b.get("pad_choices") if isinstance(b.get("pad_choices"), dict) else {})
+            seal = str(b.get("seal") or "").strip().strip('"')
+            if seal and os.path.isfile(seal) and not pc.get("seal_size"):
+                pc["seal_size"] = _gds_size(seal)
+            pr = chippdk.plan_pads(pf, r["settings"], pc, bf, seal)
+            r["pads"] = {"ok": pr["ok"], "problems": pf["problems"] + (bf["problems"] if bf else []) + pr["problems"], "notes": pr["notes"], "pads": pr["pads"],
+                         "found": {k: len(pf[k]) for k in ("libs", "cell_lefs", "gds")}}
+            pads = pr["pads"] if pr["ok"] else None
         if op == "pdk_import":
             if not r["ok"]:
                 raise ValueError("this kit cannot be used yet: " + "; ".join(r["problems"][:4]))
             name = str(b.get("name") or "").strip()
             if name in PDKS:
                 raise ValueError("this name belongs to a built-in process")
-            chippdk.write(DATA, name, r["settings"])
-            return {"ok": True, "name": name, "summary": r["summary"], "notes": r["notes"]}
+            if pad_folders and not pads:
+                raise ValueError("the IO library cannot be used yet: " + "; ".join(r["pads"]["problems"][:4]))
+            chippdk.write(DATA, name, r["settings"], pads)
+            return {"ok": True, "name": name, "summary": dict(r["summary"], chip=bool(pads)), "notes": r["notes"] + (r.get("pads") or {}).get("notes", [])}
         return r
     if op == "processes":
         return {"processes": [cproc.public(p) for p in cproc.load(DATA).values()], "folder": cproc.folder(DATA)}

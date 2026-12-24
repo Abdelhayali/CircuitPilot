@@ -69,6 +69,22 @@ try {
   await setv('#cpPdkName', 'demo65'); await click('#cpPdkAnalog', 600); await until(`fs => true`, 'x', 500).catch(() => { });
   await sleep(800); const prof = path.join(tmp, 'data', 'chip', 'processes', 'demo65.json'); ok(fs.existsSync(prof) && Object.keys(JSON.parse(fs.readFileSync(prof, 'utf8')).devices).length === 3, 'the analog setup is saved as a private profile');
   await shot('pdk-2-added');
+  // the pad ring: IO cells, a bond pad cell and a ready seal ring; then a full chip can be chosen
+  ok(/no IO library was given/.test(await text('#cpOwn')), 'without IO pads the process builds core blocks only');
+  await setv('#cpPdkFolders', path.join(kit, 'cells')); await setv('#cpPdkPads', path.join(kit, 'io')); await setv('#cpPdkBond', path.join(kit, 'bond')); await setv('#cpPdkSeal', path.join(kit, 'seal', 'dk_seal_800.gds'));
+  await click('#cpPdkScan', 300); await until(`!!document.querySelector('[data-pr="in"]')`, 'the IO library read');
+  ok((await ev(`['in','out','analog','vdd','vss','iovdd','iovss'].map(k => document.querySelector('[data-pr="' + k + '"]').value).join()`)) === 'dk_io_in,dk_io_out,dk_io_ana,dk_io_vdd,dk_io_vss,dk_io_vddio,dk_io_vssio', 'the IO cells are sorted into their roles');
+  ok((await ev(`document.querySelector('[data-pp="pin.toCore"]').value + ' ' + document.querySelector('[data-pp="pin.fromCore"]').value + ' ' + document.querySelector('[data-pp="ties.out"]').value + ' | ' + document.querySelector('[data-pp="bond_offset"]').value`)) === 'C I OEN=0 DS=0 | 5, -50', 'pins, tied control pins and the bond pad offset are filled in');
+  await setv('[data-pp="ties.out"]', 'OEN=0 DS=1'); await until(`document.querySelector('[data-pp="ties.out"]') && document.querySelector('[data-pp="ties.out"]').value === 'OEN=0 DS=1' && !document.querySelector('#cpPdkScan').disabled`, 'the tie kept');
+  ok(/7 IO cells, 2 fillers, a corner cell, bond pad 50 × 50/.test(await text('#cpPdkBox')), 'what the IO library holds: ' + ((await text('#cpPdkBox')).match(/\d+ IO cells[^.]*/) || [''])[0]);
+  await click('#cpPdkSave', 300); await until(`/Full chip: with its IO pads, bond pads and the seal ring/.test(document.querySelector('#cpOwn').innerText)`, 'the process with its pad ring');
+  ok(JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'chip', 'pdks', 'demo65', 'import.json'), 'utf8')).pads.ties.out.DS === 1, 'the changed tie is saved');
+  await setv('#cpKind', 'chip'); await sleep(500);
+  ok((await ev(`document.querySelector('#cpKind').value`)) === 'chip' && /pads/.test(await text('#cpChipNote')) && !/without its IO pads/.test(await ev(`document.body.innerText`)), 'a full chip can be chosen: ' + (await text('#cpChipNote')).slice(0, 90).replace(/\n/g, ' '));
+  await click('#cpShowTop', 500).catch(() => { });
+  const top = await ev(`(ChipPilot.makeChip(ChipPilot.modules({ 'c.v': 'module c(input clk, input a, output y); assign y = a; endmodule' })[0], { pdk: 'demo65', clock: 'clk' }) || {}).verilog || ''`);
+  ok(/dk_io_out pad_y/.test(top) && /\.I\(y_core\)/.test(top) && /\.OEN\(1'b0\), \.DS\(1'b1\)/.test(top) && /dk_io_in pad_clk/.test(top) && /\.VDDPST\(IOVDD\)/.test(top) && /dk_io_vdd pad_vdd_0/.test(top), 'the chip top level uses the IO cells, pins and ties of the added process');
+  await shot('pdk-3-chip'); await setv('#cpKind', 'core');
   // removing it
   await click('#cpPdkAdd', 300); await click('#cpPdkDel', 600); await until(`!document.querySelector('#cpPdkDel')`, 'the process removed');
   ok(!fs.existsSync(path.join(tmp, 'data', 'chip', 'pdks', 'demo65')) && fs.existsSync(path.join(kit, 'cells', 'lib')), 'Remove forgets the settings and leaves the kit alone');

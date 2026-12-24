@@ -476,6 +476,208 @@ def plan(found, choices=None):
     return {"ok": not problems, "problems": problems, "notes": notes, "settings": s, "summary": summary}
 
 
+# ---------------------------------------------------------------- the pad ring: IO cells, bond pad, seal ring
+
+ROLES = ("in", "out", "analog", "vdd", "vss", "iovdd", "iovss")
+
+
+def plan_pads(found, std, choices=None, bond=None, seal=""):
+    """the pad ring of a full chip, worked out from the IO library's files. found: scan() of the IO library's folders;
+    std: the settings of the standard cells; bond: scan() of the bond pad's folder (a separate cell); seal: the ready seal ring GDS.
+    -> {ok, problems, notes, pads: {...}}. `choices` (from the form) overrides every guess: cells of the roles, pin names, ties, sizes."""
+    ch, problems, notes = dict(choices or {}), [], []
+    if not found.get("cell_lefs"):
+        return {"ok": False, "problems": ["no LEF of the IO cells was found"], "notes": notes, "pads": {}}
+    macros, sites, lefs = {}, {}, []
+    for p in sorted(found["cell_lefs"], key=lambda p: (len(os.path.basename(p)), p)):
+        with open(p, encoding="utf-8", errors="replace") as f:
+            r = read_lef(f.read())
+        sites.update(r["sites"])
+        if set(r["macros"]) - set(macros):          # the same cells in a second form (for another router) are not given twice
+            lefs.append(p)
+            macros.update(r["macros"])
+    found = dict(found, cell_lefs=lefs)
+    padm = {n: m for n, m in macros.items() if m["cls"].startswith("PAD") or m["cls"].startswith("ENDCAP")}
+    if not padm:
+        return {"ok": False, "problems": ["the LEF has no cells of class PAD: these are not IO cells"], "notes": notes, "pads": {}}
+    is_corner = lambda n, m: m["cls"].startswith("ENDCAP") or (bool(re.search(r"corner|(^|_)cor(_|$|\d)", n.lower())) and abs(m["w"] - m["h"]) < 0.01)
+    corners = sorted(n for n, m in padm.items() if is_corner(n, m))
+    fillers = sorted((n for n, m in padm.items() if n not in corners and ("SPACER" in m["cls"] or re.search(r"fill", n.lower()))), key=lambda n: -padm[n]["w"])
+    cells = {n: m for n, m in padm.items() if n not in corners and n not in fillers}
+    if not cells:
+        return {"ok": False, "problems": ["no IO pad cells were found in the LEF (only corners and fillers)"], "notes": notes, "pads": {}}
+    sig = lambda n, d=None: [pn for pn, q in cells[n]["pins"].items() if q["use"] in ("SIGNAL", "ANALOG", "CLOCK") and (d is None or q["dir"] == d)]
+    pre = len(os.path.commonprefix(sorted(cells))) if len(cells) > 1 else 0      # the library's own prefix says nothing about a cell's job
+    low = lambda n: n.lower()[pre:]
+    def guess(role):
+        c = sorted(cells)
+        pick = {
+            "in": [n for n in c if "INPUT" in cells[n]["cls"]] or [n for n in c if re.search(r"in(put)?$|padin", low(n))],
+            "out": [n for n in c if "OUTPUT" in cells[n]["cls"] and not re.search(r"tri", low(n))] or [n for n in c if "OUTPUT" in cells[n]["cls"]],
+            "analog": [n for n in c if re.search(r"ana", low(n))],
+            "iovdd": [n for n in c if re.search(r"io_?vdd|vddio|vdd_?io|vddpst|(^|_)dvdd", low(n))],
+            "iovss": [n for n in c if re.search(r"io_?vss|vssio|vss_?io|vsspst|(^|_)dvss", low(n))],
+            "vdd": [n for n in c if re.search(r"vdd|vcc", low(n)) and not re.search(r"io_?vdd|vddio|vdd_?io|vddpst|(^|_)dvdd|vdda", low(n))],
+            "vss": [n for n in c if re.search(r"vss|gnd", low(n)) and not re.search(r"io_?vss|vssio|vss_?io|vsspst|(^|_)dvss|vssa", low(n))],
+        }[role]
+        if not pick and role in ("in", "out"):          # one cell for both directions
+            pick = [n for n in c if "INOUT" in cells[n]["cls"] and not re.search(r"ana|vdd|vss|vcc|gnd", low(n))]
+        return pick
+    roles, outs = {}, []
+    for r in ROLES:
+        g = guess(r)
+        v = ch.get(r)
+        roles[r] = v if v in cells else (g[len(g) // 2] if r == "out" and g else g[0] if g else "")
+        if r == "out":
+            outs = g if roles[r] in g else [roles[r]]
+    for r, what in (("in", "an input pad"), ("out", "an output pad"), ("vdd", "a supply pad for the core"), ("vss", "a ground pad for the core")):
+        if not roles[r]:
+            problems.append(f"choose the cell that is {what}")
+    if problems:
+        return {"ok": False, "problems": problems, "notes": notes, "pads": {"cells": sorted(cells), "roles": roles}}
+    # pins
+    pin = dict(ch.get("pin") or {})
+    padp = lambda n: next((x for x in sig(n) if re.fullmatch(r"pad|io|bump", x.lower())), None) or next(iter(sig(n, "INOUT")), "")
+    pin.setdefault("pad", padp(roles["in"]) or padp(roles["out"]))
+    pin.setdefault("toCore", next((x for x in sig(roles["in"], "OUTPUT")), ""))
+    ins = [x for x in sig(roles["out"], "INPUT")]
+    pin.setdefault("fromCore", next((x for x in ins if re.fullmatch(r"i|a|c2p|din|data|in", x.lower())), ins[0] if ins else ""))
+    if roles["analog"]:
+        other = [x for x in sig(roles["analog"]) if x != padp(roles["analog"])]
+        pin.setdefault("analog", other[0] if other else "")
+        if padp(roles["analog"]) and padp(roles["analog"]) != pin["pad"]:
+            pin.setdefault("analogPad", padp(roles["analog"]))
+    for k, what in (("pad", "the pin that goes to the bond pad"), ("toCore", "the pin of the input pad that drives the core"), ("fromCore", "the pin of the output pad that the core drives")):
+        if not pin.get(k):
+            problems.append(f"name {what}")
+    # the other input pins are tied to a constant: which one is the designer's call (enable, pull, drive strength)
+    ties = {k: dict(v) for k, v in (ch.get("ties") or {}).items() if isinstance(v, dict)}
+    for kind, used in (("in", {pin.get("pad"), pin.get("toCore")}), ("out", {pin.get("pad"), pin.get("fromCore")})):
+        rest = [x for x in sig(roles[kind], "INPUT") if x not in used]
+        ties.setdefault(kind, {x: 0 for x in rest})
+        if rest and kind not in (ch.get("ties") or {}):
+            notes.append(f"the {'input' if kind == 'in' else 'output'} pad has control pins ({len(rest)}): they are tied to 0. Set each to the level your IO library's documents ask for.")
+    opens = {kind: [x for x in sig(roles[kind], "OUTPUT") if x not in (pin.get("toCore") if kind == "in" else None,)] for kind in ("in", "out")}
+    opens = {k: v for k, v in opens.items() if v and not (k == "in" and v == [pin.get("toCore")])}
+    # supplies: which pin of a pad goes to which net of the ring
+    use = {}
+    for n in cells:
+        for pn, q in cells[n]["pins"].items():
+            if q["use"] in ("POWER", "GROUND"):
+                use[pn] = q["use"]
+    core_names = {std.get("vdd"), std.get("gnd")} | set(std.get("power_pins") or []) | set(std.get("ground_pins") or [])
+    def net(pn):
+        if pn in core_names or re.fullmatch(r"vdd(core)?|vcc|vss(core)?|gnd|vddc|vssc", pn.lower()):
+            return "VDD" if use[pn] == "POWER" else "VSS"
+        return "IOVDD" if use[pn] == "POWER" else "IOVSS"
+    power = ch.get("power") if isinstance(ch.get("power"), list) and ch.get("power") else [[pn, net(pn)] for pn in sorted(use, key=lambda x: (net(x), x))]
+    lacks = {k: [pn for pn, _ in power if pn not in cells[roles[k]]["pins"]] for k in ROLES if roles[k]}
+    lacks = {k: v for k, v in lacks.items() if v}
+    supplies = [k for k in ("vdd", "vss", "iovdd", "iovss") if roles[k]]
+    nets = [x for x in ("IOVDD", "IOVSS", "VDD", "VSS") if any(nn == x for _, nn in power)] or ["VDD", "VSS"]
+    w, h = cells[roles["in"]]["w"], cells[roles["in"]]["h"]
+    site = cells[roles["in"]]["site"] or next((n for n, q in sites.items() if q["cls"] == "PAD" and abs(q["h"] - h) < 0.01 and q["w"] < w), "")
+    cor = (ch.get("corner") if ch.get("corner") in corners else (corners[0] if corners else ""))
+    if not cor:
+        problems.append("no corner cell was found in the IO library")
+    if not site:
+        problems.append("the IO cells name no placement site in the LEF")
+    csite = (padm.get(cor) or {}).get("site", "")
+    fake = {}
+    if site and site not in sites:
+        fake[site] = [1.0 if w > 5 else 0.1, h]
+    if cor and (not csite or csite not in sites):
+        csite = csite or "cp_corner_site"
+        fake[csite] = [padm[cor]["w"], padm[cor]["h"]]
+    # the bond pad: a separate cell
+    b = {}
+    if bond and bond.get("cell_lefs"):
+        bm = {}
+        for p in bond["cell_lefs"]:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                bm.update(read_lef(f.read())["macros"])
+        cand = sorted(n for n in bm if n not in padm)
+        name = ch.get("bond") if ch.get("bond") in bm else (cand[0] if cand else "")
+        if name:
+            bw, bh = bm[name]["w"], bm[name]["h"]
+            off = ch.get("bond_offset") if isinstance(ch.get("bond_offset"), list) and len(ch["bond_offset"]) == 2 else [round((w - bw) / 2, 3), -bh]
+            b = {"name": name, "w": bw, "h": bh, "offset": [float(off[0]), float(off[1])], "lefs": list(bond["cell_lefs"]), "gds": list(bond.get("gds") or [])}
+            if not b["gds"]:
+                problems.append("the bond pad has a LEF but no GDS")
+            if len(cand) > 1:
+                notes.append(f"{len(cand)} bond pad cells were found; one is used. Choose another if you need to.")
+            notes.append("The bond pad is put in the middle of each IO cell's width, just outside it. Set the offset if your IO library places it differently.")
+        else:
+            problems.append("no bond pad cell was found in the bond pad's LEF")
+    else:
+        notes.append("no bond pad cell was given: the IO cells are taken to carry their own bond pad")
+    edge = float(ch.get("edge") or (round(b["h"] * 2) if b else 30))
+    if seal:
+        seal = os.path.abspath(os.path.expanduser(str(seal).strip().strip('"')))
+        if not os.path.isfile(seal):
+            problems.append("the seal ring GDS was not found on this PC")
+        notes.append("The seal ring GDS is placed as it is. It fits one die size only: the chip is made that size.")
+    else:
+        notes.append("no seal ring GDS was given: the chip is built without a seal ring. Add it before tape-out.")
+    libs, _typ, heads = corners_of_pads(found.get("libs") or [], std)
+    if not libs:
+        notes.append("no timing library of the IO cells matches the corners of the standard cells: the pads are black boxes in timing")
+    stubs = {}
+    for n in sorted(cells):
+        pw = [pn for pn, q in cells[n]["pins"].items() if q["use"] in ("POWER", "GROUND")]
+        stubs[n] = [" ".join(sig(n, "INPUT")), " ".join(sig(n, "OUTPUT")), " ".join(x for x in sig(n) if x not in sig(n, "INPUT") and x not in sig(n, "OUTPUT")), " ".join(pw)]
+    for n in corners + fillers:
+        stubs[n] = ["", "", "", " ".join(pn for pn, q in padm[n]["pins"].items() if q["use"] in ("POWER", "GROUND"))]
+    pads = {"cells": sorted(cells), "roles": roles, "outs": outs, "pin": pin, "ties": ties, "open": opens, "power": power, "lacks": lacks, "supplies": supplies, "nets": nets,
+            "w": w, "h": h, "corner": cor, "corner_size": (padm.get(cor) or {}).get("w", h), "site": site, "corner_site": csite, "fake_sites": fake, "fillers": fillers,
+            "edge": edge, "ring": float(ch.get("ring") or round(max(30.0, 12 * (std.get("site_h") or 3)))), "bond": b, "seal": seal or "", "seal_size": ch.get("seal_size") or None,
+            "lefs": list(found["cell_lefs"]), "gds": list(found.get("gds") or []), "libs": libs, "stubs": stubs,
+            "core_v": std.get("supply"), "per_set": int(ch.get("per_set") or 20)}
+    if not pads["gds"]:
+        problems.append("no GDS of the IO cells was found")
+    return {"ok": not problems, "problems": problems, "notes": notes, "pads": pads}
+
+
+def corners_of_pads(libs, std):
+    """the IO timing libraries that belong to the corners of the standard cells: ({corner: [path]}, typical, heads)"""
+    heads, out = {p: lib_head(p, 300) for p in libs}, {}
+    tag = lambda t: "ff" if re.search(r"(^|[_\W])(ff|fast|bc|best|lt|ml)", t) else "ss" if re.search(r"(^|[_\W])(ss|slow|wc|worst)", t) else "tt"
+    for c in std.get("lib") or {}:
+        m = re.match(r"nom_(tt|ss|ff)_", c)
+        want = m.group(1) if m else "tt"
+        cand = [p for p in libs if heads[p]["voltage"] is not None and tag((os.path.basename(p) + " " + heads[p]["name"]).lower()) == want]
+        if cand:
+            v = float(c.rsplit("_", 1)[1].replace("v", "."))
+            out[c] = [sorted(cand, key=lambda p: (abs(min(heads[p]["voltage"], 9) - v) if heads[p]["voltage"] <= v * 1.3 else 0.5, len(p), p))[0]]
+    return out, std.get("typical"), heads
+
+
+SEAL_PY = """import argparse, sys
+import pya
+p = argparse.ArgumentParser()
+for a in ("--input", "--output", "--die-width", "--die-height"):
+    p.add_argument(a)
+a = p.parse_args()
+w, h = float(a.die_width), float(a.die_height)
+ly = pya.Layout()
+ly.read(a.input)
+top = ly.top_cell()
+s = pya.Layout()
+s.read("%(seal)s")
+if abs(s.dbu - ly.dbu) > 1e-12:
+    sys.exit("the seal ring GDS has another database unit than the layout")
+src = s.top_cell()
+b = src.dbbox()
+print("seal ring %%.2f x %%.2f um for a die of %%.2f x %%.2f um" %% (b.width(), b.height(), w, h))
+if abs(b.width() - w) > %(tol)s or abs(b.height() - h) > %(tol)s:
+    sys.exit("the seal ring GDS is %%.2f x %%.2f um, the die is %%.2f x %%.2f um: they must be the same size" %% (b.width(), b.height(), w, h))
+cell = ly.create_cell("sealring")
+cell.copy_tree(src)
+top.insert(pya.DCellInstArray(cell.cell_index(), pya.DTrans(pya.DVector(-b.left + (w - b.width()) / 2, -b.bottom + (h - b.height()) / 2))))
+ly.write(a.output)
+"""
+
+
 # ---------------------------------------------------------------- writing the process folder
 
 def _mounts(paths):
@@ -492,7 +694,7 @@ def _tcl_list(items):
     return "\"" + " ".join(items) + "\""
 
 
-def write(data, name, settings):
+def write(data, name, settings, pads=None):
     """writes <data>/chip/pdks/<name>/ (settings only; the kit stays where it is). -> the folder"""
     if not re.fullmatch(NAME, str(name or "")):
         raise ValueError("name the process with letters, digits, - _ . (no spaces), for example my65")
@@ -503,6 +705,8 @@ def write(data, name, settings):
     for d in (lib_dir, kl):
         os.makedirs(d, exist_ok=True)
     files = [s["tech_lef"]] + s["cell_lefs"] + s["gds"] + s["verilog"] + s["netlists"] + [p for ps in s["lib"].values() for p in ps] + ([s["map"]] if s["map"] else [])
+    if pads:
+        files += pads["lefs"] + pads["gds"] + [p for ps in pads["libs"].values() for p in ps] + (pads["bond"].get("lefs", []) + pads["bond"].get("gds", []) if pads["bond"] else []) + ([pads["seal"]] if pads["seal"] else [])
     mounts, inside = _mounts(files)
     here = "$::env(PDK_ROOT)/$::env(PDK)/libs.tech"
     gds_out = bool(s["gds"] and s["map"])
@@ -580,9 +784,11 @@ def write(data, name, settings):
     flow = {"RUN_TAP_ENDCAP_INSERTION": bool(s["tap"] or s["endcap"])}
     # steps of the open flow that need rule decks or extraction files a foundry kit does not have in the open tools' formats
     skip = SKIP + ([] if gds_out else ["KLayout.StreamOut", "KLayout.Render"])
-    meta = {"id": name, "library": scl, "made": time.time(), "mounts": mounts, "flow": flow, "skip": skip, "settings": s, "gds": gds_out,
+    chip = chip_config(pads, s, inside) if pads and gds_out else None
+    meta = {"id": name, "library": scl, "made": time.time(), "mounts": mounts, "flow": flow, "skip": skip, "settings": s, "gds": gds_out, "pads": pads if chip else None, "chip": chip,
             "summary": {"supply": s["supply"], "row_height": s["site_h"], "routing_layers": len(s["layers"]), "corners": len(s["lib"]), "fillers": len(s["fill"]),
-                        "taps": bool(s["tap"]), "wire_rc": s["wire_rc"], "gds": gds_out, "excluded": len(s["excluded"])}}
+                        "taps": bool(s["tap"]), "wire_rc": s["wire_rc"], "gds": gds_out, "excluded": len(s["excluded"]), "chip": bool(chip),
+                        "seal": bool(chip and pads["seal"]), "bond": bool(chip and pads["bond"])}}
     with open(os.path.join(root, "import.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=1)
     return root
@@ -591,6 +797,31 @@ def write(data, name, settings):
 SKIP = ["OpenROAD.RCX", "OpenROAD.STAPostPNR", "OpenROAD.IRDropReport", "Magic.StreamOut", "Magic.WriteLEF", "KLayout.XOR", "Checker.XOR", "Magic.DRC", "KLayout.DRC",
         "Checker.MagicDRC", "Checker.KLayoutDRC", "Magic.SpiceExtraction", "Checker.IllegalOverlap", "Netgen.LVS", "Checker.LVS", "Checker.SetupViolations",
         "Checker.HoldViolations", "Odb.CheckDesignAntennaProperties", "Checker.MaxSlewViolations", "Checker.MaxCapViolations", "Misc.ReportManufacturability"]
+
+CHIP_SKIP = ["KLayout.Antenna", "Checker.KLayoutAntenna", "KLayout.Filler", "KLayout.Density", "Checker.KLayoutDensity", "KLayout.Render"]
+
+
+def chip_config(pads, s, inside):
+    """what a full-chip build needs to know about the pad ring of an imported process (the counterpart of the built-in table in chiptools)"""
+    b = pads["bond"]
+    cfg = {"PAD_LEFS": [inside(p) for p in pads["lefs"]], "PAD_GDS": [inside(p) for p in pads["gds"]], "PAD_VERILOG_MODELS": ["dir::ip/pads.v"],
+           "PAD_SITE_NAME": pads["site"], "PAD_CORNER_SITE_NAME": pads["corner_site"], "PAD_CORNER": [pads["corner"]], "PAD_FILLERS": pads["fillers"], "PAD_EDGE_SPACING": pads["edge"]}
+    if pads["libs"]:
+        cfg["PAD_LIBS"] = {c: [inside(p) for p in ps] for c, ps in pads["libs"].items()}
+    if pads["fake_sites"]:
+        cfg["PAD_FAKE_SITES"] = pads["fake_sites"]
+    if b:
+        cfg.update({"PAD_BONDPAD_NAME": b["name"], "PAD_BONDPAD_WIDTH": b["w"], "PAD_BONDPAD_HEIGHT": b["h"], "PAD_BONDPAD_OFFSETS": {n: b["offset"] for n in pads["cells"]},
+                    "EXTRA_LEFS": [inside(p) for p in b["lefs"]], "EXTRA_GDS": [inside(p) for p in b["gds"]], "IGNORE_DISCONNECTED_MODULES": [b["name"]]})
+    ring = round(min(15.0, max(s["pdn"]["vw"], s["pdn"]["hw"]) * 3) / s["pdn"]["step"]) * s["pdn"]["step"]
+    cfg.update({"PDN_CORE_RING_VWIDTH": ring, "PDN_CORE_RING_HWIDTH": ring, "PDN_CORE_RING_VSPACING": round(ring / 3 / s["pdn"]["step"]) * s["pdn"]["step"], "PDN_CORE_RING_HSPACING": round(ring / 3 / s["pdn"]["step"]) * s["pdn"]["step"]})
+    out = {"bond": "", "config": cfg, "stubs": {k: tuple(v) for k, v in pads["stubs"].items()}, "skip": CHIP_SKIP + ([] if pads["seal"] else ["KLayout.SealRing"]),
+           "open": sorted({pads["roles"][k] for k in ("in", "out") if (pads["open"] or {}).get(k)})}
+    if pads["seal"]:
+        out["seal"] = SEAL_PY % {"seal": inside(pads["seal"]), "tol": "0.01"}
+        cfg["KLAYOUT_SEALRING_SCRIPT"] = "dir::ip/sealring.py"
+    return out
+
 
 LYT = """<?xml version="1.0" encoding="utf-8"?>
 <technology>
@@ -762,3 +993,21 @@ def analog_profile(data, b):
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(p, f, indent=1)
     return {"ok": True, "id": name, "devices": len(devs), "corners": len(p["sim"]["corners"]), "file": path}
+
+
+def page_pads(m):
+    """the pad ring of an imported process in the form the page's chip generator uses (for the page on this PC only)"""
+    p = m.get("pads")
+    if not p:
+        return None
+    r = p["roles"]
+    out = {"lib": m["library"], "w": p["w"], "h": p["h"], "corner": p["corner_size"], "edge": p["edge"], "ring": p["ring"], "bond": (p["bond"] or {}).get("name", ""),
+           "in": r["in"], "out": r["out"], "drives": [1], "drive": 1, "vdd": r["vdd"], "vss": r["vss"], "analog": r.get("analog") or "",
+           "pin": p["pin"], "ties": p["ties"], "open": p["open"], "nets": p["nets"], "power": p["power"], "lacks": p["lacks"], "supplies": p["supplies"], "perSet": p["per_set"],
+           "core": f"{p.get('core_v') or ''} V", "io": "their own supply", "bondOnCell": not p["bond"], "minDie": 0, "noDirect": not r.get("analog")}
+    for k in ("iovdd", "iovss"):
+        if r.get(k):
+            out[k] = r[k]
+    if p.get("seal_size"):
+        out["fixedDie"] = p["seal_size"]
+    return out

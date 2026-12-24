@@ -106,7 +106,7 @@ A process of your own is under **Another process…**: a [profile file](PROCESS_
   foundry's KLayout deck, LVS, antenna and density checks (Magic DRC optional).
 - **Block diagram** of the chip: the analog blocks, the logic and the pads.
 - **Your own process:** **Add a process** reads the files of a foundry kit (timing libraries, LEF, GDS, layer map, device
-  models) on your PC and sets the process up for core blocks and for analog simulation: see
+  models) on your PC and sets the process up for core blocks, full chips with a pad ring, and analog simulation: see
   [Process profiles](PROCESS_PROFILE.md#add-a-process-from-the-files-of-a-foundry-kit). Or give a process folder that is
   already laid out for the open tools, with your own standard cells, IO cells and seal-ring script.
 

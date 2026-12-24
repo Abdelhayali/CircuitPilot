@@ -9,6 +9,7 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.12.24.2', date: '2026-12-24', items: [
+      '∿ SimPilot, draw a circuit and simulate it, as in LTspice: place resistors, capacitors, diodes, transistors, op-amps and sources on a sheet, join them with wires, and press Run. Operating point (voltages written on the sheet), time, frequency and DC sweep. Four ready examples to start from. Your sketch stays apart from the board. How to use: Tools → SimPilot → Draw a circuit and simulate it.',
       '∿ SimPilot works more like LTspice: three new tabs. DC sweep runs the input or a supply from one voltage to another. Step a part shows the response for several values of one resistor or capacitor side by side. Noise gives the noise at the output and at the input, and which part causes it. Move the mouse over any curve to read it; click to set a mark and read the difference.',
       '🩺 SensorPilot (new tool): pick a sensor (ECG electrodes, photodiode, microphone, thermistor, bridge) and the signal you need. It works out the gain, the filters, the noise, the part values and an amplifier that fits. It can hand the result to the copilot to draw, or to ChipPilot as targets. How to use: Tools → SensorPilot.',
       '▥ PanelPilot (new tool): how many copies of your board fit on one panel, with V-cuts or break-off tabs and edge rails, the price per board, and the settings for the fab. How to use: Tools → PanelPilot.',

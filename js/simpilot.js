@@ -245,7 +245,15 @@ const SimPilot = (() => {
   }
 
   // ---------- the screen ----------
+  // Two ways to use SimPilot: draw a circuit of your own and run it (js/simdraw.js, as in LTspice), or simulate the schematic
+  // of the project. A design without parts opens the drawing sheet.
   function open(root, P) {
+    const has = P.design().components.length > 0, s = P.settings('sim'), can = typeof SimDraw !== 'undefined';
+    const go = mode => { const q = P.settings('sim'); q.mode = mode; P.saveSettings('sim', q); P.open('sim'); };
+    if (can && (s.mode === 'draw' || !has)) return SimDraw.open(root, P, { toProject: has ? () => go('project') : null });
+    return openProject(root, P, can ? () => go('draw') : null);
+  }
+  function openProject(root, P, toDraw) {
     const esc = P.esc, S = P.design(), h = { pins: P.pins, partText: P.partText, parseValue: P.parseValue, railVolts: P.railVolts, isGround: P.isGround, isPower: P.isPower };
     if (!S.components.length) { root.innerHTML = '<div class="pilot-main"><div class="card">Add parts to the design first. SimPilot simulates the schematic that is open.</div></div>'; return; }
     const set = Object.assign({ rails: {}, input: {}, models: {}, skip: {}, pot: {}, closed: {}, out: [], tab: 'op', ac: { fstart: 0.1, fstop: 1e6 }, tr: { kind: 'sine', tstop: '' }, rampMs: 1 }, P.settings('sim'));
@@ -259,7 +267,8 @@ const SimPilot = (() => {
     }
     if (!set.out.length || !set.out.every(n => b.nets.includes(n))) set.out = [...new Set(b.ckt.els.filter(e => e.t === 'OP').map(e => e.out).filter(n => n[0] !== '~'))].slice(-2);
     if (!set.out.length && sigNets.length) set.out = [sigNets.find(n => /OUT/i.test(n)) || sigNets[sigNets.length - 1]];
-    root.innerHTML = `<div class="pilot-side"><div id="smSetup"></div></div><div class="pilot-main"><div class="tabs2" id="smTabs"></div><div id="smOut"></div></div>`;
+    root.innerHTML = `<div class="pilot-side">${toDraw ? '<div class="card"><button id="smDraw" class="primary" style="width:100%">✎ Draw a circuit and simulate it</button><p class="note">As in LTspice: place parts and sources, wire them and run. Your sketch stays apart from the board.</p></div>' : ''}<div id="smSetup"></div></div><div class="pilot-main"><div class="tabs2" id="smTabs"></div><div id="smOut"></div></div>`;
+    if (toDraw) root.querySelector('#smDraw').onclick = () => { clearTimeout(saveT); P.saveSettings('sim', set); toDraw(); };
     const $ = s => root.querySelector(s), TABS = [['op', 'Operating point'], ['ac', 'Frequency response'], ['tr', 'Time response'], ['dc', 'DC sweep'], ['step', 'Step a part'], ['noise', 'Noise'], ['parts', 'Parts and models']];
     const netOpts = (cur, list) => list.map(n => `<option${n === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
 
@@ -419,11 +428,11 @@ const SimPilot = (() => {
     run();
     const onResize = () => { if (['ac', 'tr', 'dc', 'step', 'noise'].includes(set.tab)) run(); };
     window.addEventListener('resize', onResize);
-    return () => { window.removeEventListener('resize', onResize); clearTimeout(saveT); P.saveSettings('sim', set); };
+    return () => { window.removeEventListener('resize', onResize); clearTimeout(saveT); P.saveSettings('sim', Object.assign({}, set, { mode: (P.settings('sim') || {}).mode })); };
   }
 
   const api = { build, findings, railCurrents, regVolts, dcSweep, stepped, stepValues, noise, OP_EN, open };
-  if (typeof Pilots !== 'undefined') Pilots.register({ id: 'sim', name: 'SimPilot', icon: '∿', blurb: 'Circuit simulation of the schematic', long: 'Gain and filter response of an analog front end, the voltage of every net, the current of every supply rail, and how the supplies come up. Finds a wrong value before you order boards.', open });
+  if (typeof Pilots !== 'undefined') Pilots.register({ id: 'sim', name: 'SimPilot', icon: '∿', blurb: 'Circuit simulation of the schematic', long: 'Draw a circuit and simulate it, as in LTspice, or simulate the schematic of the project: voltages, time and frequency response, sweeps and noise. Finds a wrong value before you order boards.', open });
   return api;
 })();
 if (typeof module !== 'undefined') module.exports = SimPilot;

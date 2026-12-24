@@ -24,7 +24,7 @@ CircuitPilot is an AI-assisted schematic and PCB editor. Describe a circuit in p
 
 Six tools work on the design that is open (press **Tools** in the app). Each keeps its settings in the design.
 
-- **SimPilot**: circuit simulation, with the analyses you know from LTspice. The voltage of every net, the current of every supply rail, gain and filter corners, time response, a DC sweep, one part stepped through several values, and noise with the parts that cause it. Cursors read any curve. Op-amps and regulators use simple models; a SPICE netlist can be saved for ngspice or LTspice.
+- **SimPilot**: circuit simulation, used like LTspice. Draw a circuit of your own on a sheet (parts, sources, wires) and run it, or simulate the schematic of the project. The voltage of every net, the current of every supply rail, gain and filter corners, time response, a DC sweep, one part stepped through several values, and noise with the parts that cause it. Cursors read any curve. Op-amps and regulators use simple models; a SPICE netlist can be saved for ngspice or LTspice.
 - **SensorPilot**: from a sensor to its front end. Pick ECG electrodes, a photodiode, a microphone, a thermistor or a bridge and say what signal you need: it works out the gain, the filters, the noise, the part values and an amplifier that fits.
 - **PanelPilot**: many copies of the board on one production panel, with V-cuts or break-off tabs and edge rails, the price per board, and the settings to give the fab.
 - **FlexPilot**: flexible boards. Stiffeners under connectors, and a check of every bend: radius, vias, parts and tracks in the bent area, with the folded shape from the side.

@@ -176,7 +176,27 @@ For a reproducible issue, include the app version, platform, steps, and the erro
 
 ### SimPilot, like LTspice
 
-SimPilot simulates the schematic that is open. Besides the operating point, the frequency response and the time response it has:
+SimPilot works in two ways.
+
+**Draw a circuit and simulate it.** Press **Draw a circuit and simulate it** (a design without parts opens there by itself).
+
+1. Pick a part on the left and click on the sheet to place it: resistor, capacitor, inductor, diode, Zener, LED, NPN and PNP
+   transistor, N and P MOSFET, op-amp, voltage source, current source. **R** turns a part, **Esc** goes back to Select.
+2. Place a **ground**: every voltage is measured against it.
+3. Pick **Wire**, click where it starts and where it ends. A wire that ends on a pin or on another wire is connected; a dot
+   shows a junction. Red circles mark pins that are not connected yet. A **net name** gives a net a name, and the same name in
+   two places joins them without a wire.
+4. Click a part to change its value. A voltage source can be steady, a sine or a pulse.
+5. Choose **Operating point**, **Time**, **Frequency** or **DC sweep** and press **Run**. The operating point writes the
+   voltages on the sheet. Tick the nets to show, or click a wire.
+
+**Start from** has four ready circuits: an RC filter, an inverting amplifier, a rectifier and a transistor amplifier. The sketch
+is saved with the design but stays apart from the board. **SPICE netlist (.cir)** saves it for ngspice or LTspice. The models
+are simple ones: an op-amp has gain, one pole and rail limits; a transistor has its gain or threshold. There are no models of
+named parts (a 2N3904, a TL072) yet.
+
+**Simulate the project schematic.** This is the other way: SimPilot reads the schematic that is open. Besides the operating
+point, the frequency response and the time response it has:
 
 - **DC sweep:** the DC level of the input, or a supply, from one voltage to another. The curve shows where an amplifier reaches a
   rail or a diode starts to conduct.

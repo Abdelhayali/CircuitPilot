@@ -127,6 +127,33 @@ After a build, three more checks look at what was really built:
   each supply net. The figures come from the analysis in the build. It is not available for a full SkyWater chip, and the current
   through each wire is not checked.
 
+### Power by block
+
+**Power by block** (after a build) runs your testbench on the finished gates, records every signal and lets the timing tool
+turn the switching into power, at the typical corner with the wire capacitances of the layout. You get the total, split into
+charging wires, inside the cells and leakage; the share of registers, logic, clock tree, pads and analog blocks; and the
+hungriest cells.
+
+A normal build merges your Verilog modules, so the gates cannot be sorted by module. Tick **Keep the Verilog blocks apart**
+and build again: the table then has a row for each module, one for the top level, one for the clock tree and one for the
+buffers the layout added. The chip gets a little larger, because the tools cannot simplify across the borders.
+
+The figure belongs to the testbench: one that does little gives a low power. On SkyWater and GlobalFoundries the gates
+switch with a unit delay, so short glitches are not counted there.
+
+### Several clocks and clock gating
+
+- **More clocks**: inputs that are clocks beside the first, each with its period: `clk_b 50, clk_c 100` (ns; MHz and kHz
+  also work). They count as not related to each other. The build gives each its own clock tree and does not time the paths
+  between them.
+- **Check the clocks** needs no build. It shows which clock every flip-flop runs on (also clocks made by a flip-flop, which
+  count as related to their source, and clocks made by gates, which can glitch) and every signal that goes from one clock to
+  another: ✓ through two flip-flops in a row on the new clock, or what is wrong: no synchronizer, gates between the clocks,
+  a bus through separate synchronizers, an asynchronous reset from the other clock. It reads the structure of the Verilog;
+  it does not prove that a handshake or a two-clock FIFO is correct.
+- **Clock gating**: registers with an enable (four or more together) get a gated clock, so their clock stands still while
+  they keep their value. Available on SkyWater and IHP.
+
 ### Scan chain
 
 Tick **Add a scan chain for testing** before you build a **core block**. Every flip-flop becomes a scan flip-flop, and they are
@@ -336,6 +363,13 @@ After **Make the layout**, press **Simulate with the wiring**. ChipPilot measure
 in the layout, adds them to the netlist and runs the same tests again, next to the values from before the layout. This works on
 all three open processes; the wire values come from the technology file that each open PDK ships.
 
+**Measure the delays for the timing file** is offered for a block with logic pins (the line `* digital: clk in, q out` in
+the netlist). It pulses each logic input, with the other logic inputs low and then high, and measures when each logic output
+answers, for three input edges (0.05, 0.5, 2 ns) and three loads (5, 50, 200 fF), with the wiring of the layout. The delays
+go into the block's `.lib`, so the timing check of a chip counts the block instead of taking it as instant. An output that
+answers to one edge of an input only gets a clock-edge delay. Set the levels of the analog pins for these runs in the
+netlist: `* timing: inp=0.65 inn=0.55 ibias=1uA`. Setup and hold times are not measured.
+
 **Specification table** (under the results) opens one page to print: every target against the simulation, the simulation with
 the wiring, the corners and Monte Carlo, with pass, FAIL or "open" where a check was not run yet.
 
@@ -361,6 +395,20 @@ After a full chip, press **Put it on a circuit board**. ChipPilot adds the chip 
 
 Then place and route the board in CircuitPilot. After you change the chip, press the button again and the part gets the
 new pins.
+
+**Package**: the smallest QFN that holds the die and the pads is taken. Pick a larger one when you need room; the bonding
+diagram then shows the longer wires.
+
+**Make the test board** makes the board for the first chips instead:
+
+- two rows for a Raspberry Pi Pico. Every digital pin of the chip goes through 100 Ω to the Pico pin that the test sketch
+  (under Test plan) uses, so the sketch runs without rewiring. The Pico also gives the 3.3 V.
+- a jumper in every supply of the chip: take it off and put an ammeter across to measure the current,
+- the capacitors, the core regulator, the bias parts of the analog pins, a power light and a header with every signal.
+- **Pins of the chip at** another voltage than 3.3 V: level shifters (TXS0108E) stand between the chip and the Pico, and
+  the pin supply comes in on its own header.
+
+Use an empty project for it. A chip with more digital pins than the Pico has keeps the rest on the header.
 
 The package is a plan: a packaging house has to confirm the bonding diagram.
 
@@ -391,7 +439,8 @@ The card **To the foundry and back** appears for a full chip.
   that none is too long and that the die fits. After a build it uses the real pad positions. Print it, or save the table (CSV).
   The packaging company has to accept it.
 - **Ready for tape-out?** lists what has to be true before you send the GDS: testbench, build from the files that are open now,
-  DRC, LVS, antenna, density, timing, seal ring, metal fill, bonding, and for each analog block its layout, wiring, corners and
+  the clock check, DRC, LVS, antenna, density, timing, the proof that the gates match the Verilog, the measured power, the
+  voltage drop, seal ring, metal fill, bonding, and for each analog block its layout, wiring, corners and
   yield. A check that did not run counts as open, not as passed. Five points only people can confirm; they belong to one build.
 - **Test plan** says what to measure when the chip comes back, in order: shorts, supplies, current, logic, highest clock, and
   the figures of the analog blocks with their limits. The test sketch for a Raspberry Pi Pico or an ESP32 plays your testbench on the real chip and prints
@@ -452,6 +501,10 @@ AI clients that speak MCP (Claude, Codex and others) can drive ChipPilot through
 | `chip_simulate` with `gates: true` | Run the testbench on the finished gates |
 | `chip_equivalence` | Prove that the gates do the same as the Verilog |
 | `chip_voltage_drop` | Worst and average voltage drop of the supply grid |
+| `chip_power` | Power from the activity of the testbench on the finished gates, per block |
+| `chip_clock_check` | Clock domains and every crossing between them |
+| `chip_analog_timing` | Measure the delays of an analog block into its timing file |
+| `chip_test_board` | The board to test the first chips, with a Raspberry Pi Pico |
 | `chip_check_gds` | Run the layout rules on a GDS file from another tool |
 | `chip_analog_spec` | The specification table of the analog block |
 | `chip_to_board` | Put the finished chip into the schematic with the parts around it |
@@ -511,7 +564,10 @@ Not yet:
 
 - Nothing made with ChipPilot on any of the three processes has been manufactured yet.
 - The DRC of a full chip with its metal fill takes 20 to 40 minutes on SkyWater and GlobalFoundries.
-- The timing file (.lib) of an analog block holds its pins and their loads, but no delays.
+- The timing file (.lib) of an analog block has delays only after you measure them, at one corner, and no setup or hold times.
+- Power by block was run on IHP 130 nm. The clock check was compared with hand-made examples, not with a commercial tool.
+- Clock gating and a build with two clocks were run on one small IHP design; a full chip with two clock pads was not built.
+- The test board was not manufactured.
 - The scripts for Synopsys, the Spectre netlist and the Calibre run files were not run in those tools.
 - The Tiny Tapeout frame follows their template as it was known when this was written.
 - The voltage drop of the supply grid is not calculated on SkyWater, because the rails join inside the pad cells.

@@ -8,6 +8,8 @@
 //   ChipPilot (js/chippilot.js)   experimental: Verilog to a GDS layout (the build runs in the app, chiptools.py)
 //   PanelPilot (js/panelpilot.js) many copies of the board on one production panel
 //   FlexPilot (js/flexpilot.js)   flexible boards: bends, stiffeners, checks
+//   SignalPilot (js/signalpilot.js) impedance, length match, return path, supply drop of the routed board
+//   ThermalPilot (js/thermalpilot.js) temperature map of the board from the part powers
 //   SensorPilot (js/sensorpilot.js) from a sensor to its amplifier, filter and ADC
 //   IP manager (js/ippilot.js)    finished chip blocks with their versions, on this PC
 // A tool is one file that calls Pilots.register({ id, name, icon, blurb, open(root, P) }). open() draws into root and

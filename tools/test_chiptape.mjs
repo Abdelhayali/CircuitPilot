@@ -20,7 +20,11 @@ ok(T.bonding({ ...cfg, pdk: 'mypdk' }).error, 'no pad ring: an error, not a pict
 
 const good = { id: 'r1', state: 'done', full: true, top: 'counter', files: ['gds'], period: 20, clock: 'clk', steps: ['62-klayout-sealring', '63-klayout-filler'], metrics: { klayout__drc_error__count: 0, design__lvs_error__count: 0, antenna__violating__nets: 0, klayout__antenna_error__count: 0, klayout__density_error__count: 0, design__disconnected_pin__count: 0, timing__setup_vio__count: 0, timing__hold_vio__count: 0, timing__setup__ws: 5, timing__hold__ws: 0.1 }, drc_cells: {} };
 const o = { sim: true, same: true, blocks: [], pads, die: [1060, 1060] };
-let r = T.tapeout(cfg, good, o); ok(!r.ready && r.bad === 0 && r.open === 5, `a clean chip still needs five confirmations by people (${r.bad} bad, ${r.open} open)`);
+let r = T.tapeout(cfg, good, o); ok(!r.ready && r.bad === 0 && r.open === 8 && ['synchronizer', 'proof', 'Power measured'].every(w => r.items.some(i => i.state === 'open' && i.what.includes(w))), 'the clock check, the proof and the power count as open until they ran');
+Object.assign(cfg, { cdc: { key: T.filesKey(cfg.files), problems: 0, warnings: 0, safe: 0, clocks: 1 }, equiv: { id: 'r1', proven: true }, power: { id: 'r1', total: 2.4e-4, blocks: [{ name: 'u_core', total: 1e-4, percent: 40 }] } });
+ok(T.tapeout({ ...cfg, cdc: { ...cfg.cdc, problems: 2 } }, good, o).items.some(i => i.state === 'bad' && /2 crossings are not safe/.test(i.text)) && T.tapeout({ ...cfg, equiv: { id: 'r1', proven: false } }, good, o).bad === 1 && T.tapeout({ ...cfg, power: { id: 'r0', total: 1 } }, good, o).open === 6 && T.tapeout({ ...cfg, cdc: { ...cfg.cdc, key: 1 } }, good, o).open === 6, 'an unsafe crossing and a failed proof count as failed; results of another build or other files do not count');
+ok(/240 µW, most in u_core/.test(T.tapeout(cfg, good, o).items.find(i => /Power measured/.test(i.what)).text), 'the measured power is named');
+r = T.tapeout(cfg, good, o); ok(!r.ready && r.bad === 0 && r.open === 5, `a clean chip still needs five confirmations by people (${r.bad} bad, ${r.open} open)`);
 const all = Object.fromEntries(T.HUMAN.map(h => [h[0], 'r1'])); ok(T.tapeout({ ...cfg, tapeConfirmed: all }, good, o).ready, 'ready when all is confirmed');
 ok(!T.tapeout({ ...cfg, tapeConfirmed: all }, { ...good, id: 'r2' }, o).ready, 'a new build has to be confirmed again');
 ok(T.tapeout(cfg, null, {}).bad === 2, 'nothing built, nothing simulated');

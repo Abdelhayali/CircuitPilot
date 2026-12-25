@@ -27,6 +27,10 @@ try {
   ok(a.design && a.design.top === 'uart' && a.design.testbench && b.ports.length > 5, 'chip_add_block: a block as the design, one more added');
   ok((await call('chip_analog_set', { template: 'comp_strongarm' })).saved === 'comp_strongarm.sp', 'an analog template by its id');
   await call('chip_set_design', { files: s.files, top: s.name, clock: 'clk', period_ns: 1000, process: 'ihp-sg13g2', build: 'chip', replace_all: true });
+  const tbd = await call('chip_test_board', { check_only: true, pin_voltage: 1.8 }); ok(tbd.package === 'QFN-20-EP' && tbd.level_shifters >= 1 && tbd.jumpers.length === 2 && typeof tbd.pico_pins === 'object' && tbd.header.includes('GND') && tbd.notes.some(n => /1\.8 V/.test(n)), 'chip_test_board shows the plan: ' + JSON.stringify(tbd).slice(0, 200));
+  ok(/cannot hold this chip/.test(JSON.stringify(await call('chip_test_board', { check_only: true, package_pins: 16 }))), 'a package that is too small is refused');
+  const cc = await call('chip_clock_check'); ok(!st.ready ? /not set up/.test(JSON.stringify(cc)) : /One clock|flip-flops/.test(cc.in_words || ''), 'chip_clock_check: ' + JSON.stringify(cc).slice(0, 160));
+  ok(/No build yet|unknown build|no gate netlist|testbench/i.test(JSON.stringify(await call('chip_power'))), 'chip_power without a build says so'); ok(/make the layout of this block first/.test(JSON.stringify(await call('chip_analog_timing', { block: 'nope' }))), 'chip_analog_timing without a layout says so');
   const look = await call('chip_to_board', { check_only: true }); ok(look.package === 'QFN-20-EP' && look.pins.length === 21, 'chip_to_board shows the package first: ' + look.package);
   const r = await call('chip_to_board'); ok(r.ref === 'U1' && Object.keys(r.parts).length === 14, 'the chip is in the schematic: ' + JSON.stringify(r).slice(0, 300));
   const erc = await call('run_erc'); ok(!JSON.stringify(erc).includes('"error"'), 'ERC: ' + JSON.stringify(erc).slice(0, 200));

@@ -397,6 +397,50 @@ yaml_version: 6
     return { files, top: name, pins: pin, oe, notes };
   }
 
+  // "clk_b 50, clk_c 100": the clocks of a design beside the first one, each with its period in ns
+  function moreClocks(text, mod, first) {
+    const out = [], errors = [], ins = mod ? mod.ports.filter(p => p.dir === 'input' && !p.width).map(p => p.name) : null;
+    for (const part of String(text || '').split(/[,;\n]+/).map(s => s.trim()).filter(Boolean)) {
+      const m = part.match(/^([A-Za-z_]\w*)\s*[=:\s]\s*([\d.]+)\s*(ns|mhz|khz)?$/i);
+      if (!m) { errors.push(`"${part}" is not a clock: write the input and its period, for example clk_b 50`); continue; }
+      const v = +m[2], unit = (m[3] || 'ns').toLowerCase(), period = unit === 'mhz' ? 1000 / v : unit === 'khz' ? 1e6 / v : v;
+      if (!(period > 0)) { errors.push(`The period of ${m[1]} is not a number above 0.`); continue; }
+      if (m[1] === first || out.some(c => c.port === m[1])) { errors.push(`${m[1]} is named twice.`); continue; }
+      if (ins && !ins.includes(m[1])) { errors.push(`${m[1]} is not a one-bit input of the top module.`); continue; }
+      out.push({ port: m[1], period: +period.toPrecision(6) });
+    }
+    return { clocks: out, errors };
+  }
+  const W = v => v == null ? '–' : v >= 1e-3 ? (v * 1e3).toPrecision(3) + ' mW' : v >= 1e-6 ? (v * 1e6).toPrecision(3) + ' µW' : (v * 1e9).toPrecision(3) + ' nW';
+  // the power of a build from the activity of its testbench: one sentence, and a table per block
+  function powerText(r) {
+    const t = r.total || {}, top = (r.blocks || [])[0];
+    return `Power while the testbench runs: ${W(t.total)} (${W(t.switching)} charging wires, ${W(t.internal)} inside the cells, ${W(t.leakage)} leakage)` + (top && r.blocks.length > 1 ? `. Most goes to ${top.name}: ${top.percent} %.` : '.');
+  }
+  function powerHtml(r, e = s => s) {
+    const max = Math.max(...(r.blocks || []).map(b => b.total), 1e-30), one = !r.kept;
+    const row = b => `<tr><td>${e(b.name)}</td><td style="text-align:right">${b.cells}</td><td style="text-align:right">${W(b.total)}</td><td style="text-align:right">${b.percent} %</td><td style="width:35%"><div style="height:9px;border-radius:3px;background:#2563eb;width:${Math.max(1, Math.round(100 * b.total / max))}%"></div></td><td class="small" style="text-align:right">${W(b.switching)}</td><td class="small" style="text-align:right">${W(b.internal)}</td><td class="small" style="text-align:right">${W(b.leakage)}</td></tr>`;
+    return `<div class="note">${e(powerText(r))}</div>
+      <table class="small" style="width:100%;border-collapse:collapse;margin:6px 0"><tr style="text-align:left"><th>Block</th><th style="text-align:right">Cells</th><th style="text-align:right">Power</th><th style="text-align:right">Share</th><th></th><th style="text-align:right">Wires</th><th style="text-align:right">In cells</th><th style="text-align:right">Leakage</th></tr>${(r.blocks || []).map(row).join('')}</table>
+      ${one ? '<div class="note">The gates of this build are not sorted by Verilog block. Tick <b>Keep the Verilog blocks apart</b> and build again to see each block.</div>' : ''}
+      <div class="small"><b>By kind:</b> ${(r.kinds || []).filter(k => k.total > 0).map(k => `${e(k.name.toLowerCase())} ${W(k.total)}`).join(', ')}. <b>Hungriest cells:</b> ${(r.top || []).slice(0, 5).map(c => `${e(c.name)} (${e(c.cell.replace(/^.*__|^sg13g2_/, ''))}) ${W(c.total)}`).join(', ')}.</div>
+      <div class="note">${r.activity === 'vcd' ? `Every signal was recorded in the simulation of the gates (${(r.signals || {}).vcd || 0} signals), typical corner${r.corner ? ' ' + e(r.corner) : ''}.` : ''} ${(r.notes || []).map(e).join('. ')}${(r.notes || []).length ? '.' : ''} The figure belongs to this testbench: a testbench that does little gives a low power.</div>`;
+  }
+  // the clocks of a design and what crosses between them
+  function cdcText(r) {
+    if (!r.clocks.length) return 'The design has no flip-flops, so there is nothing to check.';
+    const fam = new Set(r.clocks.map(c => c.family)).size;
+    if (fam < 2) return `One clock (${r.clocks.map(c => c.name).join(', ')}), ${r.flops} flip-flops: nothing crosses between clocks.`;
+    return `${fam} clocks that are not related, ${r.flops} flip-flops. ` + (r.problems ? `${r.problems} crossing${r.problems > 1 ? 's are' : ' is'} not safe.` : r.warnings ? 'Every crossing has a synchronizer; look at the warnings.' : `All ${r.safe} crossing${r.safe === 1 ? '' : 's'} go through a synchronizer.`);
+  }
+  function cdcHtml(r, e = s => s) {
+    const mark = { ok: ['✓', '#047857'], bus: ['!', '#b45309'], reset: ['✗', '#b91c1c'], no_sync: ['✗', '#b91c1c'], logic: ['✗', '#b91c1c'] };
+    return `<div class="note"><b>${e(cdcText(r))}</b></div>
+      <table class="small" style="width:100%;border-collapse:collapse;margin:6px 0"><tr style="text-align:left"><th>Clock</th><th style="text-align:right">Flip-flops</th><th>Comes from</th></tr>${r.clocks.map(c => `<tr><td>${e(c.name)}</td><td style="text-align:right">${c.flops}</td><td>${e(c.kind)}${c.family !== c.name ? ', made from ' + e(c.family) : ''}${c.gated ? `. <span style="color:#b45309">Gates sit in this clock for ${c.gated} flip-flops: a hand-made clock gate can glitch. Use an enable and tick Clock gating instead.</span>` : ''}${c.kind === 'made by gates' ? ' <span style="color:#b45309">A clock made by gates can glitch.</span>' : ''}</td></tr>`).join('')}</table>
+      ${r.crossings.length ? `<table class="small" style="width:100%;border-collapse:collapse"><tr style="text-align:left"><th></th><th>Signal</th><th>From → to</th><th>Read by</th><th>What to do</th></tr>${r.crossings.map(x => `<tr style="vertical-align:top"><td style="color:${mark[x.status][1]};font-weight:700">${mark[x.status][0]}</td><td>${e(x.signal)}${x.bits > 1 ? ` (${x.bits} bits)` : ''}</td><td>${e(x.from)} → ${e(x.to)}</td><td>${x.into.map(e).join(', ')}</td><td>${e(x.text)}</td></tr>`).join('')}</table>` : ''}
+      <div class="note">Clocks that are made from one source (a divided clock) count as related. The timing check of the build does not look at paths between unrelated clocks, so this check is what guards them. It reads the structure of the Verilog; it does not prove that a handshake or a FIFO is correct.</div>`;
+  }
+
   // the voltage drop of a build in words, and as a picture on a canvas (blue: no drop, red: the worst)
   function dropText(r) {
     const worst = r.nets.reduce((a, b) => (b.worst_mv > a.worst_mv ? b : a)), pct = Math.max(...r.nets.map(n => n.percent || 0));
@@ -607,7 +651,7 @@ ${o.clock ? 'set_propagated_clock [all_clocks]' : ''}
     const outside = d => Object.entries(groups).filter(([n, g]) => g[0].dir === d && n !== o.clock).map(([n, g]) => n + '_PAD' + (g[0].bit === null ? '' : '[*]'));
     return { errors, top: 'chip_top', verilog, sdc, pads, die: [side, side], core, list, signals: sig.length, analog: sig.filter(s => s.kind === 'analog').length, supplies: power.length, drive, lib: P.lib, bond: P.bond, padSize: P.padSize || 70, bondAt: P.bondAt || 105,
       rails: { nets, pins: [...P.power, ...Object.values(P.own || {})] }, direct: sig.some(s => s.direct), io: { inputs: outside('input'), outputs: outside('output') },      // for the export to Genus and Innovus
-      clockPort: o.clock ? o.clock + '_PAD' : '', clockNet: o.clock ? `pad_${o.clock}/${P.pin.toCore}` : '' };
+      clockPort: o.clock ? o.clock + '_PAD' : '', clockNet: o.clock ? `pad_${o.clock}/${P.pin.toCore}` : '', toCore: P.pin.toCore };
   }
 
   // The user's own blocks (an analog block drawn elsewhere, a memory...): [{ name, gds, lef, inst, x, y, rot }] → LibreLane's MACROS.
@@ -1047,6 +1091,9 @@ Do not claim that something passed unless the tool's result says so. If a result
         <div class="field"><label>Clock input</label><select id="cpClock"></select></div>
         <div class="field"><label>Clock period (ns)</label><input id="cpPeriod" type="number" min="0.5" step="0.5" value="${esc(cfg.period)}"></div>
         <div class="note" id="cpFreq"></div>
+        <div class="field" title="Inputs that are clocks beside the first one, each with its period in ns. They count as not related to each other: the timing check leaves the paths between them out, and Check the clocks looks at them."><label>More clocks</label><input id="cpClocks" placeholder="clk_b 50, clk_c 100" value="${esc(cfg.clocks || '')}" spellcheck="false"></div>
+        <div style="margin:4px 0"><button id="cpCdc" title="Which clock each flip-flop runs on, and whether every signal that goes from one clock to another passes a synchronizer">Check the clocks</button></div>
+        <div id="cpCdcOut"></div>
       </div>
       <div class="card"><h3>Process and size</h3>
         <div class="field"><label>Build</label><select id="cpKind"><option value="core"${cfg.kind === 'core' ? ' selected' : ''}>Core block (no pads)</option><option value="chip"${cfg.kind === 'chip' ? ' selected' : ''}>Full chip: pads, bond pads, seal ring</option><option value="mine"${cfg.kind === 'mine' ? ' selected' : ''}>Full chip, my own top with pads</option></select></div>
@@ -1074,6 +1121,8 @@ Do not claim that something passed unless the tool's result says so. If a result
         <div id="cpIssues"></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap"><button id="cpBuild" class="primary">Build GDS</button><button id="cpSynth" title="Stops after synthesis: checks the Verilog and counts the cells in under a minute">Check only</button><button id="cpCancel" class="hidden">Cancel</button></div>
         <label class="small" id="cpScanRow" style="display:block;margin:6px 0 2px" title="Every flip-flop becomes a scan flip-flop, joined into a chain. With it you can shift test patterns through finished chips to find the bad ones. New pins: scan_enable_0, scan_in_0."><input type="checkbox" id="cpScan"> Add a scan chain for testing (core block)</label>
+        <label class="small" style="display:block;margin:6px 0 2px" title="Registers that have an enable get a gated clock: their clock stands still while they keep their value. It saves power in designs with many registers that change seldom."><input type="checkbox" id="cpGate"${cfg.clockGate ? ' checked' : ''}> Clock gating for registers with an enable</label>
+        <label class="small" style="display:block;margin:6px 0 2px" title="The Verilog modules stay apart in the gates. The power report can then show each block. The chip gets a little larger, because the tools cannot simplify across the borders of a block."><input type="checkbox" id="cpKeep"${cfg.keepBlocks ? ' checked' : ''}> Keep the Verilog blocks apart (power per block)</label>
         <div class="note">Experimental. A build takes a few minutes for a small design. The first one also downloads the process files.</div>
       </div>
       <details class="card" id="cpCad"><summary style="cursor:pointer"><b class="small" style="text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Export: Cadence, Synopsys, Tiny Tapeout</b></summary><div id="cpCadBody"></div></details>
@@ -1257,7 +1306,10 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (typeof ChipBoard === 'undefined' || cfg.kind === 'mine') { box.classList.add('hidden'); return; } box.classList.remove('hidden');
       const pin = ChipBoard.pinout(cfg), there = cfg.board && onBoard(cfg.board.ref, cfg.board.key);
       box.innerHTML = `<h3>After the chip: circuit board and datasheet</h3>${pin.error ? `<div class="note">${esc(pin.error)}</div>` : `<div>The chip goes into a <b>${esc(pin.package)}</b> package (${pin.body} × ${pin.body} mm, ${pin.pins.filter(p => p.kind !== 'nc').length - 1} pins used).${there ? ` It is on the board of this project as <b>${esc(cfg.board.ref)}</b>.` : ''}</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0"><button class="primary" id="cpToPcb">${there ? 'Update the chip on the board' : 'Put it on a circuit board'}</button><button id="cpSheet">Open the datasheet</button><button id="cpSheetDl">Download the datasheet</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0"><button class="primary" id="cpToPcb">${there ? 'Update the chip on the board' : 'Put it on a circuit board'}</button>${there ? '' : '<button id="cpTestPcb" title="A board to test the first chips: a Raspberry Pi Pico plugs in and runs the test sketch, every supply has a jumper to measure its current, and all pins are on a header">Make the test board</button>'}<button id="cpSheet">Open the datasheet</button><button id="cpSheetDl">Download the datasheet</button></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:4px 0"><label class="small">Package <select id="cpPkg"><option value="0">smallest that fits (QFN-${pin.choices[0].pins})</option>${pin.choices.map(c => `<option value="${c.pins}"${c.pins === pin.chosen ? ' selected' : ''}>QFN-${c.pins}, ${c.body} × ${c.body} mm</option>`).join('')}</select></label>
+          <label class="small" title="The voltage of the chip's pins. At another voltage than 3.3 V the test board gets level shifters between the chip and the Pico.">Pins of the chip at <select id="cpVio">${[3.3, 1.2, 1.8, 2.5, 5].map(v => `<option value="${v}"${v === (+cfg.vio || 3.3) ? ' selected' : ''}>${v} V</option>`).join('')}</select></label></div>
+        ${pin.wrong ? `<div class="warnbox">${esc(pin.wrong)}</div>` : ''}
         <details><summary class="small muted">Package and pins</summary><div style="max-width:460px;margin-top:6px">${ChipBoard.pinSvg(pin, {})}</div></details>
         <div class="note">On the board: the chip with its symbol and footprint, a capacitor at every supply pin, a 1.2 V regulator, bias and reference parts for the analog pins, and a pin header. Then place and route the board in CircuitPilot as usual.</div>`}`;
       const tape = $('#cpTape'); if (tape) { tape.classList.toggle('hidden', !!pin.error); if (!pin.error && typeof ChipTape !== 'undefined') ChipTape.panel({ box: tape, cfg, P, api, save, job: () => job && (job.top === cfg.top || job.full) ? job : null, state: tapeState }); }
@@ -1270,6 +1322,15 @@ Do not claim that something passed unless the tool's result says so. If a result
       try { o.rtl = await api('rtl', { files: designOnly(cfg.files), top: cfg.top }); } catch (e) { o.rtlError = e.message; }
       return ChipBoard.datasheet(cfg, job && (job.top === cfg.top || job.full) ? job : null, o);
     };
+    async function toTestBoard(btn) {
+      btn.disabled = true;
+      try {
+        const st = tapeState(), plan = ChipTape.testPlan(cfg, { job, analog: cfg.analog, vectors: cfg.vectors && cfg.vectors.key === st.key ? cfg.vectors.v : null }), fw = ChipTape.firmware(plan, { board: 'pico' });
+        const r = await ChipBoard.placeTest(cfg, (n, i) => Engine.exec(n, i, 'agent'), fw.error ? null : fw, { vio: +cfg.vio || 3.3 }); cfg.testBoard = 'pico'; save();
+        P.toast(`The test board is in the schematic: ${r.ref}, ${r.parts} parts, two rows for a Raspberry Pi Pico, ${r.jumpers.length} current jumpers${r.shifters.length ? ', ' + r.shifters.length + ' level shifters' : ''}. ${fw.error ? fw.error + ' ' : ''}Next: place and route the board. The test sketch is under Test plan. ${r.notes.slice(-1)[0] || ''}`, 14000);
+        document.querySelectorAll('dialog[open]').forEach(d => d.close()); Pilots.close();
+      } catch (e) { P.toast(e.message, 9000); btn.disabled = false; }
+    }
     async function toBoard(btn) {
       btn.disabled = true;
       try {
@@ -1298,7 +1359,7 @@ Do not claim that something passed unless the tool's result says so. If a result
         ${directRows(job)}
         ${cellRows.length ? `<details style="margin-top:8px"${job.to ? ' open' : ''}><summary class="small muted">Cells used (${cellRows.reduce((n, c) => n + c[1], 0)} from synthesis, ${cellRows.length} kinds)</summary><table class="pt" style="max-width:420px"><tr><th>Cell</th><th>What it is</th><th class="num">Count</th></tr>${cellRows.map(c => `<tr><td><code>${esc(c[0])}</code></td><td class="muted">${esc(cellKind(c[0]))}</td><td class="num">${c[1]}</td></tr>`).join('')}</table></details>` : ''}
         ${(job.warnings || []).length ? `<details style="margin-top:6px"><summary class="small muted">${job.warnings.length} warnings from the flow</summary><pre class="small" style="max-height:200px;overflow:auto;white-space:pre-wrap">${esc(job.warnings.join('\n'))}</pre></details>` : ''}
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px">${has('gds') ? '<button class="primary" data-get="gds">Download GDS</button>' : ''}${has('netlist') ? '<button data-get="netlist">Gate netlist (.v)</button>' : ''}${has('def') ? '<button data-get="def">DEF</button>' : ''}${has('netlist') ? '<button id="cpEquiv" title="A proof that the finished gates do the same as your Verilog. No testbench is needed.">Prove gates = Verilog</button>' : ''}${!job.to ? '<button id="cpDrop" title="Where the supply voltage sags inside the chip, from the analysis of the build">Voltage drop map</button>' : ''}<button data-get="all" title="One zip: GDS, LEF, DEF, netlists, SPICE, Verilog, timing files, reports">All files (.zip)</button><button data-get="metrics">All figures (.json)</button><button data-get="log">Log</button><button data-get="config">LibreLane config</button></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 4px">${has('gds') ? '<button class="primary" data-get="gds">Download GDS</button>' : ''}${has('netlist') ? '<button data-get="netlist">Gate netlist (.v)</button>' : ''}${has('def') ? '<button data-get="def">DEF</button>' : ''}${has('netlist') ? '<button id="cpEquiv" title="A proof that the finished gates do the same as your Verilog. No testbench is needed.">Prove gates = Verilog</button>' : ''}${!job.to ? '<button id="cpDrop" title="Where the supply voltage sags inside the chip, from the analysis of the build">Voltage drop map</button>' : ''}${has('netlist') ? '<button id="cpPower" title="Runs your testbench on the finished gates, records every signal and works out the power from it, per block">Power by block</button>' : ''}<button data-get="all" title="One zip: GDS, LEF, DEF, netlists, SPICE, Verilog, timing files, reports">All files (.zip)</button><button data-get="metrics">All figures (.json)</button><button data-get="log">Log</button><button data-get="config">LibreLane config</button></div>
         ${has('gds') ? `<div style="margin:6px 0"><button data-gdsview="1">Open the layout viewer</button> <span class="note">pan, zoom and switch layers</span></div><div id="cpView"></div>` : ''}
         ${has('png') ? `<div id="cpPng" class="note">Loading the layout picture…</div>` : ''}
         <details style="margin-top:8px"><summary class="small muted">Log (last lines)</summary><pre class="small" style="max-height:260px;overflow:auto;white-space:pre-wrap">${esc(job.log || '')}</pre></details>
@@ -1354,7 +1415,8 @@ Do not claim that something passed unless the tool's result says so. If a result
         const chip = full && mod ? makeChip(mod, { pdk: padKey(), clock: cfg.clock || '', drive: cfg.drive, minDie: blockDie(cfg.blocks) }) : null;
         let extra = {}; try { extra = (cfg.extra || '').trim() ? JSON.parse(cfg.extra) : {}; } catch (e) { }
         const mac = macros(cfg.blocks, !!chip); if (Object.keys(mac.macros).length) extra = Object.assign({ MACROS: mac.macros }, extra);
-        const r = await api('build', { files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk === 'own' ? (cfg.ownImp || cfg.ownPdk) : cfg.pdk, util: +cfg.util || 40, die: die && cfg.kind === 'core' ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top,
+        const mc = moreClocks(cfg.clocks, mod, cfg.clock || ''); if (mc.errors.length) throw new Error(mc.errors[0]);
+        const r = await api('build', { keep_blocks: !!cfg.keepBlocks, clock_gate: cfg.clockGate ? 4 : 0, clocks: mc.clocks.map(c => chip ? Object.assign({ pin: `pad_${c.port}/${chip.toCore}` }, c) : c), files: designOnly(cfg.files), top: cfg.top, clock: cfg.clock || '', period: +cfg.period || 20, pdk: cfg.pdk === 'own' ? (cfg.ownImp || cfg.ownPdk) : cfg.pdk, util: +cfg.util || 40, die: die && cfg.kind === 'core' ? [+die[1], +die[2]] : null, to: to || '', name: cfg.top,
           chip: chip ? { verilog: chip.verilog, sdc: chip.sdc, pads: chip.pads, die: chip.die, core: chip.core, clockPort: chip.clockPort, clockNet: chip.clockNet } : null, flow: cfg.kind === 'mine' && !to ? 'Chip' : '', magic_drc: !!cfg.magicDrc, scan: !!cfg.scan && cfg.kind === 'core' && !to,
           own: cfg.pdk === 'own' ? (cfg.ownImp ? { imported: cfg.ownImp } : { root: cfg.ownRoot, pdk: cfg.ownPdk, scl: cfg.ownScl, pad: cfg.ownPad }) : null, folder: cfg.folder || '', extra });
         cfg.last = r.id; cfg.built = { id: r.id, key: filesKey() }; save(); png = ''; pngFor = '';
@@ -1485,6 +1547,21 @@ Do not claim that something passed unless the tool's result says so. If a result
         try { const u = new Uint8Array(anyGds.buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); note.innerHTML = gdsCheckHtml(await api('check_gds', { process: cfg.pdk, data: btoa(s) }), esc); }
         catch (er) { note.textContent = er.message; } t.disabled = false; return;
       }
+      if (t.id === 'cpPower') {
+        const g = gateSim(cfg, job); if (g.error) { P.toast(g.error, 7000); return; }
+        let box = $('#cpPowerOut'); if (!box) { box = document.createElement('div'); box.id = 'cpPowerOut'; box.style.margin = '8px 0'; t.closest('div').insertAdjacentElement('afterend', box); }
+        t.disabled = true; box.innerHTML = '<div class="note">Running the testbench on the gates and adding up the power… this can take a few minutes.</div>';
+        try { const r = await api('power', Object.assign(g, { own: cfg.pdk === 'own' && cfg.ownImp ? { imported: cfg.ownImp } : null })); cfg.power = { id: job.id, total: r.total.total, simOk: r.sim_ok, blocks: r.blocks.slice(0, 8).map(b => ({ name: b.name, total: b.total, percent: b.percent })) }; save(); box.innerHTML = powerHtml(r, esc); }
+        catch (er) { box.innerHTML = `<div class="warnbox">${esc(er.message)}</div>`; } t.disabled = false; return;
+      }
+      if (t.id === 'cpCdc') {
+        cfg.files[cur] = $('#cpCode').value; const box = $('#cpCdcOut'), mod = modules(designOnly(cfg.files)).find(m => m.name === cfg.top);
+        t.disabled = true; box.innerHTML = '<div class="note">Reading the clocks…</div>';
+        try { const r = await api('cdc', { files: designOnly(cfg.files), top: cfg.top }); cfg.cdc = { key: filesKey(), problems: r.problems, warnings: r.warnings, safe: r.safe, clocks: r.clocks.length }; save();
+          const fam = [...new Set(r.clocks.filter(c => c.kind === 'input').map(c => c.name))], mc = moreClocks(cfg.clocks, mod, cfg.clock || '').clocks.map(c => c.port), miss = fam.filter(n => n !== cfg.clock && !mc.includes(n));
+          box.innerHTML = cdcHtml(r, esc) + (miss.length ? `<div class="warnbox">${esc(miss.join(', '))} ${miss.length > 1 ? 'are clocks' : 'is a clock'} in the Verilog but ${miss.length > 1 ? 'are' : 'is'} not named above: add ${miss.length > 1 ? 'them' : 'it'} under More clocks with ${miss.length > 1 ? 'their periods' : 'its period'}, or the build will not time ${miss.length > 1 ? 'their' : 'its'} flip-flops.</div>` : ''); }
+        catch (er) { box.innerHTML = `<div class="warnbox">${esc(er.message)}</div>`; } t.disabled = false; return;
+      }
       if (t.id === 'cpDrop' || t.dataset.dropnet) {
         try { if (!dropFor || dropFor.id !== job.id) dropFor = await api('irdrop', { id: job.id }); } catch (er) { P.toast(er.message, 8000); return; }
         let box = $('#cpDropOut'); if (!box) { box = document.createElement('div'); box.id = 'cpDropOut'; box.style.margin = '8px 0'; t.closest('div').insertAdjacentElement('afterend', box); }
@@ -1513,6 +1590,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     root.addEventListener('click', async e => {
       const t = e.target;
       if (t.id === 'cpToPcb') toBoard(t);
+      else if (t.id === 'cpTestPcb') toTestBoard(t);
       else if (t.id === 'cpSheet' || t.id === 'cpSheetDl') {
         try { const n = (cfg.top || 'chip') + '-datasheet.html'; t.disabled = true; if (t.id === 'cpSheet') await P.openPage(n, sheetHtml); else P.download(n, await sheetHtml(), 'text/html'); } catch (er) { P.toast(er.message, 7000); } finally { t.disabled = false; }
       }
@@ -1531,7 +1609,12 @@ Do not claim that something passed unless the tool's result says so. If a result
       if (t.id === 'cpDrive') cfg.drive = +t.value;
       if (pdkChange(t)) return;
       if (t.id === 'cpMagic') { cfg.magicDrc = t.checked; save(); return; }
+      if (t.id === 'cpPkg') { cfg.pkg = +t.value || 0; save(); drawBoard(); return; }
+      if (t.id === 'cpVio') { cfg.vio = +t.value || 3.3; save(); return; }
       if (t.id === 'cpScan') { cfg.scan = t.checked; save(); return; }
+      if (t.id === 'cpGate') { cfg.clockGate = t.checked; save(); return; }
+      if (t.id === 'cpKeep') { cfg.keepBlocks = t.checked; save(); return; }
+      if (t.id === 'cpClocks') { cfg.clocks = t.value.trim(); save(); return; }
       if (t.id === 'cpAuto') { cfg.chatAuto = t.checked; save(); return; }
       for (const [id, key] of [['cpOwnRoot', 'ownRoot'], ['cpOwnPdk', 'ownPdk'], ['cpOwnScl', 'ownScl'], ['cpOwnPad', 'ownPad'], ['cpFolder', 'folder'], ['cpExtra', 'extra']]) if (t.id === id) cfg[key] = t.value.trim();
       if (t.dataset.bk) { const i = +t.closest('[data-blk]').dataset.blk; cfg.blocks[i][t.dataset.bk] = /^(x|y)$/.test(t.dataset.bk) ? +t.value || 0 : t.value.trim(); save(); drawDesign(); return; }
@@ -1555,7 +1638,7 @@ Do not claim that something passed unless the tool's result says so. If a result
     return () => { closed = true; if (analogUi) analogUi.close(); if (chatBusy) chatBusy.abort(); if (viewer) viewer.destroy(); clearInterval(timer); clearTimeout(typing); cfg.files[cur] = $('#cpCode') ? $('#cpCode').value : cfg.files[cur]; save(); };
   }
 
-  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, addPads, macros, allFiles, TOUR, gdsCheckText, tinyTapeout, dropText, dropDraw, equivText, gateWrapper, gateSim, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES, DLIB, libBlock, libText };
+  return { open, blockDie, blockModel, blockSvg, modules, ports, check, summary, progress, phaseOf, guessClock, cellKind, isTb, designOnly, benchOf, makeBench, verdict, hex, timeUnit, makeChip, addPads, macros, allFiles, TOUR, gdsCheckText, tinyTapeout, dropText, dropDraw, moreClocks, powerText, powerHtml, cdcText, cdcHtml, equivText, gateWrapper, gateSim, parseReply, chatContext, resultText, transcript, AI_SYSTEM, PADS, SAMPLES, DLIB, libBlock, libText };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'chip', name: 'ChipPilot', icon: '▣', blurb: 'Verilog to GDS, analog SPICE (experimental)',
   long: 'Experimental chip design: write Verilog, build it with the free LibreLane flow on this PC and get the GDS layout, with cell count, speed, power and the layout checks. Analog: simulate and size a SPICE netlist with the foundry models of the IHP 130 nm process.', open: ChipPilot.open });

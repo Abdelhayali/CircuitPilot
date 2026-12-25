@@ -752,6 +752,72 @@ ok(c.api("ip_remove", {"name": "amp", "version": "v1"})["removed"] == "amp v1" a
 c.api("ip_remove", {"name": "cnt", "version": "v1"})
 ok([i["name"] for i in c.api("ip_list")["items"]] == ["amp"], "a block with no version left is gone from the list")
 
+# ---------- power from a simulation, clock crossings, more clocks, delays of analog blocks ----------
+cells = [("u_a._1_", "inv", ["u_a.x"], ["n1"]), ("_2_", "nand", ["n1"], ["in0"]), ("u_b.r$_DFF_P_", "dff", ["u_b.q"], ["u_a.x"]), ("clkbuf_0_clk", "buf", ["clknet_0_clk"], ["clk"]),
+         ("pad_x", "sg13g2_IOPadIn", ["p2c"], ["x_PAD"]), ("_9_", "buf", ["_10_"], ["_11_"])]
+pw = {"u_a._1_": (1e-6, 2e-6, 0, 3e-6), "_2_": (1e-6, 0, 0, 1e-6), "u_b.r$_DFF_P_": (5e-6, 0, 0, 5e-6), "clkbuf_0_clk": (4e-6, 4e-6, 0, 8e-6), "pad_x": (1e-6, 0, 0, 1e-6), "_9_": (0, 0, 0, 5e-7)}
+g = {x["name"]: x for x in c.power_groups(cells, pw)}
+ok(set(g) == {"u_a", "u_b", "Clock tree", "IO pads", "Other logic"} and g["u_a"]["cells"] == 2 and abs(g["u_a"]["total"] - 4e-6) < 1e-12 and g["Clock tree"]["total"] == 8e-6 and g["Other logic"]["cells"] == 1,
+   "power: a gate without a name of its own counts for the block it feeds; clock tree and pads apart")
+g = {x["name"]: x for x in c.power_groups(cells, pw, kept=True)}
+ok(g["Top level"]["cells"] == 2 and g["u_a"]["cells"] == 1, "power: with the blocks kept apart, unnamed cells belong to the top level")
+big = [("core.u_a._1_", "inv", ["core.u_a.x"], []), ("core.u_b._2_", "inv", ["core.u_b.y"], []), ("core.u_b._3_", "inv", ["core.u_b.z"], [])]
+ok([x["name"] for x in c.power_groups(big, {})] == ["u_b", "u_a"] or {x["name"] for x in c.power_groups(big, {})} == {"u_a", "u_b"}, "power: one block that holds everything (the core of a chip) is opened one level")
+ok(c.power_block("u_x.cnt[3]") == "u_x" and c.power_block("_123_") == "" and c.power_block("clknet_2_1__leaf_clk") == "" and c.power_block("net45") == "" and c.power_block("top/u1/a") == "top", "power: the block of a name")
+log = "CP_HOW vcd\nCP_ANNOT_BEGIN\nvcd        12\nunannotated 0\nCP_ANNOT_END\nCP_TOTAL_BEGIN\nGroup  Internal Switching Leakage Total\nSequential 1.0e-06 2.0e-06 1.0e-09 3.001e-06 30%\nCombinational 2e-06 5e-06 0 7e-06 70%\nTotal 3.0e-06 7.0e-06 1.0e-09 1.0001e-05 100.0%\nCP_TOTAL_END\nCP_CELL\tu_a._1_\tinv\tu_a.x\tn1\nCP_CELL\tFILLER_0\tsg13g2_fill_1\t\t\nCP_NOTE library x.lib: missing\nCP_INST_BEGIN\n Internal Switching Leakage Total\n 1.0e-06 2.0e-06 0.0e+00 3.0e-06 u_a._1_\nCP_INST_END\n"
+cl, pwr, kinds, total, how, notes, seen = c.power_parse(log)
+ok(how == "vcd" and len(cl) == 1 and cl[0][2] == ["u_a.x"] and pwr["u_a._1_"][3] == 3e-6 and total["total"] == 1.0001e-05 and [k["name"] for k in kinds] == ["Sequential", "Combinational"] and seen == {"vcd": 12, "unannotated": 0} and notes == ["library x.lib: missing"],
+   "power: the answer of the timing tool is read; fill cells are left out")
+refuses(lambda: c.api("power", {"gates": {"id": "nope"}}), "unknown build", "power of an unknown build")
+# clock domains
+def ff(clk, d, q, t="$_DFF_P_", **more):
+    return {"type": t, "port_directions": dict({"C": "input", "D": "input", "Q": "output"}, **{k: "input" for k in more}), "connections": dict({"C": [clk], "D": [d], "Q": [q]}, **{k: [v] for k, v in more.items()})}
+gate = lambda t, y, *a: {"type": t, "port_directions": dict({"Y": "output"}, **{chr(65 + i): "input" for i in range(len(a))}), "connections": dict({"Y": [y]}, **{chr(65 + i): [x] for i, x in enumerate(a)})}
+mod = {"ports": {"clka": {"direction": "input", "bits": [2]}, "clkb": {"direction": "input", "bits": [3]}, "din": {"direction": "input", "bits": [4]}},
+       "netnames": {"src": {"bits": [10]}, "s1": {"bits": [11]}, "s2": {"bits": [12]}, "raw": {"bits": [13]}, "bus": {"bits": [20, 21]}, "b1": {"bits": [22, 23]}, "b2": {"bits": [24, 25]}, "mixed": {"bits": [14]}, "div": {"bits": [30]}, "slow": {"bits": [31]}},
+       "cells": {"a0": ff(2, 4, 10), "s1": ff(3, 10, 11), "s2": ff(3, 11, 12), "bad": ff(3, 40, 13), "and": gate("$_AND_", 40, 10, 12), "raw": ff(3, 10, 14),
+                 "bus0": ff(2, 4, 20), "bus1": ff(2, 4, 21), "b1_0": ff(3, 20, 22), "b1_1": ff(3, 21, 23), "b2_0": ff(3, 22, 24), "b2_1": ff(3, 23, 25),
+                 "div": ff(2, 41, 30), "inv": gate("$_NOT_", 41, 30), "slow": ff(30, 10, 31), "use": gate("$_AND_", 50, 14, 12)}}
+r = c.cdc_check(mod)
+st = {(x["signal"], x["status"]) for x in r["crossings"]}
+ok({k["name"]: k["flops"] for k in r["clocks"]} == {"clka": 4, "clkb": 8, "div": 1} and next(k for k in r["clocks"] if k["name"] == "div")["family"] == "clka", "clock check: three clocks, the divided one belongs to its source")
+ok(("src", "logic") in st and ("src", "no_sync") in st and ("src", "ok") in st and ("bus", "bus") in st and not any(x["to"] == "div" for x in r["crossings"]), "clock check: safe, without synchronizer, through gates, a bus; nothing between related clocks: " + str(sorted(st)))
+ok(r["problems"] == 2 and r["safe"] == 1 and r["warnings"] == 1 and r["flops"] == 13, "clock check: the counts")
+ok(c.cdc_check(mod, [["clka", "clkb"]])["crossings"] == [], "clock check: clocks named as related are not checked against each other")
+gm = {"ports": {"clk": {"direction": "input", "bits": [2]}, "en": {"direction": "input", "bits": [3]}}, "netnames": {}, "cells": {"g": gate("$_AND_", 5, 2, 3), "f": ff(5, 3, 6)}}
+ok(c.cdc_check(gm)["clocks"][0]["gated"] == 1 and c.cdc_check(gm)["warnings"] == 1, "clock check: a hand-made clock gate is named")
+ok(c.cdc_check({"cells": {}})["clocks"] == [] and c.cdc_check({"cells": {}})["problems"] == 0, "clock check: a design without flip-flops")
+refuses(lambda: c.api("cdc", {"files": {}, "top": "x"}), "no Verilog", "clock check without Verilog")
+# more clocks, clock gating, kept blocks in the build settings
+b0 = {"top": "t", "clock": "clk", "period": 10, "pdk": "ihp-sg13g2"}
+_p, cfg = c._config(dict(b0, clocks=[{"port": "clkb", "period": 50}], keep_blocks=True, clock_gate=4), ["t.v"])
+ok(cfg["CLOCK_PORT"] == ["clk", "clkb"] and cfg["PNR_SDC_FILE"] == "dir::cp_clocks.sdc" and cfg["SIGNOFF_SDC_FILE"] == "dir::cp_clocks.sdc" and cfg["SYNTH_HIERARCHY_MODE"] == "keep" and cfg["SYNTH_CLOCKGATE_MIN_WIDTH"] == 4 and cfg["SYNTH_CLOCKGATE_POSEDGE_ICG"].startswith("sg13g2_lgcp_1/"),
+   "build: more clocks, kept blocks and clock gating reach the settings")
+_p, cfg = c._config(b0, ["t.v"])
+ok(cfg["CLOCK_PORT"] == "clk" and "SYNTH_HIERARCHY_MODE" not in cfg and "SYNTH_CLOCKGATE_MIN_WIDTH" not in cfg and "PNR_SDC_FILE" not in cfg, "build: without the options nothing changes")
+sdc = c.clocks_sdc("clk", [{"port": "clkb", "period": 50, "pin": ""}])
+ok("create_clock [get_ports {clkb}] -name clkb -period 50" in sdc and "set_clock_groups -asynchronous -group {clk} -group {clkb}" in sdc and "$::env(CLOCK_PERIOD)" in sdc, "the constraints of two clocks that are not related")
+sdc = c.clocks_sdc("", [{"port": "clkb", "period": 50, "pin": "pad_clkb/p2c"}], True)
+ok("create_clock [get_pins {pad_clkb/p2c}] -name clkb -period 50" in sdc and "-group {clk} -group {clkb}" in sdc, "in a chip the second clock starts behind its pad")
+refuses(lambda: c._config(dict(b0, clocks=[{"port": "clk", "period": 5}]), ["t.v"]), "named twice", "a clock named twice")
+refuses(lambda: c._config(dict(b0, clocks=[{"port": "a b", "period": 5}]), ["t.v"]), "plain port name", "a clock that is not a name")
+refuses(lambda: c._config(dict(b0, pdk="gf180mcuD", clock_gate=4), ["t.v"]), "clock gating is set up for", "clock gating on a process without the cell")
+refuses(lambda: c._config(dict(b0, clock="", clocks=[{"port": "clkb", "period": 5}]), ["t.v"]), "first clock", "more clocks without a first one")
+# delays in the timing library of an analog block
+ok(c.timing_bias("* timing: inp=0.65 inn=550m ibias=1uA\n* other\n") == {"inp": ("v", 0.65), "inn": ("v", 0.55), "ibias": ("i", 1e-06)}, "the levels of analog pins for the delay runs")
+chk = {"top": "cmp", "ports": ["inp", "clk", "q", "vdd", "vss", "bias"], "map": {"inp": "inp", "clk": "clk", "q": "q", "vdd": "vdd", "vss": "vss", "bias": "bias"}}
+deck, tt = c.timing_deck(chk, {"clk": "in", "q": "out"}, c._cond({"vdd": 1.2}), "clk", {}, 20e-9, 0.5, 0.05, "design.sp", None, {"inp": ("v", 0.65)})
+ok("Vin clk 0 pulse(0 1.2 6e-09" in deck and "Vb_inp inp 0 0.65" in deck and "Cl_q q 0 0.05p" in deck and "Rb_bias bias mid_t 1meg" in deck and "X1 inp clk q vdd_t vss_t bias cmp" in deck and "meas tran x_q_a_rise when v(q)=0.6 rise=1 td=6e-09" in deck and tt["rise"] < tt["end_a"] < tt["fall"] < tt["end"],
+   "one delay run: the input pulses, analog pins are held, the output carries the load")
+arcs = c.timing_arcs({"x_q_a_fall": tt["rise"] + 1e-9, "s_q_a_fall": 2e-10, "x_q_b_rise": tt["fall"] + 2e-9, "x_q_a_rise": tt["end"]}, ["q"], tt)
+ok(arcs[("q", "a")][0] == "fall" and abs(arcs[("q", "a")][1] - 1e-9) < 1e-15 and arcs[("q", "b")][0] == "rise" and abs(arcs[("q", "b")][1] - 2e-9) < 1e-15, "the answers of an output are sorted by the input edge before them")
+tm = {"slews": [0.05, 0.5, 2], "loads": [0.005, 0.05, 0.2], "corner": "tt, 1.2 V, 27 °C", "arcs": [{"from": "clk", "to": "q", "edge": "rising_edge", "cell_rise": [[0.1, 0.2, 0.3]] * 3, "rise_transition": [[0.1, 0.2, 0.3]] * 3, "cell_fall": [[0.1, 0.2, 0.4]] * 3, "fall_transition": [[0.1, 0.2, 0.3]] * 3}]}
+lib = c.analog_lib("cmp", ["inp", "clk", "q", "qb"], {"clk": "input", "q": "output", "qb": "output"}, 100, 1.2, {"clk": 5}, tm)
+ok("lu_table_template (cp_delay)" in lib and 'index_2 ("0.005, 0.05, 0.2")' in lib and 'related_pin : "clk"' in lib and "timing_type : rising_edge" in lib and lib.count("cell_fall (cp_delay)") == 1 and '"0.10000, 0.20000, 0.40000"' in lib
+   and "pin (qb) { direction : output ; max_capacitance : 0.2 ; }" in lib and "Delays measured by simulation at tt" in lib and lib.count("{") == lib.count("}"), "the timing library with delays: a table per arc, outputs without an arc stay plain")
+ok("No delays inside" in c.analog_lib("cmp", ["q"], {"q": "output"}, 1, 1.2) and "lu_table_template" not in c.analog_lib("cmp", ["q"], {"q": "output"}, 1, 1.2), "without measured delays the library is as before")
+refuses(lambda: c.api("analog_timing", {"block": "nope"}), "make the layout of this block first", "delays of a block without a layout")
+
 import shutil
 shutil.rmtree(tmp, ignore_errors=True)
 print(f"{passed} passed, {failed} failed")

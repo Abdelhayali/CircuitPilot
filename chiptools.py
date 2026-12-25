@@ -770,6 +770,51 @@ def direct_nets(verilog):
     return list(dict.fromkeys(n + "_PAD" for n in re.findall(r"\.([A-Za-z_]\w*)\(\1_PAD\)", str(verilog or ""))))
 
 
+ICG = {"sky130A": "sky130_fd_sc_hd__dlclkp_1/GATE/CLK/GCLK", "ihp-sg13g2": "sg13g2_lgcp_1/GATE/CLK/GCLK"}     # the clock gate cell of each process: cell/enable/clock/gated clock
+
+
+def more_clocks(b):
+    """the clocks of a design beside the first: [{port, period, pin}] from b.clocks. pin: the pin inside a chip the clock starts at (after its pad)."""
+    out, seen = [], {str(b.get("clock") or "")}
+    for c in b.get("clocks") or []:
+        if not isinstance(c, dict):
+            continue
+        port, pin = str(c.get("port") or "").strip(), str(c.get("pin") or "").strip()
+        if not re.fullmatch(NAME, port) or port in seen or (pin and not re.fullmatch(NAME + "/" + NAME, pin)):
+            raise ValueError("a clock of the design is not a plain port name, or is named twice: " + port)
+        seen.add(port)
+        out.append({"port": port, "period": max(0.2, min(1e6, float(c.get("period") or 20))), "pin": pin})
+    return out[:8]
+
+
+def clocks_sdc(first, more, chip=False):
+    """timing constraints for a design with several clocks that are not related to each other: paths between them are not timed
+    (a crossing has to be made safe in the Verilog, with a synchronizer; the clock check looks at that)."""
+    if chip:                                         # added to the chip's own constraints, which already hold the first clock as "clk"
+        L = ["", "# more clocks, not related to the first"]
+        L += [f"create_clock [get_pins {{{c['pin']}}}] -name {c['port']} -period {c['period']:g}" for c in more]
+        L += [f"set_clock_uncertainty $::env(CLOCK_UNCERTAINTY_CONSTRAINT) [get_clocks {c['port']}]" for c in more]
+        L += ["set_clock_groups -asynchronous " + " ".join("-group {%s}" % n for n in ["clk"] + [c["port"] for c in more]), "set_propagated_clock [all_clocks]", ""]
+        return "\n".join(L)
+    names = [first] + [c["port"] for c in more]
+    L = ["# Timing of a design with several clocks, made by ChipPilot", "current_design $::env(DESIGN_NAME)", "set_units -time ns",
+         f"create_clock [get_ports {{{first}}}] -name {first} -period $::env(CLOCK_PERIOD)"]
+    L += [f"create_clock [get_ports {{{c['port']}}}] -name {c['port']} -period {c['period']:g}" for c in more]
+    L += ["set_clock_groups -asynchronous " + " ".join("-group {%s}" % n for n in names),
+          "set clk_ports [get_ports [list " + " ".join(names) + "]]", "set ins {}", "foreach p [all_inputs] { if {[lsearch -exact $clk_ports $p] < 0} { lappend ins $p } }",
+          "set io_delay [expr $::env(CLOCK_PERIOD) * $::env(IO_DELAY_CONSTRAINT) / 100]", f"set first [get_clocks {first}]",
+          "if {[llength $ins]} { set_input_delay $io_delay -clock $first $ins }", "set_output_delay $io_delay -clock $first [all_outputs]",
+          "set_max_fanout $::env(MAX_FANOUT_CONSTRAINT) [current_design]",
+          "if { [info exists ::env(MAX_TRANSITION_CONSTRAINT)] } { set_max_transition $::env(MAX_TRANSITION_CONSTRAINT) [current_design] }",
+          "if { [info exists ::env(MAX_CAPACITANCE_CONSTRAINT)] } { set_max_capacitance $::env(MAX_CAPACITANCE_CONSTRAINT) [current_design] }",
+          'if {[llength $ins]} { set_driving_cell -lib_cell [lindex [split $::env(SYNTH_DRIVING_CELL) "/"] 0] -pin [lindex [split $::env(SYNTH_DRIVING_CELL) "/"] 1] $ins }',
+          "set_load [expr $::env(OUTPUT_CAP_LOAD) / 1000.0] [all_outputs]",
+          "set_clock_uncertainty $::env(CLOCK_UNCERTAINTY_CONSTRAINT) [all_clocks]", "set_clock_transition $::env(CLOCK_TRANSITION_CONSTRAINT) [all_clocks]",
+          "set_timing_derate -early [expr 1 - [expr $::env(TIME_DERATING_CONSTRAINT) / 100.0]]", "set_timing_derate -late [expr 1 + [expr $::env(TIME_DERATING_CONSTRAINT) / 100.0]]",
+          "set_propagated_clock [all_clocks]", ""]
+    return "\n".join(L)
+
+
 def _config(b, names):
     own = _own(b)
     pdk = own["pdk"] if own else b.get("pdk") if b.get("pdk") in PDKS else "sky130A"
@@ -864,6 +909,24 @@ def _config(b, names):
         if cc.get("direct"):
             cfg["CP_DIRECT_TECH"] = json.dumps(cc["direct"])
         cfg["meta"]["substituting_steps"]["+OpenROAD.GeneratePDN"] = "CircuitPilot.DirectWires"     # right after the power grid, around it
+    if b.get("keep_blocks"):                         # the Verilog modules stay apart in the gates, so that the power can be given per block
+        cfg["SYNTH_HIERARCHY_MODE"] = "keep"
+    if b.get("clock_gate"):                          # registers with an enable get a gated clock instead of a multiplexer in front of each
+        icg = ICG.get(pdk) if not own else None
+        if not icg:
+            raise ValueError("clock gating is set up for: " + ", ".join(ICG) + ". On another process name the cell in the advanced settings: SYNTH_CLOCKGATE_POSEDGE_ICG")
+        cfg["SYNTH_CLOCKGATE_POSEDGE_ICG"] = icg
+        cfg["SYNTH_CLOCKGATE_MIN_WIDTH"] = max(1, min(256, int(b.get("clock_gate") if not isinstance(b.get("clock_gate"), bool) else 4)))
+    more = more_clocks(b)
+    if more:
+        if chip:
+            cfg["CLOCK_PORT"] = [cfg["CLOCK_PORT"]] + [c["port"] + "_PAD" for c in more] if cfg.get("CLOCK_PORT") else [c["port"] + "_PAD" for c in more]
+            cfg["CLOCK_NET"] = ([cfg["CLOCK_NET"]] if cfg.get("CLOCK_NET") else []) + [c["pin"] for c in more]
+        else:
+            if not clock:
+                raise ValueError("name the first clock before adding more clocks")
+            cfg["CLOCK_PORT"] = [clock] + [c["port"] for c in more]
+            cfg.update({"PNR_SDC_FILE": "dir::cp_clocks.sdc", "SIGNOFF_SDC_FILE": "dir::cp_clocks.sdc", "FALLBACK_SDC": "dir::cp_clocks.sdc"})
     extra = b.get("extra")
     if isinstance(extra, dict):     # advanced: any LibreLane variable (own cells, IO, seal ring script ...)
         for k, v in extra.items():
@@ -938,7 +1001,7 @@ def build(b):
         if chip:
             c = own["chip"] if own and own.get("chip") else CHIP[pdk]
             os.makedirs(os.path.join(d, "ip"))
-            files_out = {"chip_top.sdc": str(chip.get("sdc") or "")}
+            files_out = {"chip_top.sdc": str(chip.get("sdc") or "") + (clocks_sdc("", more_clocks(b), True) if more_clocks(b) else "")}
             if c.get("grid"):
                 files_out["ip/pdn_cfg.tcl"] = "source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl\n" + "".join(f'add_pdn_connect -grid stdcell_grid -layers "{a} {z}"\n' for a, z in c["grid"])
             if c.get("fill"):
@@ -970,12 +1033,15 @@ def build(b):
             with open(os.path.join(d, "ip", "librelane_plugin_circuitpilot.py"), "w", encoding="utf-8", newline="\n") as g:
                 g.write(_plugin_text())
             prelude += "export PYTHONPATH=/work/ip && "
+        if more_clocks(b) and not chip:
+            with open(os.path.join(d, "cp_clocks.sdc"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(clocks_sdc(str(b.get("clock") or ""), more_clocks(b)))
         with open(os.path.join(d, "config.json"), "w", encoding="utf-8") as f:
             json.dump(cfg, f, indent=1)
         to = b.get("to") if b.get("to") in STOP_AT else ""
         full = cfg.get("meta", {}).get("flow") == "Chip"
         _set_meta(jid, id=jid, state="running", top=cfg["DESIGN_NAME"], core=top, chip=bool(chip), full=full, pdk=pdk, own=bool(own), to=to, started=time.time(),
-                  scan=bool(b.get("scan")), name=str(b.get("name") or top)[:80], clock=cfg.get("CLOCK_PORT") or "", period=cfg.get("CLOCK_PERIOD") or 0,
+                  scan=bool(b.get("scan")), blocks_kept=bool(b.get("keep_blocks")), clock_gate=bool(b.get("clock_gate")), clocks=[c["port"] for c in more_clocks(b)], name=str(b.get("name") or top)[:80], clock=cfg.get("CLOCK_PORT") or "", period=cfg.get("CLOCK_PERIOD") or 0,
                   pads=sum(len(cfg.get("PAD_" + x) or []) for x in ("SOUTH", "EAST", "NORTH", "WEST")))
         mounts = {"/work": d}
         if own:
@@ -1217,6 +1283,428 @@ def irdrop(b):
         raise ValueError("the voltage-drop analysis of this build wrote no values")
     pw = re.search(r"Total power\s*:\s*([-\d.eE+]+)", rpt)
     return {"id": jid, "nets": out, "power_w": float(pw.group(1)) if pw else None, "corner": (re.search(r"Corner\s*:\s*(\S+)", rpt) or [0, ""])[1]}
+
+
+# ---------- power from the activity of a simulation ----------
+POWER_TCL = r"""
+foreach l {%(libs)s} { if {[catch {read_liberty $l} e]} { puts "CP_NOTE library [file tail $l]: $e" } }
+read_verilog %(nl)s
+link_design %(top)s
+%(more)s
+set how none
+if {![catch {read_vcd -scope %(scope)s /sim/cp_power.vcd} e]} { set how vcd } elseif {![catch {read_power_activities -scope %(scope)s -vcd /sim/cp_power.vcd} e2]} { set how vcd } else { puts "CP_NOTE activity: $e" }
+puts "CP_HOW $how"
+catch { puts "CP_ANNOT_BEGIN"; report_activity_annotation; puts "CP_ANNOT_END" }
+puts "CP_TOTAL_BEGIN"; report_power -digits 6; puts "CP_TOTAL_END"
+set cells [get_cells -hierarchical *]
+foreach c $cells {
+  set outs {}; set ins {}
+  foreach p [get_pins -of_objects $c] {
+    set n [get_nets -quiet -of_objects $p]; if {$n eq ""} continue
+    catch { if {[get_property $p direction] eq "output"} { lappend outs [get_full_name $n] } else { lappend ins [get_full_name $n] } }
+  }
+  catch { puts "CP_CELL\t[get_full_name $c]\t[get_property $c ref_name]\t[join $outs ,]\t[join $ins ,]" }
+}
+puts "CP_INST_BEGIN"; report_power -instances $cells -digits 6; puts "CP_INST_END"
+"""
+_power_lock = threading.Lock()
+POWER_SKIP = re.compile(r"fill|decap|tap|endcap|antenna|diode|corner|sealring|bondpad", re.I)
+
+
+def power_block(name):
+    """the block a cell or a net belongs to, from its name: the first part of a name with a hierarchy ("u_uart.cnt[3]" -> "u_uart").
+    "" for a name the tools made up (_123_, net45, clknet_2_1__leaf_clk)."""
+    n = str(name).replace("\\", "").strip()
+    if re.match(r"(_\d+_|net\d+|clknet_|clkbuf_|clkload|input\d+|output\d+|rebuffer|split|hold\d+|wire\d+|max_cap|fanout\d+|ANTENNA|FILLER|TAP|PHY_|delaybuf)", n):
+        return ""
+    parts = [x for x in re.split(r"[/.]", n) if x]
+    return parts[0] if len(parts) > 1 else ""
+
+
+def power_groups(cells, power, descend=True, kept=False):
+    """cells: [(name, ref, [output nets], [input nets])], power: {name: (internal, switching, leakage, total)} in W.
+    -> [{name, cells, internal, switching, leakage, total}] sorted by total. A cell without a block name of its own takes the
+    block of the cells that read its output, then of the cells that drive it (a gate belongs to the logic it feeds)."""
+    grp, reads, drives = {}, {}, {}
+    for name, ref, outs, ins in cells:
+        g = "Clock tree" if re.match(r"\\?(clkbuf_|clkload|delaybuf)", name) else "IO pads" if re.search(r"IOPad|_io__|ef_io|iopad|_pad\b|PAD", ref) and "bond" not in ref.lower() else power_block(name)
+        if not g and kept:                           # the blocks were kept apart: a cell without a block name sits in the top module
+            g = "Top level" if re.fullmatch(r"\\?_\d+_", name) else "Buffers added by the layout"
+        if not g:
+            g = next((x for x in (power_block(o) for o in outs) if x), "")
+        grp[name] = g
+        for o in outs:
+            drives[o] = name
+        for i in ins:
+            reads.setdefault(i, []).append(name)
+    for _round in range(12):
+        changed = 0
+        for name, ref, outs, ins in cells:
+            if grp[name]:
+                continue
+            votes = {}
+            for o in outs:
+                for r in reads.get(o, []):
+                    if grp.get(r) and grp[r] not in ("Clock tree", "IO pads"):
+                        votes[grp[r]] = votes.get(grp[r], 0) + 1
+            if not votes:
+                for i in ins:
+                    r = drives.get(i)
+                    if r and grp.get(r) and grp[r] not in ("Clock tree", "IO pads"):
+                        votes[grp[r]] = votes.get(grp[r], 0) + 1
+            if votes:
+                grp[name] = max(sorted(votes), key=lambda k: votes[k])
+                changed += 1
+        if not changed:
+            break
+    # one block that holds nearly everything (the core inside a chip): look one level deeper
+    named = [g for g in grp.values() if g and g not in ("Clock tree", "IO pads")]
+    if descend and named:
+        big = max(set(named), key=named.count)
+        if named.count(big) > 0.9 * len(named):
+            sub = []
+            for name, ref, outs, ins in cells:
+                cut = lambda s: re.sub(r"^\\?" + re.escape(big) + r"[/.]", "", s) if grp.get(name) == big else s
+                sub.append((cut(name), ref, [cut(o) for o in outs], [cut(i) for i in ins]))
+            inner = power_groups(sub, {cut2: v for cut2, v in ((re.sub(r"^\\?" + re.escape(big) + r"[/.]", "", k), v) for k, v in power.items())}, False)
+            if len([g for g in inner if g["name"] not in ("Clock tree", "IO pads", "Other logic")]) > 1:
+                return inner
+    out = {}
+    for name, ref, outs, ins in cells:
+        g = grp[name] or "Other logic"
+        w = power.get(name) or power.get(name.replace("\\", "")) or (0.0, 0.0, 0.0, 0.0)
+        o = out.setdefault(g, {"name": g, "cells": 0, "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0})
+        o["cells"] += 1
+        for k, v in zip(("internal", "switching", "leakage", "total"), w):
+            o[k] += v
+    return sorted(out.values(), key=lambda g: -g["total"])
+
+
+def power_parse(text):
+    """the answer of the timing tool -> (cells, power per instance, kinds, total, how, notes)"""
+    cells, power, kinds, notes, how, total = [], {}, [], [], "none", None
+    num = r"([-+]?\d[\d.]*(?:[eE][-+]?\d+)?)"
+    part = lambda a, b: (re.search(a + r"\n([\s\S]*?)" + b, text) or [0, ""])[1]
+    for line in text.splitlines():
+        if line.startswith("CP_CELL\t"):
+            w = line.split("\t")
+            if len(w) >= 5 and not POWER_SKIP.search(w[2]):
+                cells.append((w[1], w[2], [x for x in w[3].split(",") if x], [x for x in w[4].split(",") if x]))
+        elif line.startswith("CP_NOTE "):
+            notes.append(line[8:].strip()[:200])
+        elif line.startswith("CP_HOW "):
+            how = line[7:].strip()
+    for line in part("CP_INST_BEGIN", "CP_INST_END").splitlines():
+        m = re.match(r"\s*" + num + r"\s+" + num + r"\s+" + num + r"\s+" + num + r"\s+(\S.*)$", line)
+        if m:
+            power[m.group(5).strip()] = tuple(float(m.group(i)) for i in range(1, 5))
+    for line in part("CP_TOTAL_BEGIN", "CP_TOTAL_END").splitlines():
+        m = re.match(r"\s*([A-Za-z][\w ]*?)\s+" + num + r"\s+" + num + r"\s+" + num + r"\s+" + num, line)
+        if m:
+            row = {"name": m.group(1).strip(), "internal": float(m.group(2)), "switching": float(m.group(3)), "leakage": float(m.group(4)), "total": float(m.group(5))}
+            if row["name"].lower() == "total":
+                total = row
+            else:
+                kinds.append(row)
+    ann = part("CP_ANNOT_BEGIN", "CP_ANNOT_END")
+    m = re.findall(r"^\s*(vcd|saif|unannotated|input|default|propagated|clock)\s+(\d+)", ann, re.M | re.I)
+    seen = {k.lower(): int(v) for k, v in m}
+    return cells, power, kinds, total, how, notes, seen
+
+
+def power(b):
+    """the power of a finished build from what its testbench really does: the gates are simulated, every signal is recorded, and the
+    timing tool turns the switching into watts, per cell. -> {total, kinds, blocks: [{name, cells, internal, switching, leakage, total, percent}], top, notes}"""
+    g = dict(b.get("gates") or {})
+    jid = str(g.get("id") or b.get("id") or "")
+    m = _meta(jid) if jid and os.path.isdir(_dir(jid)) else {}
+    if not m:
+        raise ValueError("unknown build")
+    nl = _find(jid, "netlist")
+    if not nl:
+        raise ValueError("this build has no gate netlist yet")
+    run = os.path.join(_dir(jid), "runs", "run")
+    try:
+        res = json.loads(_read(os.path.join(run, "resolved.json")) or "{}")
+    except ValueError:
+        res = {}
+    corner = res.get("DEFAULT_CORNER") or ""
+    lib = res.get("LIB") or {}
+    libs = list(lib.get(corner) or (next(iter(lib.values())) if lib else []))
+    libs += [x for x in (res.get("EXTRA_LIBS") or []) if isinstance(x, str)]
+    for mac in (res.get("MACROS") or {}).values():
+        for v in ((mac or {}).get("lib") or {}).values():
+            libs += [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+    if not libs:
+        raise ValueError("the timing libraries of this build were not found")
+    files = dict(b.get("files") or {})
+    tb = str(b.get("top") or "").strip()
+    if not re.fullmatch(r"[A-Za-z_][\w$]*", tb):
+        raise ValueError("name the testbench module")
+    user_top = (re.search(r"^\s*module\s+([A-Za-z_]\w*)", str(g.get("wrapper") or ""), re.M) or [0, ""])[1]
+    inst = ""
+    for text in files.values():
+        mm = re.search(r"(?<![\w$])" + re.escape(user_top) + r"\s*(?:#\s*\((?:[^()]|\([^()]*\))*\)\s*)?([A-Za-z_]\w*)\s*\(", re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", str(text))) if user_top else None
+        if mm and mm.group(1) not in ("module",):
+            inst = mm.group(1)
+            break
+    if not inst:
+        raise ValueError("the testbench does not hold " + (user_top or "the design") + ": the power analysis needs a testbench that runs the design")
+    files = {n: re.sub(r"\$dump(file|vars|on|off|all|limit|flush)\s*(\([^;]*\))?\s*;", ";", str(t)) for n, t in files.items()}
+    files["cp_dump.v"] = "`timescale 1ns/1ps\nmodule cp_dump;\n  initial begin $dumpfile(\"cp_power.vcd\"); $dumpvars(0, %s); end\nendmodule\n" % tb
+    if not _power_lock.acquire(blocking=False):
+        raise ValueError("a power analysis is already running")
+    try:
+        s = sim(dict(b, files=files, gates=g, _tops=["cp_dump"], seconds=int(b.get("seconds") or 300)))
+        d = os.path.join(DATA, "chip", "sim")
+        vcd = os.path.join(d, "cp_power.vcd")
+        if not os.path.isfile(vcd) or os.path.getsize(vcd) < 200:
+            raise ValueError("the simulation of the gates wrote no activity" + (": " + s["output"][-600:] if s.get("output") else ""))
+        if os.path.getsize(vcd) > 4_000_000_000:
+            raise ValueError("the recording of this simulation is too large (over 4 GB): use a shorter testbench for the power analysis")
+        rel = lambda p: "/work/" + os.path.relpath(p, _dir(jid)).replace(os.sep, "/")
+        more = []
+        spef = sorted(os.path.join(r_, n_) for r_, _d, ns in os.walk(os.path.join(run, "final", "spef")) for n_ in ns if n_.endswith(".spef"))
+        spef = next((x for x in spef if "nom" in os.path.basename(os.path.dirname(x)) or ".nom." in x), spef[0] if spef else "")
+        if spef:
+            more.append("catch {read_spef %s}" % rel(spef))
+        sdc = _find(jid, "sdc")
+        if sdc:
+            more.append("if {[catch {read_sdc %s} e]} { puts \"CP_NOTE sdc: $e\" }" % rel(sdc))
+        with open(os.path.join(d, "power.tcl"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(POWER_TCL % {"libs": " ".join(libs), "nl": rel(nl), "top": m.get("top") or "", "more": "\n".join(more), "scope": tb + "/" + inst + "/u"})
+        mounts = {"/work": _dir(jid), "/sim": d}
+        if b.get("own"):
+            own = _own(b)
+            if own:
+                mounts["/userpdk"] = own["root"]
+                mounts.update(own.get("mounts") or {})
+        if os.path.isdir(BLOCKS):
+            mounts["/blocks"] = BLOCKS
+        try:
+            subprocess.run(_argv("cp-chip-power", mounts, "/sim", "timeout 1500 sta -no_init -no_splash -exit power.tcl > power.log 2>&1"), capture_output=True, timeout=1600, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+        except subprocess.TimeoutExpired:
+            if _engine()["how"] == "docker":
+                _call(["kill", "cp-chip-power"], 10)
+            raise ValueError("the power analysis did not finish in time")
+        log = _read(os.path.join(d, "power.log"), "") or ""
+        cells, pw, kinds, total, how, notes, seen = power_parse(log)
+        if not cells or not total:
+            raise ValueError("the power analysis gave no result: " + _plain(log)[-600:])
+        blocks = power_groups(cells, pw, kept=bool(m.get("blocks_kept")))
+        tot = total["total"] or sum(x["total"] for x in blocks) or 1e-30
+        for x in blocks:
+            x["percent"] = round(100 * x["total"] / tot, 1)
+        top = sorted(((v[3], k) for k, v in pw.items()), reverse=True)[:12]
+        ref = {c[0]: c[1] for c in cells}
+        if how != "vcd":
+            notes.insert(0, "the recorded activity could not be read, so every signal counts with the default switching rate")
+        if not s.get("ok"):
+            notes.append("the testbench did not pass on the gates; the power is of that run all the same")
+        notes += [n for n in s.get("notes") or [] if "delay" in n][:1]
+        return {"id": jid, "ok": True, "corner": corner, "activity": how, "signals": seen, "total": total, "kinds": kinds, "blocks": blocks, "cells": len(cells),
+                "top": [{"name": k, "cell": ref.get(k, ""), "total": w} for w, k in top], "notes": notes, "kept": bool(m.get("blocks_kept")), "sim_ok": bool(s.get("ok")), "seconds": s.get("seconds")}
+    finally:
+        _power_lock.release()
+
+
+# ---------- clock domains and the crossings between them ----------
+CDC_FF = re.compile(r"\$_(S?DFF|DFFE|SDFFE|SDFFCE|DFFSR|DFFSRE|ALDFF|ALDFFE)[A-Z_0-9]*_$")
+_cdc_lock = threading.Lock()
+
+
+def cdc_check(mod, related=()):
+    """mod: the top module of Yosys' JSON after synth -flatten -noabc (flip-flops and simple gates). related: [[clock, clock…]] groups of
+    clocks that are made from one source and so need no synchronizer between them.
+    -> {clocks: [{name, flops, kind, from}], crossings: [{from, to, signal, bits, status, text}], gated: [...], counts}"""
+    cells, bitname = mod.get("cells") or {}, {}
+    for n, w in (mod.get("netnames") or {}).items():
+        if w.get("hide_name"):
+            continue
+        for i, bit in enumerate(w.get("bits") or []):
+            if isinstance(bit, int) and (bit not in bitname or len(n) < len(bitname[bit][0])):
+                bitname[bit] = (n, i if len(w["bits"]) > 1 else None)
+    ports = {}
+    for n, p in (mod.get("ports") or {}).items():
+        if p.get("direction") == "input":
+            for i, bit in enumerate(p.get("bits") or []):
+                if isinstance(bit, int):
+                    ports[bit] = n if len(p["bits"]) == 1 else f"{n}[{i}]"
+    driver, ffs = {}, {}
+    for name, c in cells.items():
+        conn, dirs = c.get("connections") or {}, c.get("port_directions") or {}
+        for pin, bits in conn.items():
+            if dirs.get(pin) == "output":
+                for bit in bits:
+                    if isinstance(bit, int):
+                        driver[bit] = name
+        if CDC_FF.match(c.get("type") or ""):
+            ffs[name] = c
+    label = lambda bit: ports.get(bit) or (bitname[bit][0] + ("" if bitname[bit][1] is None else f"[{bitname[bit][1]}]") if bit in bitname else f"net {bit}")
+    ins = lambda c: [bit for pin, bits in (c.get("connections") or {}).items() if (c.get("port_directions") or {}).get(pin) == "input" for bit in bits if isinstance(bit, int)]
+
+    # the root of each flip-flop's clock: a port, the output of another flip-flop (a divided clock), or a gate with several inputs
+    def clock_root(bit, depth=0):
+        if bit in ports:
+            return ("port", ports[bit], False)
+        d = driver.get(bit)
+        if d is None or depth > 40:
+            return ("none", label(bit), False)
+        c = cells[d]
+        if d in ffs:
+            return ("flop", label(bit), False)
+        src = ins(c)
+        if len(src) == 1:                            # a buffer or an inverter
+            return clock_root(src[0], depth + 1)
+        roots = [clock_root(s, depth + 1) for s in src]
+        clk = [r for r in roots if r[0] == "port"]
+        return (clk[0][0], clk[0][1], True) if len(clk) == 1 else ("logic", label(bit), True)
+    domain, kinds, gated, derived = {}, {}, {}, {}
+    for name, c in ffs.items():
+        cb = (c["connections"].get("C") or [None])[0]
+        kind, root, gate = clock_root(cb) if isinstance(cb, int) else ("none", "?", False)
+        domain[name] = root
+        kinds[root] = kind
+        if gate:
+            gated[root] = gated.get(root, 0) + 1
+        if kind == "flop":                           # which clock makes this divided clock
+            d = driver.get(cb)
+            seen = 0
+            while d is not None and d not in ffs and seen < 40:
+                s = ins(cells[d]); d = driver.get(s[0]) if s else None; seen += 1
+            if d in ffs:
+                derived[root] = d
+    group = {}
+    for g in related or ():
+        for n in g:
+            group[str(n)] = str(g[0])
+    for root, ff in list(derived.items()):           # a divided clock belongs to the family of the clock it is made from
+        src = domain.get(ff)
+        if src and src != root:
+            group.setdefault(root, group.get(src, src))
+            group.setdefault(src, group[root])
+    fam = lambda d: group.get(d, d)
+    qbit = {}
+    for name, c in ffs.items():
+        for bit in c["connections"].get("Q") or []:
+            if isinstance(bit, int):
+                qbit[bit] = name
+    reads = {}
+    for name, c in cells.items():
+        for bit in ins(c):
+            reads.setdefault(bit, []).append(name)
+
+    def sources(bit):
+        """the flip-flops a signal is made from, and whether gates lie in between"""
+        out, logic, todo, seen = set(), False, [(bit, 0)], set()
+        while todo:
+            x, depth = todo.pop()
+            if x in seen or len(seen) > 4000:
+                continue
+            seen.add(x)
+            if x in qbit:
+                out.add(qbit[x])
+                continue
+            d = driver.get(x)
+            if d is None:
+                continue
+            s = ins(cells[d])
+            if len(s) > 1 or depth > 0 and len(s) == 1 and not re.match(r"\$_(BUF|NOT)_$", cells[d].get("type") or ""):
+                logic = True
+            if len(s) > 1:
+                logic = True
+            todo += [(y, depth + 1) for y in s]
+        return out, logic
+    found = {}
+    for name, c in ffs.items():
+        to = domain[name]
+        for pin in ("D", "E", "R", "S", "AD"):
+            for bit in c["connections"].get(pin) or []:
+                if not isinstance(bit, int):
+                    continue
+                src, logic = sources(bit)
+                far = sorted(s for s in src if fam(domain[s]) != fam(to))
+                if not far:
+                    continue
+                # a synchronizer: this flip-flop feeds nothing but the D input of one more flip-flop on the same clock
+                q = [b_ for b_ in c["connections"].get("Q") or [] if isinstance(b_, int)]
+                rd = [r for b_ in q for r in reads.get(b_, [])]
+                second = bool(rd) and all(r in ffs and domain[r] == to and b_ in (cells[r]["connections"].get("D") or []) for b_ in q for r in reads.get(b_, []))
+                direct = len(src) == 1 and not logic
+                async_pin = pin in ("R", "S") and re.search(r"\$_(DFFSR|DFF_[PN][PN][01]|DFFE_[PN][PN][01])", c.get("type") or "")
+                status = "reset" if async_pin else "ok" if direct and second and pin == "D" else "logic" if not direct else "no_sync"
+                for s in far:
+                    sq = next((b_ for b_ in ffs[s]["connections"].get("Q") or [] if isinstance(b_, int)), None)
+                    sig = label(sq) if sq is not None else s
+                    base = re.sub(r"\[\d+\]$", "", sig)
+                    into = re.sub(r"\[\d+\]$", "", label(q[0])) if q else name
+                    k = (domain[s], to, base, status, into if status == "ok" else "")
+                    e = found.setdefault(k, {"from": domain[s], "to": to, "signal": base, "bits": set(), "status": status, "into": set()})
+                    e["bits"].add(sig)
+                    e["into"].add(into)
+    TEXT = {"ok": "two flip-flops in a row on the new clock: safe for a single signal that changes slowly",
+            "no_sync": "goes straight into the logic of the other clock: add two flip-flops in a row on the new clock (a synchronizer)",
+            "logic": "gates lie between the two clocks: a glitch can be caught. Take the signal from a flip-flop, then two flip-flops on the new clock",
+            "bus": "several bits cross, each through its own synchronizer: they can arrive in different cycles. Use a Gray code, a handshake or a FIFO with two clocks",
+            "reset": "an asynchronous reset or set comes from the other clock: release it through two flip-flops on this clock"}
+    out = []
+    for e in found.values():
+        bits = sorted(e["bits"])
+        st = "bus" if e["status"] == "ok" and len(bits) > 1 else e["status"]
+        out.append({"from": e["from"], "to": e["to"], "signal": e["signal"], "bits": len(bits), "status": st, "into": sorted(e["into"])[:4], "text": TEXT[st]})
+    order = {"logic": 0, "no_sync": 1, "reset": 2, "bus": 3, "ok": 4}
+    out.sort(key=lambda e: (order[e["status"]], e["from"], e["to"], e["signal"]))
+    count = {}
+    for d in domain.values():
+        count[d] = count.get(d, 0) + 1
+    clocks = [{"name": n, "flops": k, "kind": {"port": "input", "flop": "made by a flip-flop (divided clock)", "logic": "made by gates", "none": "not driven"}[kinds[n]],
+               "family": fam(n), "gated": gated.get(n, 0)} for n, k in sorted(count.items(), key=lambda x: -x[1])]
+    bad = [e for e in out if e["status"] in ("logic", "no_sync", "reset")]
+    return {"clocks": clocks, "crossings": out, "flops": len(ffs), "problems": len(bad), "warnings": len([e for e in out if e["status"] == "bus"]) + sum(1 for c in clocks if c["kind"] == "made by gates" or c["gated"]),
+            "safe": len([e for e in out if e["status"] == "ok"])}
+
+
+def cdc(b):
+    """which clock each flip-flop runs on, and every signal that goes from one clock to another, with what is wrong with it"""
+    files = b.get("files") or {}
+    top = str(b.get("top") or "")
+    if not isinstance(files, dict) or not files or not re.fullmatch(NAME, top):
+        raise ValueError("no Verilog, or no top module")
+    if sum(len(str(x)) for x in files.values()) > MAX_SRC:
+        raise ValueError("the Verilog is too large for this tool")
+    if not _engine(True)["ready"]:
+        raise ValueError("the chip tools are not set up yet: press Set up first")
+    if not _cdc_lock.acquire(blocking=False):
+        raise ValueError("a clock check is already running")
+    try:
+        d = os.path.join(DATA, "chip", "cdc")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(os.path.join(d, "src"))
+        names = []
+        for name, text in files.items():
+            n = re.sub(r"[^\w.-]", "_", os.path.basename(str(name)))[:60] or "design.v"
+            with open(os.path.join(d, "src", n), "w", encoding="utf-8", newline="\n") as f:
+                f.write(str(text))
+            if n.lower().endswith((".v", ".sv")):
+                names.append("src/" + n)
+        with open(os.path.join(d, "c.ys"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("read_verilog -sv -I src %s\nhierarchy -top %s\nsynth -top %s -flatten -noabc\nopt_clean\nwrite_json c.json\n" % (" ".join(names), top, top))
+        try:
+            subprocess.run(_argv("cp-chip-cdc", {"/work": d}, "/work", "timeout 240 yosys -q -l c.log -s c.ys > out.txt 2>&1"), capture_output=True, timeout=300, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+        except subprocess.TimeoutExpired:
+            if _engine()["how"] == "docker":
+                _call(["kill", "cp-chip-cdc"], 10)
+            raise ValueError("the clock check did not finish in time")
+        try:
+            j = json.loads(_read(os.path.join(d, "c.json")) or "")
+            mod = j["modules"][top]
+        except (ValueError, KeyError):
+            raise ValueError("the Verilog could not be read: " + _plain(_read(os.path.join(d, "out.txt"), "") or "")[-500:])
+        r = cdc_check(mod, b.get("related") or ())
+        r["top"] = top
+        return r
+    finally:
+        _cdc_lock.release()
 
 
 def file(b):
@@ -1571,6 +2059,7 @@ def sim(b):
                 names.append("src/" + n)
         t0 = time.time()
         quiet = " | grep -v 'SDF WARNING\\|SDF INFO\\|: warning: \\|: sorry: \\|Timing checks are not supported'" if more else ""
+        tb = tb + "".join(" -s " + x for x in (b.get("_tops") or []) if re.fullmatch(r"[A-Za-z_]\w*", x))
         cmd = "iverilog -g2012 %s -Wno-timescale %s -I src -s %s -o sim.vvp %s > c.log 2>&1; rc=$?; if [ $rc = 0 ]; then timeout %d vvp -n sim.vvp > r.log 2>&1; rc=$?; fi; cat c.log r.log 2>/dev/null%s; echo; echo \"[exit $rc]\"" % ("" if more else "-Wall", flags, tb, " ".join(names + more), limit, quiet)
         try:
             r = subprocess.run(_argv("cp-chip-sim", {"/sim": d}, "/sim", cmd), capture_output=True, timeout=limit + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
@@ -1589,7 +2078,7 @@ def sim(b):
         res = {"ok": rc == 0, "timeout": rc == 124, "output": out[-20000:], "seconds": round(time.time() - t0, 1), "waves": None}
         if b.get("gates"):
             res.update(gates=True, notes=notes)
-        vcds = [n for n in os.listdir(d) if n.lower().endswith(".vcd")]
+        vcds = [n for n in os.listdir(d) if n.lower().endswith(".vcd") and n != "cp_power.vcd"]
         if vcds:
             p = os.path.join(d, vcds[0])
             if os.path.getsize(p) < 30_000_000:
@@ -2831,25 +3320,228 @@ def analog_lef(info, digital=None, metals=None):
     return "\n".join(L)
 
 
-def analog_lib(name, pins, digital, area, supply, caps=None):
+def analog_lib(name, pins, digital, area, supply, caps=None, timing=None):
     """a timing library for an analog block, so the timing check of a chip knows the block: its size, which pins are inputs and
     outputs of the logic, and the load of each input (its wire in the layout plus 10 fF for the gates behind it).
-    It holds no delays: how long the block takes belongs to its simulation, not to this file."""
+    Without `timing` it holds no delays. timing (from analog_timing): {slews [ns], loads [pF], arcs: [{from, to, sense, edge,
+    cell_rise, cell_fall, rise_transition, fall_transition (tables, ns)}]} adds the delay from each logic input to each logic output."""
     caps = caps or {}
-    L = [f"/* {name}: timing view of an analog block, made by ChipPilot. No delays inside: only pins and their loads. */", f"library ({name}_lib) {{", "  delay_model : table_lookup ;", '  time_unit : "1ns" ;', '  voltage_unit : "1V" ;', '  current_unit : "1mA" ;',
+    arcs = (timing or {}).get("arcs") or []
+    L = [f"/* {name}: timing view of an analog block, made by ChipPilot. " + ("Delays measured by simulation" + (" at " + str(timing.get("corner")) if (timing or {}).get("corner") else "") + "." if timing else "No delays inside: only pins and their loads.") + " */", f"library ({name}_lib) {{", "  delay_model : table_lookup ;", '  time_unit : "1ns" ;', '  voltage_unit : "1V" ;', '  current_unit : "1mA" ;',
          '  pulling_resistance_unit : "1kohm" ;', '  leakage_power_unit : "1nW" ;', "  capacitive_load_unit (1, pf) ;", "  nom_process : 1.0 ;", f"  nom_voltage : {float(supply or 1.2):g} ;", "  nom_temperature : 25.0 ;",
          f"  operating_conditions (typ) {{ process : 1.0 ; voltage : {float(supply or 1.2):g} ; temperature : 25.0 ; }}", "  default_operating_conditions : typ ;", "  default_max_transition : 2.5 ;",
          "  input_threshold_pct_rise : 50 ;", "  input_threshold_pct_fall : 50 ;", "  output_threshold_pct_rise : 50 ;", "  output_threshold_pct_fall : 50 ;", "  slew_lower_threshold_pct_rise : 20 ;", "  slew_upper_threshold_pct_rise : 80 ;",
-         "  slew_lower_threshold_pct_fall : 20 ;", "  slew_upper_threshold_pct_fall : 80 ;", "  slew_derate_from_library : 1.0 ;", f"  cell ({name}) {{", f"    area : {float(area):.3f} ;", "    dont_touch : true ;", "    dont_use : true ;", "    is_macro_cell : true ;"]
+         "  slew_lower_threshold_pct_fall : 20 ;", "  slew_upper_threshold_pct_fall : 80 ;", "  slew_derate_from_library : 1.0 ;"] + ([] if not timing else ["  lu_table_template (cp_delay) {", "    variable_1 : input_net_transition ;", "    variable_2 : total_output_net_capacitance ;",
+         '    index_1 ("' + ", ".join(f"{x:g}" for x in timing["slews"]) + '") ;', '    index_2 ("' + ", ".join(f"{x:g}" for x in timing["loads"]) + '") ;', "  }"]) + [f"  cell ({name}) {{", f"    area : {float(area):.3f} ;", "    dont_touch : true ;", "    dont_use : true ;", "    is_macro_cell : true ;"]
     for p in pins:
         kind = (digital or {}).get(p)
         if kind == "input":
             L.append(f"    pin ({p}) {{ direction : input ; capacitance : {(float(caps.get(p) or 0) + 10.0) / 1000:.5f} ; }}")
+        elif kind == "output" and any(a["to"] == p for a in arcs):
+            L.append(f"    pin ({p}) {{ direction : output ; max_capacitance : {max(timing['loads']):g} ;")
+            tab = lambda key, v: [f"        {key} (cp_delay) {{", "          values (" + ", \\\n                  ".join('"' + ", ".join(f"{x:.5f}" for x in row) + '"' for row in v) + ") ;", "        }"]
+            for a in arcs:
+                if a["to"] != p:
+                    continue
+                L += ["      timing () {", f'        related_pin : "{a["from"]}" ;'] + ([f"        timing_type : {a['edge']} ;"] if a.get("edge") else [f"        timing_sense : {a['sense']} ;"])
+                for key in ("cell_rise", "rise_transition", "cell_fall", "fall_transition"):
+                    L += tab(key, a[key])
+                L.append("      }")
+            L.append("    }")
         elif kind == "output":
             L.append(f"    pin ({p}) {{ direction : output ; max_capacitance : 0.2 ; }}")
         else:
             L.append(f"    pin ({p}) {{ direction : inout ; }}")
     return "\n".join(L + ["  }", "}", ""])
+
+
+# ---------- delays of an analog block for its timing library ----------
+T_SLEWS, T_LOADS = (0.05, 0.5, 2.0), (0.005, 0.05, 0.2)        # ns, pF: the table of every delay
+T_WINDOWS = (20e-9, 2e-6, 200e-6)                              # how long an input stays at a level: the shortest in which the outputs answer is used
+
+
+def timing_bias(netlist):
+    """the levels of the analog pins while the delays are measured: '* timing: vin=0.6 ibias=1u' lines -> {pin: (kind 'v'|'i', value)}"""
+    out = {}
+    for m in re.finditer(r"(?im)^\s*\*\s*timing:(.*)$", netlist):
+        for w in re.finditer(r"([A-Za-z_]\w*)\s*=\s*([-+]?\d[\d.]*(?:[eE][-+]?\d+)?)([a-zA-Zµ]*)", m.group(1)):
+            unit = w.group(3).lower().replace("µ", "u")
+            scale = {"": 1, "v": 1, "a": 1, "m": 1e-3, "mv": 1e-3, "ma": 1e-3, "u": 1e-6, "uv": 1e-6, "ua": 1e-6, "n": 1e-9, "na": 1e-9, "p": 1e-12, "pa": 1e-12}.get(unit)
+            if scale is not None:
+                out[w.group(1).lower()] = ("i" if unit.endswith("a") or unit in ("u", "n", "p") else "v", float(w.group(2)) * scale)
+    return out
+
+
+def timing_deck(chk, dig, c, inp, state, window, slew_ns, load_pf, design, proc, bias):
+    """one run: the input `inp` goes up and down once, the other logic inputs stay at `state` {pin: 0|1}, every logic output carries load_pf"""
+    vdd, half, mp = c["vdd"], c["vdd"] / 2, chk["map"]
+    td, tr = 0.3 * window, slew_ns * 1e-9 / 0.6                 # the table counts the edge from 20 to 80 %
+    L = _deck_head(f"delay from {inp}", c, design, proc) + [f"Vdd vdd_t 0 {vdd:g}", "Vss vss_t 0 0", f"Vmid mid_t 0 {half:g}"]
+    nodes = []
+    for p in chk["ports"]:
+        role = mp.get(p, p)
+        if role == "vdd":
+            nodes.append("vdd_t")
+        elif role == "vss":
+            nodes.append("vss_t")
+        else:
+            nodes.append(p)
+            if p == inp:
+                L.append(f"Vin {p} 0 pulse(0 {vdd:g} {td:g} {tr:g} {tr:g} {window:g} {4 * window:g})")
+            elif dig.get(p) == "in":
+                L.append(f"Vd_{p} {p} 0 {vdd if state.get(p) else 0:g}")
+            elif dig.get(p) == "out":
+                L.append(f"Cl_{p} {p} 0 {load_pf:g}p")
+            elif p in bias:
+                L.append(f"Vb_{p} {p} 0 {bias[p][1]:g}" if bias[p][0] == "v" else f"Ib_{p} {p} 0 {bias[p][1]:g}")
+            elif role == "vref":
+                L.append(f"Vb_{p} {p} 0 {c['vref']:g}")
+            elif role == "ibias":
+                L.append(f"Ib_{p} {p} 0 {c['ibias_ua']:g}u")
+            else:
+                L.append(f"Rb_{p} {p} mid_t 1meg")           # an analog pin nobody set: held near half the supply, weakly
+    stop = td + 2 * window + 2 * tr
+    L += ["X1 " + " ".join(nodes) + " " + chk["top"], ".control", f"tran {window / 400:g} {stop:g} 0 {window / 400:g}"]
+    t_fall = td + tr + window
+    for o in [p for p in chk["ports"] if dig.get(p) == "out"]:
+        for edge, t0 in (("a", td), ("b", t_fall)):               # a: after the input rose, b: after it fell
+            for way in ("rise", "fall"):
+                L.append(f"meas tran x_{o}_{edge}_{way} when v({o})={half:g} {way}=1 td={t0:g}")
+                lo, hi = (0.2 * vdd, 0.8 * vdd) if way == "rise" else (0.8 * vdd, 0.2 * vdd)
+                L.append(f"meas tran s_{o}_{edge}_{way} trig v({o}) val={lo:g} {way}=1 td={t0:g} targ v({o}) val={hi:g} {way}=1 td={t0:g}")
+    return "\n".join(L + [".endc", ".end"]) + "\n", {"rise": td + tr / 2, "fall": t_fall + tr / 2, "end_a": t_fall, "end": stop}
+
+
+def timing_arcs(vals, outs, t):
+    """the answers of the outputs to one up-and-down of an input: {(output, input edge): (output way, delay s, slew s)}"""
+    arcs = {}
+    for o in outs:
+        for edge, t0, t1 in (("a", t["rise"], t["end_a"]), ("b", t["fall"], t["end"])):
+            best = None
+            for way in ("rise", "fall"):
+                x = vals.get(f"x_{o}_{edge}_{way}".lower())
+                if x is not None and t0 <= x <= t1 and (best is None or x < best[1]):
+                    best = (way, x, vals.get(f"s_{o}_{edge}_{way}".lower()))
+            if best:
+                arcs[(o, edge)] = (best[0], best[1] - t0, best[2])
+    return arcs
+
+
+def analog_timing(b):
+    """measures the delay from every logic input of a finished analog block to every logic output that answers, for a table of
+    input edges and loads, and writes them into the block's timing library (.lib). -> {block, arcs: [...], lib, runs, notes}"""
+    name = str(b.get("block") or "").strip().lower()
+    if not re.fullmatch(r"[a-z_]\w{0,40}", name) or not os.path.isfile(os.path.join(BLOCKS, name, "result.json")):
+        raise ValueError("make the layout of this block first: its timing file belongs to the finished block")
+    d0 = os.path.join(BLOCKS, name)
+    res = json.loads(_read(os.path.join(d0, "result.json"), "") or "{}")
+    plain, wired = _read(os.path.join(d0, name + ".sp"), "") or "", _read(os.path.join(d0, name + "_wires.sp"), "") or ""
+    netlist = wired if wired and b.get("wires") is not False else plain
+    chk = analog_check(netlist, name, free=True)
+    if chk["problems"]:
+        raise ValueError(" ".join(chk["problems"]))
+    dig = {p: k for p, k in (_digital_pins(plain).get(chk["top"]) or {}).items()}
+    dig = {p: {"input": "in", "output": "out"}.get(k, k) for p, k in dict(dig, **{p: v for p, v in (res.get("digital") or {}).items() if p not in dig}).items()}
+    ins, outs = [p for p in chk["ports"] if dig.get(p) == "in"], [p for p in chk["ports"] if dig.get(p) == "out"]
+    if not ins or not outs:
+        raise ValueError("this block has no logic input and logic output to measure between. Name them in the netlist: * digital: en in, clk_out out")
+    if len(ins) > 12 or len(outs) > 16:
+        raise ValueError("too many logic pins to measure here (at most 12 inputs and 16 outputs)")
+    proc = cproc.get(DATA, b.get("process") or res.get("process"))
+    given = dict(b.get("conditions") or {}, **({"corner": b["corner"]} if b.get("corner") else {}))
+    if "vdd" not in given and proc.get("supply"):        # the supply of the logic the block talks to
+        given["vdd"] = float(proc["supply"])
+    c = _cond(given, proc)
+    e = _engine(True)
+    if not e["ready"] or not e["analog"]:
+        raise ValueError("the analog tools are not set up yet: press Add the analog tools first")
+    if not _analog_lock.acquire(blocking=False):
+        raise ValueError("an analog simulation is already running")
+    try:
+        d = os.path.join(DATA, "chip", "analog")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        def put(fn, text):
+            with open(os.path.join(d, fn), "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        proc = cproc.for_circuit(proc, netlist)
+        put("design.sp", sim_netlist(_joined(netlist), proc).replace("\r", "") + "\n")
+        mounts = {"/sim": d}
+        md = str((proc.get("sim") or {}).get("models_dir") or "").strip()
+        if md:
+            if not os.path.isdir(md):
+                raise ValueError(f"the model folder of the process {proc['id']} is not on this PC: {md}")
+            mounts["/models"] = md
+        bias = timing_bias(plain)
+        limit = max(30, min(600, int(b.get("seconds") or 120)))
+        def run(decks):
+            put(".spiceinit", "\n".join(["set num_threads=1"] + [str(l) for l in (proc.get("sim") or {}).get("init") or []]) + "\n")
+            for k, (text, _t) in decks.items():
+                put(k + ".sp", text)
+            subprocess.run(_argv("cp-chip-analog", mounts, "/sim", _spice_cmd(list(decks), limit), ANALOG_IMAGE), capture_output=True, timeout=limit * len(decks) + 60, creationflags=NO_WINDOW, env=dict(_env(), WSL_UTF8="1"))
+            return {k: timing_arcs(_values(_read(os.path.join(d, k + ".log"), "") or ""), outs, t_) for k, (_x, t_) in decks.items()}
+        # 1. which outputs answer to which input, with the others low and high, and how long the answer takes
+        states = [{}, {p: 1 for p in ins}] if len(ins) > 1 else [{}]
+        first = {f"f{i}_{s}_{w}": timing_deck(chk, dig, c, inp, states[s], T_WINDOWS[w], T_SLEWS[0], T_LOADS[1], "design.sp", proc, bias) for i, inp in enumerate(ins) for s in range(len(states)) for w in range(len(T_WINDOWS))}
+        got, plan, total = run(first), [], len(first)
+        for i, inp in enumerate(ins):
+            for s in range(len(states)):
+                w = next((w for w in range(len(T_WINDOWS)) if got[f"f{i}_{s}_{w}"] and all(v[1] < 0.5 * T_WINDOWS[w] for v in got[f"f{i}_{s}_{w}"].values())), None)
+                if w is not None:
+                    plan.append((i, s, w))
+        if not plan:
+            log = _plain(_read(os.path.join(d, next(iter(first)) + ".log"), "") or "")
+            raise ValueError("no logic output answered to a logic input within 200 µs. Set the levels of the analog pins in the netlist, for example: * timing: vin=0.6 ibias=1u" + ((" (" + log[-300:].strip() + ")") if "rror" in log else ""))
+        # 2. the table: three input edges by three loads
+        table = {f"t{i}_{s}_{a}_{l}": timing_deck(chk, dig, c, ins[i], states[s], T_WINDOWS[w], T_SLEWS[a], T_LOADS[l], "design.sp", proc, bias) for i, s, w in plan for a in range(3) for l in range(3)}
+        got2 = run(table)
+        total += len(table)
+        arcs, notes = {}, []
+        for i, s, w in plan:
+            for o in outs:
+                for edge in ("a", "b"):
+                    cells = [[got2[f"t{i}_{s}_{a}_{l}"].get((o, edge)) for l in range(3)] for a in range(3)]
+                    if any(x is None for row in cells for x in row) or len({x[0] for row in cells for x in row}) != 1:
+                        continue
+                    way = cells[0][0][0]
+                    e_ = arcs.setdefault((ins[i], o), {})
+                    key = (edge, way)
+                    dl = [[max(1e-12, x[1]) * 1e9 for x in row] for row in cells]
+                    sl = [[max(1e-12, x[2] if x[2] else x[1] / 2) * 1e9 for x in row] for row in cells]
+                    old = e_.get(key)
+                    e_[key] = (dl, sl) if not old else ([[max(p_, q_) for p_, q_ in zip(r1, r2)] for r1, r2 in zip(old[0], dl)], [[max(p_, q_) for p_, q_ in zip(r1, r2)] for r1, r2 in zip(old[1], sl)])
+        out = []
+        for (i_, o), e_ in sorted(arcs.items()):
+            rise = [v for (edge, way), v in e_.items() if way == "rise"]
+            fall = [v for (edge, way), v in e_.items() if way == "fall"]
+            edges = {edge for edge, _w in e_}
+            worst = lambda l: ([[max(x) for x in zip(*rows)] for rows in zip(*[v[0] for v in l])], [[max(x) for x in zip(*rows)] for rows in zip(*[v[1] for v in l])])
+            arc = {"from": i_, "to": o}
+            if len(edges) == 1:                          # the output answers to one edge of the input only: a clock
+                arc["edge"] = "rising_edge" if "a" in edges else "falling_edge"
+                if not rise or not fall:
+                    notes.append(f"{o} changed in one direction only after the {('rising' if 'a' in edges else 'falling')} edge of {i_}: the same delay is written for the other direction")
+            else:
+                arc["sense"] = "positive_unate" if ("a", "rise") in e_ and ("b", "fall") in e_ and len(e_) == 2 else "negative_unate" if ("a", "fall") in e_ and ("b", "rise") in e_ and len(e_) == 2 else "non_unate"
+            r_, f_ = worst(rise or fall), worst(fall or rise)
+            arc.update(cell_rise=r_[0], rise_transition=r_[1], cell_fall=f_[0], fall_transition=f_[1], delay_ns=round(max(r_[0][1][1], f_[0][1][1]), 4))
+            out.append(arc)
+        if not out:
+            raise ValueError("the outputs answered in the first run but not over the whole table of edges and loads: the block may not drive 0.2 pF. Nothing was written.")
+        caps = {m.group(1): float(m.group(2)) * 1000 - 10 for m in re.finditer(r"pin \((\w+)\) \{ direction : input ; capacitance : ([\d.]+)", _read(os.path.join(d0, name + ".lib"), "") or "")}
+        timing = {"slews": list(T_SLEWS), "loads": list(T_LOADS), "arcs": out, "corner": f"{c['corner']}, {c['vdd']:g} V, {c['temp']:g} °C"}
+        suffix = "" if c["corner"] == "tt" else "_" + c["corner"]
+        path = os.path.join(d0, name + suffix + ".lib")
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(analog_lib(name, res.get("pins") or chk["ports"], {p: {"in": "input", "out": "output"}[k] for p, k in dig.items()}, float(res.get("width") or 0) * float(res.get("height") or 0), c["vdd"], caps, timing))
+        quiet = [f"{i_} → {o}" for i_ in ins for o in outs if (i_, o) not in arcs]
+        if quiet:
+            notes.append("no answer, so no delay written: " + ", ".join(quiet[:12]))
+        notes.append("setup and hold times of clocked inputs are not measured")
+        return {"block": name, "ok": True, "lib": path, "file": os.path.basename(path), "runs": total, "with_wires": netlist is wired and bool(wired), "corner": timing["corner"], "slews_ns": list(T_SLEWS), "loads_pf": list(T_LOADS),
+                "arcs": [{"from": a["from"], "to": a["to"], "kind": a.get("edge") or a.get("sense"), "delay_ns": a["delay_ns"], "fastest_ns": round(min(a["cell_rise"][0][0], a["cell_fall"][0][0]), 4), "slowest_ns": round(max(a["cell_rise"][2][2], a["cell_fall"][2][2]), 4)} for a in out], "notes": notes}
+    finally:
+        _analog_lock.release()
 
 
 WIRE_R = {"sheet": {"Metal1": 0.110, "Metal2": 0.088, "Metal3": 0.088, "Metal4": 0.088, "Metal5": 0.088}, "via": 9.0, "contact": 15.0}     # ohm: IHP SG13G2, typical
@@ -3902,6 +4594,8 @@ def api(op, body=None):
         return analog_spread(b)
     if op == "analog_tune":
         return analog_tune(b)
+    if op == "analog_timing":
+        return analog_timing(b)
     if op == "analog_check":
         return dict(analog_check(b.get("netlist"), b.get("top")), params=spice_params(b.get("netlist")))
     if op == "status":
@@ -3922,6 +4616,10 @@ def api(op, body=None):
         return sim(b)
     if op == "equiv":
         return equiv(b)
+    if op == "cdc":
+        return cdc(b)
+    if op == "power":
+        return power(b)
     if op == "irdrop":
         return irdrop(b)
     if op == "runs":

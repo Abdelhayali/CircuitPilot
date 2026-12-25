@@ -39,7 +39,8 @@ const ChipBoard = (() => {
     const ch = C.makeChip(mod, { pdk: cfg.pdk, clock: cfg.clock || '', drive: cfg.drive, minDie: C.blockDie(cfg.blocks) }); if (ch.errors.length) return { error: ch.errors.join(' ') };
     const die = Array.isArray(ch.die) ? ch.die[0] : +ch.die, notes = portNotes(cfg.files, cfg.top), k0 = Math.max(...Object.values(ch.pads).map(l => l.length));
     // the exposed pad must carry the die: (k - 1) x 0.5 mm - 0.4 mm wide
-    const size = SIZES.find(([n]) => n / 4 >= k0 && (n / 4 - 1) * 0.5 - 0.4 >= die / 1000 + 0.15); if (!size) return { error: 'This chip has too many pins for a QFN package.' };
+    const fits = SIZES.filter(([n]) => n / 4 >= k0 && (n / 4 - 1) * 0.5 - 0.4 >= die / 1000 + 0.15); if (!fits.length) return { error: 'This chip has too many pins for a QFN package.' };
+    const want = +cfg.pkg || 0, size = fits.find(([n]) => n === want) || fits[0], wrong = want && size[0] !== want ? `QFN-${want} cannot hold this chip (${k0} pads on its longest side, die ${(die / 1000).toFixed(2)} mm): the smallest that fits is QFN-${fits[0][0]}.` : '';
     const n = size[0], k = n / 4, pins = [], vcore = CORE[cfg.pdk] || 1.2;
     // pin 1 is at the top left and the numbers run down, so the bond wires do not cross: west from the top, south, east from the bottom, north from the right
     [ch.pads.west.slice().reverse(), ch.pads.south, ch.pads.east, ch.pads.north.slice().reverse()].map(l => l.filter(x => !/^pad_link_/.test(x))).forEach((list, s) => {
@@ -53,7 +54,7 @@ const ChipBoard = (() => {
       }
     });
     pins.push({ num: String(n + 1), name: 'EP', kind: 'ground', supply: 'vss', note: 'Exposed pad under the chip: ground' });
-    return { name: cfg.top, package: `QFN-${n}-EP`, count: n, body: size[1], die, pins, pads: ch.signals + ch.supplies, process: cfg.pdk, clock: cfg.clock || '', vcore };
+    return { name: cfg.top, package: `QFN-${n}-EP`, count: n, body: size[1], die, choices: fits.map(([q, b]) => ({ pins: q, body: b })), chosen: want && !wrong ? want : 0, wrong, pins, pads: ch.signals + ch.supplies, process: cfg.pdk, clock: cfg.clock || '', vcore };
   }
 
   // the board around the chip: { nets: { net: ['U.pin', …] }, parts: [{ ref, type, value, footprint, pins, a, b, why }], header: [net …], notes }
@@ -87,6 +88,70 @@ const ChipBoard = (() => {
     if (pin.clock) notes.push(`${pin.clock}: the clock comes in on the header. Add an oscillator if the board has to run alone.`);
     const header = ['+3V3', 'GND', ...sig.map(p => p.net)];
     return { nets, parts, header, signals: sig, notes, core: V12, vcore: vc };
+  }
+
+  // ---------- the board to test the chip on ----------
+  // A Raspberry Pi Pico plugs into it and runs the test sketch of the test plan: every digital pin of the chip goes to the Pico pin the
+  // sketch uses. Each supply passes a jumper, so its current can be measured. Chip pins at another voltage than 3.3 V get level shifters.
+  const PICO = ['GP0', 'GP1', 'GND', 'GP2', 'GP3', 'GP4', 'GP5', 'GND', 'GP6', 'GP7', 'GP8', 'GP9', 'GND', 'GP10', 'GP11', 'GP12', 'GP13', 'GND', 'GP14', 'GP15',
+    'GP16', 'GP17', 'GND', 'GP18', 'GP19', 'GP20', 'GP21', 'GND', 'GP22', 'RUN', 'GP26', 'GP27', 'GND', 'GP28', 'ADC_VREF', '3V3', '3V3_EN', 'GND', 'VSYS', 'VBUS'];      // pin 1 to 40
+  const SHIFTER = { name: 'TXS0108E (TSSOP-20)', value: 'TXS0108E', prefix: 'U', footprint: 'TSSOP-20', pins: ['A1', 'VCCA', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'OE', 'GND', 'B8', 'B7', 'B6', 'B5', 'B4', 'B3', 'B2', 'VCCB', 'B1'].map((n, i) => ({ num: String(i + 1), name: n, side: /^A|OE/.test(n) ? 'L' : /^B/.test(n) ? 'R' : n === 'GND' ? 'B' : 'T' })) };
+  // pin: pinout(cfg); map: { chip pin name: Pico GPIO number } from the test sketch; o: { vio: voltage of the chip's pins (3.3) }
+  // -> { nets, parts, pico: [[net of pin 1…20], [21…40]], header, jumpers, shifters, notes, vio, core }
+  function testCircuit(pin, map, o = {}) {
+    const c = circuit(pin), vio = +o.vio > 0 ? +o.vio : 3.3, shift = Math.abs(vio - 3.3) > 0.05, nets = {}, notes = c.notes.filter(n => !/clock comes in on the header/.test(n)), parts = c.parts.slice(), jumpers = [];
+    if (shift && (vio < 1.2 || vio > 5.5)) return { error: `Pins at ${vio} V are outside what the level shifter can do (1.2 to 5.5 V).` };
+    const IO = shift ? 'VIO' : '+3V3', ren = n => n === '+3V3' ? IO : n;              // the chip's side of each supply; the source side ends in _IN
+    for (const [n, l] of Object.entries(c.nets)) nets[ren(n)] = (nets[ren(n)] || []).concat(l);
+    const add = (net, p) => { (nets[net] = nets[net] || []).push(p); }, id = pre => pre + (parts.filter(p => p.pre === pre).length + 1);
+    const two = (pre, type, value, a, b, why, footprint = '0402') => { const i = id(pre); parts.push({ id: i, pre, type, value, footprint, why }); add(a, i + '.1'); add(b, i + '.2'); return i; };
+    const rails = [...new Set([IO, c.core === '+3V3' ? IO : c.core])];
+    for (const r of rails) { const i = id('JP'); parts.push({ id: i, pre: 'JP', type: 'connector', value: 'I ' + r.replace('+', ''), footprint: 'PinHeader_1x2', pins: [{ num: '1', name: r + '_IN' }, { num: '2', name: r }], why: `jumper in the ${r} supply of the chip: take it off and put an ammeter across to measure the current` }); add(r + '_IN', i + '.1'); add(r, i + '.2'); jumpers.push({ id: i, rail: r }); }
+    two('R', 'resistor', '1k', '+3V3_IN', 'LED_PWR', 'power light'); two('D', 'led', 'green', 'LED_PWR', 'GND', 'lights when the Pico gives 3.3 V', '0603');
+    // the Pico: 3.3 V out feeds the board; each digital pin of the chip goes to the pin the sketch names
+    const pico = [PICO.slice(0, 20), PICO.slice(20)].map(l => l.map(n => n === 'GND' ? 'GND' : n === '3V3' ? '+3V3_IN' : n === 'VBUS' ? 'VBUS' : /^GP\d+$/.test(n) ? n : null));
+    const used = new Set(), dig = c.signals.filter(p => (p.kind === 'in' || p.kind === 'out') && map && p.name in map), shifters = [];
+    if (shift) {
+      const lowIsChip = vio < 3.3;                   // the A side of the shifter must be the lower voltage
+      for (let i = 0; i < dig.length; i += 8) {
+        const u = 'LS' + (shifters.length + 1), chipSide = lowIsChip ? 'A' : 'B', picoSide = lowIsChip ? 'B' : 'A'; shifters.push(u);
+        add(lowIsChip ? IO : '+3V3_IN', u + '.VCCA'); add(lowIsChip ? '+3V3_IN' : IO, u + '.VCCB'); add(lowIsChip ? IO : '+3V3_IN', u + '.OE'); add('GND', u + '.GND');
+        two('C', 'capacitor', '100nF', IO, 'GND', `at the level shifter ${u}`); two('C', 'capacitor', '100nF', '+3V3_IN', 'GND', `at the level shifter ${u}`);
+        dig.slice(i, i + 8).forEach((p, k) => { const g = 'GP' + map[p.name]; used.add(g); add(p.net, `${u}.${chipSide}${k + 1}`); add(g, `${u}.${picoSide}${k + 1}`); });
+      }
+      const i = id('JP'); parts.push({ id: i, pre: 'JP', type: 'connector', value: `VIO in (${vio} V)`, footprint: 'PinHeader_1x2', pins: [{ num: '1', name: 'VIO_IN' }, { num: '2', name: 'GND' }], why: `the ${vio} V supply of the chip's pins comes in here, from a bench supply` }); add('VIO_IN', i + '.1'); add('GND', i + '.2');
+      notes.push(`The chip's pins work at ${vio} V: feed ${vio} V into the VIO header. ${shifters.length} level shifter${shifters.length > 1 ? 's' : ''} (TXS0108E) stand between the chip and the Pico.`);
+    } else for (const p of dig) { const g = 'GP' + map[p.name]; used.add(g); two('R', 'resistor', '100', p.net, g, `protects ${p.name} and the Pico if both drive at once`); }
+    const left = c.signals.filter(p => (p.kind === 'in' || p.kind === 'out') && !dig.includes(p)).map(p => p.name);
+    if (left.length) notes.push(`Not wired to the Pico (it has too few pins): ${left.join(', ')}. They are on the pin header.`);
+    for (const p of c.signals.filter(p => p.kind === 'analog')) notes.push(`${p.name} is analog: measure it on the pin header, with a short ground lead.`);
+    if (c.core !== '+3V3' && !REG[c.vcore]) notes.push(`The core needs ${c.vcore} V: feed it into ${c.core}_IN on the pin header.`);
+    notes.push('Put the two Pico rows 17.78 mm apart, pin 1 and pin 40 at the USB end. The Pico gives 3.3 V to the board (up to about 300 mA).');
+    const header = ['GND', ...rails.map(r => r + '_IN'), ...rails, ...c.signals.map(p => p.net), 'GND'];
+    return { nets, parts, pico: pico.map(l => l.map(n => (n && (!/^GP/.test(n) || used.has(n))) ? n : null)), header, jumpers, shifters, notes, vio, core: c.core === '+3V3' ? IO : c.core, vcore: c.vcore, wired: dig.map(p => p.name) };
+  }
+  // into the schematic of the open project. sketch: ChipTape.firmware(...) of the test plan (its pin map is used).
+  async function placeTest(cfg, exec, sketch, o = {}) {
+    const pin = pinout(cfg); if (pin.error) throw new Error(pin.error);
+    const c = testCircuit(pin, (sketch && sketch.map) || {}, o); if (c.error) throw new Error(c.error);
+    const made = await exec('create_part', partInput(pin)), map = {}, notes = c.notes.slice();
+    const refsOf = r => (Array.isArray(r) ? r.filter(x => x && x.ref) : r.added || r.refs || r.components || []).map(x => typeof x === 'string' ? x.split(/[\s:]/)[0] : x.ref);
+    const put = async components => { const r = await exec('add_components', { components }), refs = refsOf(r); if (refs.length !== components.length || refs.some(x => !x)) throw new Error('The parts could not be added to the schematic: ' + JSON.stringify(r).slice(0, 200)); return refs; };
+    map.U = (await put([{ lcsc: made.key }]))[0];
+    const refs = await put(c.parts.map(p => Object.assign({ type: p.type, value: p.value, footprint: p.footprint }, p.pins ? { pins: p.pins } : {}))); c.parts.forEach((p, i) => { map[p.id] = refs[i]; });
+    if (c.shifters.length) { const ls = await exec('create_part', SHIFTER), r = await put(c.shifters.map(() => ({ lcsc: ls.key }))); c.shifters.forEach((u, i) => { map[u] = r[i]; }); }
+    let reg = null; const R = REG[c.vcore];
+    if (c.vcore !== 3.3 && R) try { reg = (await put([{ lcsc: R[0] }]))[0]; await exec('connect', { connections: [{ net: '+3V3_IN', pins: [reg + '.IN', reg + '.EN'] }, { net: 'GND', pins: [reg + '.GND'] }, { net: c.core + '_IN', pins: [reg + '.OUT'] }] }); (c.nets[c.core + '_IN'] = c.nets[c.core + '_IN'] || []); }
+    catch (e) { if (reg) { try { await exec('remove_components', { refs: [reg] }); } catch (x) { } reg = null; } notes.push(`The ${c.vcore} V regulator could not be loaded from the parts database: feed ${c.vcore} V into ${c.core}_IN on the pin header. You can add a ${R[1]} (${R[0]}) later.`); }
+    const rows = c.pico.map((l, k) => ({ type: 'connector', value: 'Pico pins ' + (k ? '21-40' : '1-20'), footprint: 'PinHeader_1x20', pins: l.map((n, i) => ({ num: String(i + 1), name: PICO[k * 20 + i] })) }));
+    const hs = []; for (let i = 0; i < c.header.length; i += 20) hs.push(c.header.slice(i, i + 20));
+    const conn = await put(rows.concat(hs.map(l => ({ type: 'connector', value: pin.name + ' pins', footprint: 'PinHeader_1x' + l.length, pins: l.map((n, i) => ({ num: String(i + 1), name: n })) }))));
+    c.pico.forEach((l, k) => l.forEach((n, i) => { if (n) (c.nets[n] = c.nets[n] || []).push(`@${conn[k]}.${i + 1}`); }));
+    hs.forEach((l, k) => l.forEach((n, i) => (c.nets[n] = c.nets[n] || []).push(`@${conn[2 + k]}.${i + 1}`)));
+    await exec('connect', { connections: Object.entries(c.nets).filter(([, pins]) => pins.length).map(([net, pins]) => ({ net, pins: pins.map(p => p[0] === '@' ? p.slice(1) : p.replace(/^[A-Z]+\d*/, x => map[x] || x)) })) });
+    try { await exec('organize_schematic', {}); } catch (e) { }
+    cfg.board = { key: made.key, ref: map.U, package: pin.package, pins: pin.pins.map(p => p.name), test: true };
+    return { ref: map.U, key: made.key, package: pin.package, parts: c.parts.length + c.shifters.length + (reg ? 1 : 0), regulator: reg, pico: conn.slice(0, 2), header: conn.slice(2), jumpers: c.jumpers.map(j => map[j.id] + ': ' + j.rail), shifters: c.shifters.map(u => map[u]), wired: c.wired, notes };
   }
 
   const partInput = pin => ({ name: pin.name + ' (' + pin.package + ')', value: pin.name, prefix: 'U', footprint: pin.package,
@@ -229,6 +294,6 @@ ${sch}
 <p class="muted" style="margin-top:22px;border-top:1px solid #d1d5db;padding-top:8px">Made with ChipPilot from the design files of ${esc(pin.name)}. ${esc(date)}</p></body></html>`;
   }
 
-  return { pinout, circuit, partInput, place, pinSvg, appSvg, analogParts, datasheet, portNotes, intro };
+  return { pinout, circuit, testCircuit, placeTest, PICO, SIZES, partInput, place, pinSvg, appSvg, analogParts, datasheet, portNotes, intro };
 })();
 if (typeof module !== 'undefined') module.exports = ChipBoard;

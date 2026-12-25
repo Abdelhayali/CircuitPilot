@@ -239,6 +239,41 @@ the thickness (6 times the thickness for one copper layer and 12 times for two w
 moving), vias, parts and stiffeners in the bent strip, tracks that cross it at a slant, and copper on both sides. A side view
 and a 3D view that you can turn show the folded shape. The 3D view shows the board alone, not inside the enclosure.
 
+### SignalPilot
+
+Open it on a routed board. It reads the tracks, the copper areas and the board material (set the thickness, the copper weight
+and εr on the left; for four layers also the distance to the inner plane) and lists what to look at:
+
+- **Impedance** of every track over the ground copper next to it. Nets that need a value are found by name: USB data pairs
+  90 Ω, antenna and RF 50 Ω, CAN 120 Ω, Ethernet and LVDS 100 Ω. Add your own under **Targets**. A track that is off by more
+  than the limit is listed with the width that would fit.
+- **Pairs** (names ending in _P and _N, + and −, DP and DM): the length of each side and the difference, in mm and ps.
+- **Groups of equal length**: buses found by name, and the groups you name.
+- **Ground under the track**: fast tracks that run where the neighbouring layer has no ground copper, and signal vias with
+  no ground via nearby.
+- **Side by side**: tracks of different nets that run close together for a long stretch.
+- **Supplies**: the resistance of the supply tracks from the source to each chip, the voltage lost at the current of the
+  chip (from PowerPilot, or typed), tracks and vias that carry too much current, and supply pins without a capacitor nearby.
+
+Click a line to see the place on the board. The figures come from formulas (IPC-2141, IPC-2221) and are typically within
+10 %. It is not a field solver: copper beside a track on the same layer is not counted, and a board without any ground copper
+has no defined impedance, which the tool says.
+
+### ThermalPilot
+
+A temperature map of the board. The power of each part comes from PowerPilot (regulators: input minus output voltage times
+the current; resistors, LEDs and chips from their currents), and you can type any value in the table. The heat spreads
+through the copper that is really on the board (tracks, copper areas, pads, inner planes) and leaves from both faces to the
+air. Choose still air, a closed case or light airflow, and the air temperature.
+
+You get the hottest spot, the average, and every part with the temperature of the board under it, of its case and inside it,
+against a limit (85 °C board, 125 °C inside; 60 °C for electrolytic capacitors, 45 °C for batteries; 43 °C anywhere for a
+board worn on the skin). **What to do** names the fix: copper under the part, thermal vias under an exposed pad, distance
+to the battery. The **What if** row tries another air temperature or case without saving.
+
+It is an estimate in 2D, good to about 20 %: the board hangs alone in the air, the walls of an enclosure and neighbouring
+boards are not in it, and the inside temperature of a part uses a typical figure for its package.
+
 ### IP manager
 
 Your finished chip blocks, kept on your PC with every version. **Save** adds the layout of an analog block, or a finished core

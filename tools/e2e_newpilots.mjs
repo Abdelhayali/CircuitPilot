@@ -44,7 +44,7 @@ try {
     window.saved = []; const old = URL.createObjectURL; URL.createObjectURL = b => { const u = old.call(URL, b); window.lastBlob = b; return u; }; HTMLAnchorElement.prototype.click = function () { if (this.download) { const n = this.download, b = window.lastBlob; b.text().then(t => window.saved.push({ n, t })); } else HTMLElement.prototype.click.call(this); };` });
   await send('Emulation.setDeviceMetricsOverride', { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
-  await until(`typeof Projects !== 'undefined' && Projects.online === true && typeof Pilots !== 'undefined' && ['panel', 'flex', 'sensor', 'ip', 'sim'].every(id => Pilots.tools.some(t => t.id === id))`, 'the page with the new tools');
+  await until(`typeof Projects !== 'undefined' && Projects.online === true && typeof Pilots !== 'undefined' && ['panel', 'flex', 'sensor', 'ip', 'sim', 'signal', 'thermal'].every(id => Pilots.tools.some(t => t.id === id))`, 'the page with the new tools');
   await ev(`Projects.create('New tools test')`); await sleep(500);
   const tool = async (n, i) => { const r = await ev(`Engine.exec(${JSON.stringify(n)}, ${JSON.stringify(i)}, 'agent')`); return r; };
   await tool('add_components', { components: [{ ref: 'R1', type: 'resistor', value: '10k', footprint: '0603' }, { ref: 'R2', type: 'resistor', value: '100k', footprint: '0603' }, { ref: 'C1', type: 'capacitor', value: '1n', footprint: '0603' }, { ref: 'BT1', type: 'battery', value: '3V' }] });
@@ -52,6 +52,15 @@ try {
   const g = await tool('generate_pcb', { board_width: 40, board_height: 14 }); ok(await ev(`Model.S.board.w > 0 && Model.S.components.length === 4`), 'a small design with a board: ' + JSON.stringify(g).slice(0, 120));
   const text = sel => ev(`(document.querySelector(${JSON.stringify(sel)}) || {}).innerText || ''`), setv = async (sel, v) => { await ev(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(250); };
   const last = async re => { await until(`window.saved.some(s => ${re}.test(s.n))`, 'the download ' + re); return ev(`window.saved.filter(s => ${re}.test(s.n)).pop()`); };
+  // SignalPilot and ThermalPilot, on the routed board
+  await tool('route_pcb', {}); await sleep(500);
+  await ev(`Pilots.open('signal')`); await until(`!!document.querySelector('#sgSvg') && (document.querySelector('#sgSum') || {}).innerText.length > 10`, 'SignalPilot'); let sg = await text('#sgOut');
+  const sgN = await ev(`document.querySelectorAll('#sgSvg *').length`); ok(/net.* checked on a 2-layer board/.test(await text('#sgSum')) && /has a ground copper area[\s\S]*Delay \(ps\)[\s\S]*OUT/.test(await ev(`document.querySelector('#sgSvg').closest('.pilot-main').innerText`)) && sgN > 5, 'SignalPilot: the board is drawn (' + sgN + ' shapes) and the tracks have an impedance: ' + (await text('#sgSum')).slice(0, 160).replace(/\n/g, ' | ')); await shot('signal');
+  ok(/formula|estimate|field solver/i.test(await ev(`document.querySelector('.pilot-main, .pilot-side').parentNode.innerText`)), 'SignalPilot says that it estimates');
+  await ev(`Pilots.open('thermal')`); await until(`!!document.querySelector('#tpMap') && !!document.querySelector('#tpParts')`, 'ThermalPilot');
+  await ev(`(() => { const e = document.querySelector('#tpParts input'); e.value = '250'; e.dispatchEvent(new Event('change', { bubbles: true })); e.dispatchEvent(new Event('input', { bubbles: true })); })()`); await sleep(1500);
+  const kpi = await text('#tpKpi'), hot = +((kpi.match(/(\d+(?:\.\d+)?)\s*°C/) || [])[1]); ok(hot > 26 && hot < 400, 'ThermalPilot: 250 mW in one part warms the board: ' + kpi.slice(0, 160).replace(/\n/g, ' | ')); await shot('thermal');
+  await sleep(900); ok(await ev(`Object.keys((Model.S.pilots.thermal || {}).power || {}).length === 1`), 'the typed power is kept with the project');
   // PanelPilot
   await ev(`Pilots.open('panel')`); await until(`!!document.querySelector('#ppSvg svg')`, 'PanelPilot'); let t = await text('#ppOut');
   ok(/boards per panel/.test(t) && /per board on panels/.test(t) && /Other panel sizes/i.test(t), 'PanelPilot: boards per panel, price and other sizes: ' + t.slice(0, 300).replace(/\n/g, ' | ')); await shot('panel');
@@ -90,7 +99,7 @@ try {
   await setv('[data-ip="amp"] [data-notes]', 'for the ECG chip'); await sleep(300); await click('[data-ip="amp"] [data-act="use"]', 600);
   ok(await ev(`Model.S.pilots.chip.blocks.some(b => b.name === 'amp' && b.ip === 'v1' && b.lib) && /module amp \\(inout wire inp, output wire out\\)/.test(Model.S.pilots.chip.files['amp_block.v'])`), 'Use in this chip puts the block and its empty module into the chip: ' + (await text('[data-ip="amp"] [data-msg]')).slice(0, 70));
   await ev(`document.querySelector('#ipFind').value = 'ecg'; document.querySelector('#ipFind').dispatchEvent(new Event('input', { bubbles: true }))`); await sleep(300); await ev(`Pilots.open('ip')`); await until(`!!document.querySelector('[data-ip="amp"]')`, 'the library again'); ok((await ev(`document.querySelector('[data-ip="amp"] [data-notes]').value`)) === 'for the ECG chip', 'notes are kept');
-  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 800, deviceScaleFactor: 1, mobile: true }); await sleep(300); for (const id of ['panel', 'flex', 'sensor', 'ip']) { await ev(`Pilots.open('${id}')`); await sleep(400); ok(await ev(`document.documentElement.scrollWidth <= 392`), id + ' fits a phone'); }
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 800, deviceScaleFactor: 1, mobile: true }); await sleep(300); for (const id of ['panel', 'flex', 'sensor', 'ip', 'signal', 'thermal']) { await ev(`Pilots.open('${id}')`); await sleep(400); ok(await ev(`document.documentElement.scrollWidth <= 392`), id + ' fits a phone'); }
   ok(!errors.length, 'no script errors ' + errors.slice(0, 2).join(' | '));
   // the same through the MCP server
   const mp = port + 1000, env = Object.assign({}, process.env, { CP_DATA_DIR: path.join(tmp, 'data'), CP_PASSWORD: '', CP_URL: url, CP_PROJECT: '' }), M = 'http://127.0.0.1:' + mp; kids.push(spawn('node', ['mcp/circuitpilot-mcp.mjs', '--http', String(mp)], { cwd: root, env, stdio: 'ignore' }));
@@ -104,6 +113,9 @@ try {
   r = await call('panel_plan', { max_w: 100, max_h: 100, method: 'vcut', rails: 'none', qty: 100, compare: true }); ok(r.boards_per_panel === 15 && r.panel_mm.join() === '90,100' && /Columns:\s+3/.test(r.order_settings) && r.other_sizes.length >= 5 && r.cost.panels === 7, 'MCP: panel_plan: ' + JSON.stringify(r).slice(0, 140));
   await call('set_flex', { flex: true }); r = await call('flex_check', { bends: [{ name: 'B1', axis: 'x', pos: 15, radius: 0.3, angle: 90 }], save: true }); ok(r.flex === true && r.min_radius_mm.bent_once > 0.5 && r.findings.some(f => f.level === 'bad' && /too tight/.test(f.text)), 'MCP: flex_check: ' + JSON.stringify(r).slice(0, 160));
   r = await call('flex_check', {}); ok(r.findings.some(f => /B1/.test(f.text)), 'MCP: the saved bends are checked again');
+  await call('route_pcb', {}); r = await call('signal_check', {}); ok(/checked on a 2-layer board/.test(r.summary || '') && Array.isArray(r.findings) && Array.isArray(r.nets), 'MCP: signal_check: ' + JSON.stringify(r).slice(0, 160));
+  r = await call('thermal_map', {}); ok(/No part has a power/.test(r.error || ''), 'MCP: thermal_map without powers asks for them');
+  r = await call('thermal_map', { powers: { R1: 200 }, ambient: 30 }); ok(r.total_power_mw === 200 && r.ambient_c === 30 && r.parts.some(q => q.ref === 'R1') && r.board.hottest_c > 31 && r.board.hottest_c >= r.board.average_c && Array.isArray(r.findings), 'MCP: thermal_map: ' + JSON.stringify(r).slice(0, 260));
   r = await call('chip_ip', { action: 'list' }); ok(r.blocks.length === 1 && r.blocks[0].name === 'amp' && r.blocks[0].notes === 'for the ECG chip', 'MCP: chip_ip list: ' + JSON.stringify(r).slice(0, 140));
   r = await call('chip_ip', { action: 'use', name: 'amp', version: 'v1' }); const st = await call('chip_get_design'); ok(/amp v1/.test(r.used || '') && JSON.stringify(st).includes('amp_block.v'), 'MCP: chip_ip use puts the block into the chip: ' + JSON.stringify(r).slice(0, 120));
   r = await call('chip_ip', { action: 'note', name: 'amp', version: 'v1', notes: 'checked', tags: ['x'] }); ok(r.notes === 'checked' && r.tags.join() === 'x', 'MCP: chip_ip note');

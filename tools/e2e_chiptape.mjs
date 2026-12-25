@@ -62,6 +62,15 @@ try {
   console.log('Use from my phone');
   ok(/Use from my phone/i.test(await text('#cpLink')), 'the card is on the PC'); await ev(`(GitHub.setToken('test-token'), GitHub.setRepo('me/designs'), 1)`); await click('#clPair', 500); ok((await ev(`document.querySelectorAll('#clQr svg').length`)) === 1 && /^[0-9a-f]{10}\.[\w-]{43}\.me\/designs$/.test(await val('#clQr input')), 'the pairing code is shown'); await ev(`document.querySelector('#cpLink').scrollIntoView()`); await sleep(300); await shot('link-pc');
   await ev(`(document.querySelector('#clOn').click(), GitHub.setToken(''), GitHub.setRepo(''), 1)`);
+  console.log('Package and test board');
+  ok(await ev(`!!document.querySelector('#cpPkg') && !!document.querySelector('#cpVio')`), 'the package and the pin voltage can be chosen');
+  if (await ev(`!!document.querySelector('#cpTestPcb')`)) {
+    const small = await ev(`document.querySelector('#cpPkg').options[1].value`), big = await ev(`[...document.querySelector('#cpPkg').options].pop().value`);
+    await ev(`(() => { const s = document.querySelector('#cpPkg'); s.value = ${JSON.stringify('' + 0)}; s.selectedIndex = s.options.length - 1; s.dispatchEvent(new Event('change', { bubbles: true })); })()`); await sleep(400);
+    ok(new RegExp('QFN-' + big + '-EP').test(await text('#cpBoard')) && (await ev(`Model.S.pilots.chip.pkg`)) === +big && +big > +small, 'a larger package is taken: QFN-' + big);
+    const before = await ev(`Model.S.components.length`); await click('#cpTestPcb', 500); await until(`Model.S.components.length > ${before} + 10 && Model.S.components.some(c => /Pico pins 21-40/.test(c.value || ''))`, 'the test board in the schematic', 30000);
+    ok(await ev(`Model.S.components.filter(c => /Pico pins/.test(c.value || '')).length === 2 && Model.S.components.filter(c => /^I /.test(c.value || '')).length >= 1 && Model.S.pilots.chip.board.test === true`), 'the test board: two Pico rows, current jumpers, ' + (await ev(`Model.S.components.length`)) + ' parts');
+  } else ok(true, 'the chip is on a board already: no test board offered');
   ok(!errsOk().length, 'no script errors' + errsOk().slice(0, 5).map(e => '\n     ' + e).join(''));
 } catch (e) { failed++; console.log('  FAIL ' + e.message); }
 finally { try { ws.close(); } catch (e) { } for (const k of kids) { try { k.kill(); } catch (e) { } } await sleep(500); try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) { } }

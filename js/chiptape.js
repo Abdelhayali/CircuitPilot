@@ -104,6 +104,8 @@ ${b.problems.map(p => `<div class="note bad">${esc(p)}</div>`).join('')}
     const done = !!job && job.state !== 'running' && (job.files || []).includes('gds') && !job.to, s = done ? C.summary(job.metrics, job) : {}, steps = ((job && job.steps) || []).join(' ');
     add('Design', 'Full chip with pads, bond pads and seal ring', cfg.kind === 'chip' ? 'ok' : 'bad', cfg.kind === 'chip' ? '' : 'Set Build to "Full chip" first.');
     add('Design', 'The testbench passes', o.sim ? 'ok' : 'bad', o.sim ? '' : 'Run the simulation with the files as they are now.');
+    const cd = cfg.cdc && cfg.cdc.key === filesKey(cfg.files) ? cfg.cdc : null;
+    add('Design', 'Signals between clocks pass a synchronizer', cd ? cd.problems ? 'bad' : 'ok' : 'open', cd ? cd.problems ? `${cd.problems} crossing${cd.problems > 1 ? 's are' : ' is'} not safe. Press Check the clocks.` : cd.clocks > 1 ? `${cd.clocks} clocks, ${cd.safe} safe crossing${cd.safe === 1 ? '' : 's'}${cd.warnings ? ', ' + cd.warnings + ' to look at' : ''}` : 'One clock' : 'Press Check the clocks (under the clock settings).');
     add('Design', 'The chip is built', done ? 'ok' : 'bad', done ? `Build ${job.id || ''}` : job && job.to ? 'Only a check ran. Press Build.' : 'Build the chip.');
     if (done) {
       add('Design', 'The build is made from the files that are open now', o.same === false ? 'bad' : o.same ? 'ok' : 'open', o.same === false ? 'The Verilog has changed since the build. Build again.' : '');
@@ -113,6 +115,10 @@ ${b.problems.map(p => `<div class="note bad">${esc(p)}</div>`).join('')}
       if (s.xor != null) chk('Two layout writers give the same chip (XOR)', s.xor);
       if (s.clocked) { chk('Setup timing, all corners', s.setupViol); chk('Hold timing, all corners', s.holdViol); }
       if (s.slew != null) add('Layout checks', 'Slow edges (slew limit)', s.slew ? 'open' : 'ok', s.slew ? `${s.slew} pins are over the limit.` : '');
+      const eq = cfg.equiv && cfg.equiv.id === job.id ? cfg.equiv : null, pw = cfg.power && cfg.power.id === job.id ? cfg.power : null;
+      add('Layout checks', 'The gates do the same as the Verilog (proof)', eq ? eq.proven ? 'ok' : 'bad' : 'open', eq ? eq.proven ? '' : 'Not proven. Look at the signals it names.' : 'Press Prove gates = Verilog.');
+      add('Layout checks', 'Power measured with the testbench', pw ? 'ok' : 'open', pw ? `${pw.total >= 1e-3 ? (pw.total * 1e3).toPrecision(3) + ' mW' : (pw.total * 1e6).toPrecision(3) + ' µW'}${pw.blocks && pw.blocks[0] ? ', most in ' + pw.blocks[0].name : ''}. Check that the supply pads and the package can carry it.` : 'Press Power by block.');
+      if (s.irdrop != null) add('Layout checks', 'Voltage drop in the supply grid', s.irdrop > 0.05 * (s.vdd || 1.2) ? 'bad' : 'ok', `worst ${(s.irdrop * 1000).toPrecision(3)} mV`);
       const ring = /seal-?ring/i.test(steps), fill = /klayout-filler/i.test(steps) && !((job && job.skipped) || []).includes('Filler');
       add('Layout checks', 'Seal ring', ring ? 'ok' : 'bad', ring ? '' : 'The build has no seal ring step.'); add('Layout checks', 'Metal fill', fill ? 'ok' : 'open', fill ? '' : 'The build has no fill step.');
     }

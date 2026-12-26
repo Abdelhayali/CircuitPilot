@@ -9,6 +9,9 @@
 // along its length), axis 'y' = the fold line runs left to right at y = pos. The bent strip is the arc length wide.
 // Pure functions (minRadius, zone, check, profile, sideSvg, topSvg) are tested by tools/test_flexpilot.mjs; open() is the screen.
 const FlexPilot = (() => {
+  // JLCPCB flex: the finished thicknesses offered for 1, 2 and 4 copper layers (mm, without stiffeners), and the rule preset for each
+  const thicknesses = layers => +layers === 4 ? [0.2, 0.25, 0.3, 0.35, 0.4, 0.45] : +layers === 1 ? [0.07, 0.11, 0.12] : [0.11, 0.12, 0.19, 0.2];
+  const flexPreset = layers => +layers === 4 ? 'jlcpcb_flex_4layer' : 'jlcpcb_flex';
   const FACTOR = { static: { 1: 6, 2: 12 }, dynamic: { 1: 100, 2: 150 } };
   const rd = v => +(+v).toFixed(3), num = (v, d) => { const n = +v; return isFinite(n) ? n : d; };
   const copperLayers = D => { const used = new Set(((D.pcb && D.pcb.traces) || []).map(t => t.layer)); return Math.max(1, Math.min(2, used.size || 1)); };
@@ -111,9 +114,11 @@ ${(D.components || []).filter(c => c.pcb && c.pcb.x != null).map(c => `<circle c
       <div class="card"><h3>About</h3><p class="note">A stiffener is a stiff plate glued under a connector or a row of parts. Bends belong between the stiffeners. The radius rule is the usual one of the flex design standard (IPC-2223); your fab may ask for more.</p></div></div>
       <div class="pilot-main"><div class="card"><h3>Bends</h3><div id="fxBends"></div><div class="row" style="gap:6px;margin-top:8px"><button id="fxAdd" class="primary">Add a bend</button></div></div><div id="fxOut"></div></div>`;
     const $ = q => root.querySelector(q), flex = () => (D.pcb && D.pcb.flex) || {};
+    const layersOf = () => { try { return +(typeof Pcb !== 'undefined' ? Pcb.rules().layers : (D.rules || {}).layers) || 2; } catch (e) { return 2; } }, presetOf = () => { try { return String((typeof Pcb !== 'undefined' ? Pcb.rules().preset : (D.rules || {}).preset) || ''); } catch (e) { return ''; } };
     function drawSide() {
       const f = flex(), conn = (D.components || []).filter(c => c.pcb && c.type === 'connector');
-      $('#fxBoard').innerHTML = f.on ? `<div class="field"><label>Thickness (mm)</label><select id="fxTh">${[0.11, 0.12, 0.2].map(t => `<option${Math.abs(t - (f.thickness || 0.12)) < 1e-6 ? ' selected' : ''}>${t}</option>`).join('')}</select></div><p class="note">${rd(D.board.w)} × ${rd(D.board.h)} mm, ${copperLayers(D)} copper layer${copperLayers(D) > 1 ? 's' : ''} with tracks. <a href="#" id="fxOff">Make it a rigid board again</a></p>`
+      $('#fxBoard').innerHTML = f.on ? `<div class="field"><label>Thickness (mm)</label><select id="fxTh">${[...new Set([...thicknesses(layersOf()), f.thickness || 0.12])].sort((a, b) => a - b).map(t => `<option${Math.abs(t - (f.thickness || 0.12)) < 1e-6 ? ' selected' : ''}>${t}</option>`).join('')}</select></div><p class="note">${rd(D.board.w)} × ${rd(D.board.h)} mm, ${copperLayers(D)} copper layer${copperLayers(D) > 1 ? 's' : ''} with tracks. <a href="#" id="fxOff">Make it a rigid board again</a></p>`
+        + (/flex/.test(presetOf()) ? `<p class="note">Design rules: JLCPCB flex.</p>` : `<p class="note">The design rules are still those of a rigid board. A flex board needs 0.3 mm from copper to the edge, and its regular via is 0.55 / 0.3 mm.</p><button id="fxRules">Use the JLCPCB flex rules</button>`)
         : `<p class="note">The board is a rigid board now.</p><button id="fxOn" class="primary">Make it a flex board</button>`;
       $('#fxStiff').innerHTML = `${(f.stiffeners || []).map(x => `<div class="small" style="margin:3px 0"><b>${esc(x.name)}</b> <span class="muted">${esc(x.material)} ${x.thickness} mm, ${esc(x.side)}</span></div>`).join('') || '<p class="note" style="margin-top:0">None yet.</p>'}
         ${conn.length ? `<div class="field"><label>Under</label><select id="fxRef">${conn.map(c => `<option>${esc(c.ref)}</option>`).join('')}</select></div>` : '<p class="note">The board has no connector to put a stiffener under.</p>'}
@@ -140,7 +145,8 @@ ${(D.components || []).filter(c => c.pcb && c.pcb.x != null).map(c => `<circle c
     const onClick = async e => {
       const t = e.target;
       try {
-        if (t.id === 'fxOn') await exec({ flex: true }); else if (t.id === 'fxOff') { e.preventDefault(); await exec({ flex: false }); }
+        if (t.id === 'fxRules') { const r = await Engine.exec('set_design_rules', { preset: flexPreset(layersOf()) }, 'agent'); if (r && r.error) throw new Error(r.error); D = P.design(); }
+        else if (t.id === 'fxOn') await exec({ flex: true }); else if (t.id === 'fxOff') { e.preventDefault(); await exec({ flex: false }); }
         else if (t.id === 'fxStAdd') await exec({ stiffeners: [{ ref: $('#fxRef').value, margin: 1, material: $('#fxMat').value, thickness: 0.2 }] });
         else if (t.id === 'fxStClear') await exec({ clear_stiffeners: true, flex: true });
         else if (t.id === 'fxAdd') { const th = flex().thickness || 0.12, n = s.bends.length; s.bends.push({ name: 'Bend ' + (n + 1), axis: 'x', pos: rd(D.board.w * (n + 1) / (n + 2)), radius: Math.max(1, minRadius(th, copperLayers(D), 'static')), angle: 90, kind: 'static' }); save(); }
@@ -160,7 +166,7 @@ ${(D.components || []).filter(c => c.pcb && c.pcb.x != null).map(c => `<circle c
     all();
     return () => { const pending = !!timer; clearTimeout(timer); if (pending) P.saveSettings('flex', s); root.removeEventListener('click', onClick); root.removeEventListener('change', onChange); };
   }
-  return { minRadius, zone, check, profile, mesh, draw3d, sideSvg, topSvg, copperLayers, open, FACTOR };
+  return { thicknesses, flexPreset, minRadius, zone, check, profile, mesh, draw3d, sideSvg, topSvg, copperLayers, open, FACTOR };
 })();
 if (typeof Pilots !== 'undefined') Pilots.register({ id: 'flex', name: 'FlexPilot', icon: '〰', blurb: 'Flexible boards: bends, stiffeners, checks',
   long: 'Makes the board a flex board, puts stiffeners under connectors, and checks every bend: radius, vias, parts and tracks in the bent area. Shows the folded shape from the side.', open: FlexPilot.open });

@@ -1914,14 +1914,25 @@ const Pcb = (() => {
   // Defaults follow JLCPCB's standard 2-layer (1 oz) capabilities; verify current limits at jlcpcb.com/capabilities.
   // JLCPCB capabilities (1–2 layers, 1 oz, checked 2026-10-23): 0.1 / 0.1 mm track / space, vias down to 0.15 mm hole /
   // 0.25 mm diameter (extra cost), diameter ≥ hole + 0.1, plated through-hole ring ≥ 0.18 mm, copper ≥ 0.2 mm from the edge
-  const JLC_MIN = { minTraceWidth: 0.1, minClearance: 0.1, minViaDrill: 0.15, minViaDiameter: 0.25, minAnnularRing: 0.05, minPthRing: 0.18, minHoleToHole: 0.5, minEdgeClearance: 0.2, minHoleSize: 0.15, minHoleToTrack: 0.2, minPthToTrack: 0.28, minPadToPad: 0.15, minMaskBridge: 0.1, minMaskToTrack: 0.09 };
+  const JLC_MIN = { minTraceWidth: 0.1, minClearance: 0.1, minViaDrill: 0.15, minViaDiameter: 0.25, minAnnularRing: 0.05, minPthRing: 0.18, minHoleToHole: 0.45, minViaHoleToHole: 0.2, minEdgeClearance: 0.2, minHoleSize: 0.15, minHoleToTrack: 0.2, minPthToTrack: 0.28, minPadToPad: 0.15, minMaskBridge: 0.1, minMaskToTrack: 0.09 };
   // JLCPCB multilayer (4+ layers, 1 oz; jlcpcb.com/capabilities): 0.09 mm track / gap, plated-hole ring 0.15 mm, and on the inner
   // layers 0.2 mm from via holes / 0.3 mm from plated holes to copper. Vias, hole-to-track, pad-to-pad and edge as on 2 layers.
   const JLC_MIN_4 = Object.assign({}, JLC_MIN, { minTraceWidth: 0.0889, minClearance: 0.0889, minPthRing: 0.15, minInnerViaToCopper: 0.2, minInnerPthToCopper: 0.3 });
+  // Between two drilled holes, edge to edge. JLCPCB publishes two figures (jlcpcb.com/capabilities/pcb-capabilities, Drilling):
+  // "Via Hole-to-Hole Spacing 0.2 mm" and "Pad Hole-to-Hole Spacing 0.45 mm". Two vias use the first, everything else the second.
+  const holeGapMin = (R, aVia, bVia) => aVia && bVia && R.minViaHoleToHole != null ? Math.min(+R.minViaHoleToHole, +R.minHoleToHole) : +R.minHoleToHole;
+  // JLCPCB flex (jlcpcb.com/capabilities/flex-pcb-capabilities): 1, 2 and 4 layers. Tracks and gaps 0.076 mm on 12 µm copper (0.089 on
+  // 18 µm, 0.102 on 35 µm; 0.051 is the absolute limit). Vias 0.3 / 0.55 mm regular; at extra cost 0.10 / 0.30 on 2 layers and
+  // 0.15 / 0.35 on 4 layers; the pad at least 0.2 mm larger than the hole. Plated-hole ring 0.18 mm (0.25 recommended). Copper
+  // 0.3 mm from the laser-cut outline. Coverlay opening 0.1 mm larger than the pad per side, 0.15 mm from tracks. Holes "same
+  // requirements as rigid": 0.2 mm via to via, 0.45 mm pad hole to pad hole. Narrow coverlay bridges are removed by the fab.
+  const JLC_FLEX_MIN = Object.assign({}, JLC_MIN, { minTraceWidth: 0.0762, minClearance: 0.0762, minViaDrill: 0.1, minViaDiameter: 0.3, minAnnularRing: 0.1, minPthRing: 0.18, minEdgeClearance: 0.3, minHoleSize: 0.1, minMaskToTrack: 0.15, maskExpansion: 0.1 });
+  const JLC_FLEX_MIN_4 = Object.assign({}, JLC_FLEX_MIN, { minViaDrill: 0.15, minViaDiameter: 0.35 });
+  const isFlex = () => !!(Model.S.pcb && Model.S.pcb.flex && Model.S.pcb.flex.on);
   // JLCPCB via pricing: no extra charge with hole ≥ 0.3 mm and diameter ≥ 0.4 mm; on boards with more than 2 layers a 0.2 mm
   // hole is also free when the diameter is ≥ 0.45 mm. Smaller vias cost extra. Diameter ≥ hole + 0.1 mm (0.15 preferred).
-  const costsExtra = (v, layers = rules().layers) => !((v.drill >= 0.3 - 1e-9 && v.d >= 0.4 - 1e-9) || (layers > 2 && v.drill >= 0.2 - 1e-9 && v.d >= 0.45 - 1e-9));
-  const costNote = v => `Via ${v.d}/${v.drill} mm (diameter/hole) costs extra at JLCPCB — no extra charge with hole ≥ 0.3 mm and diameter ≥ 0.4 mm (0.45 preferred) on 1–2 layer boards — pick the matching via option when ordering, or use 0.45/0.3`;
+  const costsExtra = (v, layers = rules().layers) => isFlex() ? !(v.drill >= 0.3 - 1e-9 && v.d >= 0.55 - 1e-9) : !((v.drill >= 0.3 - 1e-9 && v.d >= 0.4 - 1e-9) || (layers > 2 && v.drill >= 0.2 - 1e-9 && v.d >= 0.45 - 1e-9));
+  const costNote = v => isFlex() ? `Via ${v.d}/${v.drill} mm (diameter/hole) costs extra on a JLCPCB flex board — the regular flex via is 0.55/0.3 mm; smaller ones (down to 0.3/0.1 on 2 layers, 0.35/0.15 on 4 layers) are an extra-cost option` : `Via ${v.d}/${v.drill} mm (diameter/hole) costs extra at JLCPCB — no extra charge with hole ≥ 0.3 mm and diameter ≥ 0.4 mm (0.45 preferred) on 1–2 layer boards — pick the matching via option when ordering, or use 0.45/0.3`;
   // one line for exports / the datasheet: which via sizes the board uses, and whether that costs extra
   function viaSummary() {
     const S = Model.S, R = rules(), sizes = new Map();
@@ -1943,6 +1954,10 @@ const Pcb = (() => {
     jlcpcb_tight: { label: 'JLCPCB 2-layer — tightest at no extra cost (0.1 mm everywhere; EasyEDA Pro needs its rules lowered)', values: { traceWidth: 0.2, powerTraceWidth: 0.3, clearance: 0.1, viaDiameter: 0.45, viaDrill: 0.3, edgeClearance: 0.2, layers: 2, neckDown: true, ...JLC_MIN } },
     jlcpcb_4layer: { label: 'JLCPCB 4-layer — top, GND / power planes inside, bottom; no extra cost (0.2 mm tracks, 0.105 / 0.16 mm gaps, vias 0.45/0.3; fab minimum 0.09 mm)', values: { traceWidth: 0.2, powerTraceWidth: 0.3, clearance: 0.105, padClearance: 0.16, viaClearance: 0.16, pourClearance: 0.26, viaDiameter: 0.45, viaDrill: 0.3, edgeClearance: 0.3, layers: 4, neckDown: true, ...JLC_MIN_4 } },
     jlcpcb_4layer_tight: { label: 'JLCPCB 4-layer — tightest at no extra cost (0.09 mm gaps, 0.15 mm tracks, vias 0.45/0.3; EasyEDA Pro needs its rules lowered)', values: { traceWidth: 0.15, powerTraceWidth: 0.3, clearance: 0.09, viaDiameter: 0.45, viaDrill: 0.3, edgeClearance: 0.2, layers: 4, neckDown: true, ...JLC_MIN_4 } },
+    jlcpcb_flex: { label: 'JLCPCB flex, 1 or 2 layers — regular (0.15 mm tracks, 0.1 mm gaps, vias 0.55/0.3, 0.3 mm to the edge)', values: { traceWidth: 0.15, powerTraceWidth: 0.3, clearance: 0.1, viaDiameter: 0.55, viaDrill: 0.3, edgeClearance: 0.3, layers: 2, neckDown: true, ...JLC_FLEX_MIN } },
+    jlcpcb_flex_tight: { label: 'JLCPCB flex, 1 or 2 layers — fine (0.09 mm tracks and gaps on 18 µm copper, vias 0.3/0.1 at extra cost)', values: { traceWidth: 0.09, powerTraceWidth: 0.2, clearance: 0.09, viaDiameter: 0.3, viaDrill: 0.1, edgeClearance: 0.3, layers: 2, neckDown: true, ...JLC_FLEX_MIN } },
+    jlcpcb_flex_4layer: { label: 'JLCPCB flex, 4 layers — regular (0.15 mm tracks, 0.1 mm gaps, vias 0.55/0.3, 0.3 mm to the edge)', values: { traceWidth: 0.15, powerTraceWidth: 0.3, clearance: 0.1, viaDiameter: 0.55, viaDrill: 0.3, edgeClearance: 0.3, layers: 4, neckDown: true, ...JLC_FLEX_MIN_4 } },
+    jlcpcb_flex_4layer_tight: { label: 'JLCPCB flex, 4 layers — fine (0.09 mm tracks and gaps on 18 µm copper, vias 0.35/0.15 at extra cost)', values: { traceWidth: 0.09, powerTraceWidth: 0.2, clearance: 0.09, viaDiameter: 0.35, viaDrill: 0.15, edgeClearance: 0.3, layers: 4, neckDown: true, ...JLC_FLEX_MIN_4 } },
     jlcpcb: { label: 'JLCPCB 2-layer — standard (0.25 mm tracks, vias 0.6/0.3)', values: { traceWidth: 0.25, powerTraceWidth: 0.5, clearance: 0.2, viaDiameter: 0.6, viaDrill: 0.3, edgeClearance: 0.3, layers: 2, neckDown: true, ...JLC_MIN } },
     jlcpcb_min: { label: 'JLCPCB 2-layer — 0.127 mm spacing and tracks', values: { traceWidth: 0.127, powerTraceWidth: 0.3, clearance: 0.127, viaDiameter: 0.56, viaDrill: 0.3, edgeClearance: 0.3, layers: 2, neckDown: true, ...JLC_MIN } },
     jlcpcb_power: { label: 'JLCPCB 2-layer — power / robust', values: { traceWidth: 0.3, powerTraceWidth: 0.8, clearance: 0.25, viaDiameter: 0.8, viaDrill: 0.4, edgeClearance: 0.5, layers: 2, neckDown: true, ...JLC_MIN } },
@@ -2012,6 +2027,8 @@ const Pcb = (() => {
   function ruleWarnings(R) {
     const w = [], pv = RULE_PRESETS[R.preset] && RULE_PRESETS[R.preset].values;
     if (pv && R.preset !== 'pcb_blank_cnc') { const diff = NUM_KEYS.filter(k => pv[k] != null && R[k] != null && Math.abs(+R[k] - +pv[k]) > 1e-9).map(k => `${k} ${R[k]} (preset ${pv[k]})`); if (diff.length) w.push(`Preset "${R.preset}", but these values differ from it: ${diff.join(', ')} — set_design_rules {preset: "${R.preset}"} resets them`); }
+    if (isFlex() && !/flex/.test(R.preset || '')) w.push(`This is a flex board but the rules are "${R.preset}", made for rigid boards: JLCPCB flex needs 0.3 mm from copper to the edge and its regular via is 0.55/0.3 mm — set_design_rules {preset: "${+R.layers === 4 ? 'jlcpcb_flex_4layer' : 'jlcpcb_flex'}"}`);
+    if (!isFlex() && /flex/.test(R.preset || '')) w.push(`The rules are "${R.preset}" but the board is not set as a flex board (set_flex): rigid boards allow smaller vias and 0.2 mm to the edge`);
     if (R.traceWidth < R.minTraceWidth) w.push(`Trace width ${R.traceWidth} < fab minimum ${R.minTraceWidth} mm`);
     if (R.powerTraceWidth < R.minTraceWidth) w.push(`Power trace width ${R.powerTraceWidth} < fab minimum ${R.minTraceWidth} mm`);
     if (R.clearance < R.minClearance) w.push(`Clearance ${R.clearance} < fab minimum ${R.minClearance} mm`);
@@ -2020,13 +2037,14 @@ const Pcb = (() => {
     if (R.viaDiameter < R.minViaDiameter) w.push(`Via diameter ${R.viaDiameter} < fab minimum ${R.minViaDiameter} mm`);
     if ((R.viaDiameter - R.viaDrill) / 2 < R.minAnnularRing - 1e-9) w.push(`Via annular ring ${((R.viaDiameter - R.viaDrill) / 2).toFixed(3)} < fab minimum ${R.minAnnularRing} mm`);
     if (R.edgeClearance < R.minEdgeClearance) w.push(`Edge clearance ${R.edgeClearance} < fab minimum ${R.minEdgeClearance} mm`);
-    if (R.viaDiameter - R.viaDrill < 0.1 - 1e-9) w.push('Via diameter must be at least 0.1 mm larger than the hole (JLCPCB; 0.15 mm preferred)');
+    if (isFlex()) { if (R.viaDiameter - R.viaDrill < 0.2 - 1e-9) w.push('Via diameter must be at least 0.2 mm larger than the hole on a JLCPCB flex board (0.25 mm preferred)'); }
+    else if (R.viaDiameter - R.viaDrill < 0.1 - 1e-9) w.push('Via diameter must be at least 0.1 mm larger than the hole (JLCPCB; 0.15 mm preferred)');
     else if (R.viaDiameter - R.viaDrill < 0.15 - 1e-9) w.push(`Via ${R.viaDiameter}/${R.viaDrill} mm: JLCPCB prefers a diameter 0.15 mm larger than the hole (e.g. ${(R.viaDrill + 0.15).toFixed(2)} mm)`);
     if (costsExtra({ d: R.viaDiameter, drill: R.viaDrill })) w.push(costNote({ d: R.viaDiameter, drill: R.viaDrill }));
     for (const [n, v] of Object.entries(R.netWidths)) if (+v < R.minTraceWidth) w.push(`Net ${n} width ${v} < fab minimum ${R.minTraceWidth} mm`);
     return w;
   }
-  const NUM_KEYS = ['maskExpansion', 'minMaskBridge', 'minMaskToTrack', 'copperOz', 'minInnerViaToCopper', 'minInnerPthToCopper', 'minPadToPad', 'traceWidth', 'powerTraceWidth', 'clearance', 'viaDiameter', 'viaDrill', 'edgeClearance', 'minTraceWidth', 'minClearance', 'minViaDrill', 'minViaDiameter', 'minAnnularRing', 'minPthRing', 'minHoleToHole', 'minEdgeClearance', 'minHoleSize', 'minHoleToTrack', 'minPthToTrack', 'padClearance', 'viaClearance', 'pourClearance', 'partGap'];
+  const NUM_KEYS = ['maskExpansion', 'minMaskBridge', 'minMaskToTrack', 'copperOz', 'minInnerViaToCopper', 'minInnerPthToCopper', 'minPadToPad', 'traceWidth', 'powerTraceWidth', 'clearance', 'viaDiameter', 'viaDrill', 'edgeClearance', 'minTraceWidth', 'minClearance', 'minViaDrill', 'minViaDiameter', 'minAnnularRing', 'minPthRing', 'minHoleToHole', 'minViaHoleToHole', 'minEdgeClearance', 'minHoleSize', 'minHoleToTrack', 'minPthToTrack', 'padClearance', 'viaClearance', 'pourClearance', 'partGap'];
   // Merge a partial rule update into the project (preset first, then overrides).
   function setRules(u = {}) {
     let base = Model.S.rules || {};
@@ -3076,12 +3094,14 @@ const Pcb = (() => {
         if (bb[1] > ba[3] + cl + 2.3 || bb[3] < ba[1] - cl - 2.3) continue;
         const B = objs[j];
         // hole to hole, same net too (two vias drilled at almost the same spot); overlapping holes count as 0 mm.
-        // Error below 0.3 mm (what JLCPCB / EasyEDA check), warning up to the rule; pads of one part are the footprint's own
+        // Two vias: JLCPCB's via figure (0.2 mm); a pad hole involved: its pad-hole figure. Error below 0.3 mm or the rule,
+        // whichever is smaller (what JLCPCB / EasyEDA check), warning up to the rule; pads of one part are the footprint's own
         if (A.drill && B.drill) {
           const hd = Math.hypot(A.x - B.x, A.y - B.y) - A.drill / 2 - B.drill / 2;
-          if (hd < R.minHoleToHole - 1e-3 && !(A.what.startsWith('pad') && B.what.startsWith('pad') && A.what.split('.')[0] === B.what.split('.')[0])) {
+          const need = holeGapMin(R, A.what.startsWith('via'), B.what.startsWith('via'));
+          if (hd < need - 1e-3 && !(A.what.startsWith('pad') && B.what.startsWith('pad') && A.what.split('.')[0] === B.what.split('.')[0])) {
             const same = A.net === B.net && !String(A.net).startsWith('~'), at = q => q.what.startsWith('via') ? `${q.what} at (${+q.x.toFixed(3)}, ${+q.y.toFixed(3)})` : q.what;
-            add('hole', `Holes ${at(A)} / ${at(B)} ${hd <= 0 ? 'overlap (0 mm apart)' : `are ${hd.toFixed(3)} mm apart`} (minimum ${R.minHoleToHole})${same && A.what.startsWith('via') && B.what.startsWith('via') ? ' — two vias of the same net at almost the same spot: delete one' : ''}`, (A.x + B.x) / 2, (A.y + B.y) / 2, hd < Math.min(0.3, R.minHoleToHole) - 1e-3 ? 'error' : 'warning');
+            add('hole', `Holes ${at(A)} / ${at(B)} ${hd <= 0 ? 'overlap (0 mm apart)' : `are ${hd.toFixed(3)} mm apart`} (minimum ${need}${need !== R.minHoleToHole ? ' between vias' : ''})${same && A.what.startsWith('via') && B.what.startsWith('via') ? ' — two vias of the same net at almost the same spot: delete one' : ''}`, (A.x + B.x) / 2, (A.y + B.y) / 2, hd < Math.min(0.3, need) - 1e-3 ? 'error' : 'warning');
           }
         }
         if (A.net === B.net || !A.layers.some(l => B.layers.includes(l))) continue;
@@ -3383,7 +3403,7 @@ const Pcb = (() => {
     const vs = { k: 'circ', c: [x, y], r: d / 2 }, ring = (d - drill) / 2; let worst = null;
     const bad = (gap, need, what) => { if (gap < need - 1e-3 && (!worst || gap - need < worst.gap - worst.need)) worst = { gap: +gap.toFixed(3), need: +need.toFixed(3), what }; };
     for (const o of obs) {
-      if (o.drill) bad(Math.hypot(x - o.c[0], y - o.c[1]) - drill / 2 - o.drill / 2, R.minHoleToHole, o.what + ' (hole to hole)');
+      if (o.drill) bad(Math.hypot(x - o.c[0], y - o.c[1]) - drill / 2 - o.drill / 2, holeGapMin(R, true, String(o.what).startsWith('via')), o.what + ' (hole to hole)');
       if (!foreign(o, net)) continue;
       const need = o.kind === 'track' ? Math.max(viaCl(R), (+R.minHoleToTrack || 0) - ring) : o.kind === 'edge' ? R.edgeClearance
         : o.kind === 'hole' ? Math.max(R.clearance, +R.minHoleToTrack || 0) : Math.max(viaCl(R), o.kind === 'pad' ? (o.drill ? pthGap(R, o.p) : padCl(R)) : 0);
@@ -3444,7 +3464,7 @@ const Pcb = (() => {
   function setFlex(o = {}) {
     const S = Model.S, f = Object.assign({ on: false, thickness: 0.12, stiffeners: [] }, S.pcb.flex || {});
     if (o.flex != null) f.on = !!o.flex; else if (o.thickness != null || o.stiffeners) f.on = true;
-    if (o.thickness != null) { const t = +o.thickness; if (!(t >= 0.05 && t <= 0.4)) throw new Error('thickness: flex board thickness in mm (JLCPCB flex: 0.11 or 0.12; 0.2 with two layers and thicker copper)'); f.thickness = t; }
+    if (o.thickness != null) { const t = +o.thickness; if (!(t >= 0.05 && t <= 0.45)) throw new Error('thickness: flex board thickness in mm (JLCPCB flex: 0.07, 0.11 or 0.12 with one layer; 0.11, 0.12, 0.19 or 0.2 with two; 0.2 to 0.45 with four)'); f.thickness = t; }
     if (o.clear_stiffeners) f.stiffeners = [];
     for (const st of o.stiffeners || []) {
       let pts = null;
@@ -3994,7 +4014,7 @@ const Pcb = (() => {
     // flex board: stiffener outlines as a mechanical layer, and the specs to give with the order
     const flex = S.pcb.flex && S.pcb.flex.on ? S.pcb.flex : null;
     if (flex && (flex.stiffeners || []).length) files['board-Stiffener.gm2'] = file('Other,Stiffener', (A, b) => { b.push(A('C,0.100000') + '*'); for (const st of flex.stiffeners) { b.push(X(...st.pts[0]) + 'D02*'); for (const q of st.pts.slice(1)) b.push(X(...q) + 'D01*'); b.push(X(...st.pts[0]) + 'D01*'); } });
-    if (flex) files['flex-notes.txt'] = `Flex PCB — ${S.name || 'board'}\nBoard thickness: ${flex.thickness} mm (polyimide), ${rules().layers === 1 ? '1 layer' : '2 layers'}\n` +
+    if (flex) files['flex-notes.txt'] = `Flex PCB — ${S.name || 'board'}\nBoard thickness: ${flex.thickness} mm (polyimide), ${rules().layers === 1 ? '1 layer' : rules().layers + ' layers'}\n` +
       ((flex.stiffeners || []).length ? 'Stiffeners (outlines in board-Stiffener.gm2):\n' + flex.stiffeners.map(st => `  ${st.name}: ${st.material} ${st.thickness} mm on the ${st.side} side, box ${[Math.min(...st.pts.map(q => q[0])), Math.min(...st.pts.map(q => q[1])), Math.max(...st.pts.map(q => q[0])), Math.max(...st.pts.map(q => q[1]))].map(v => v.toFixed(2)).join(', ')} mm`).join('\n') + '\n' : 'No stiffeners.\n') +
       'Order as "Flex PCB" at JLCPCB; choose the stiffener type and thickness there and attach board-Stiffener.gm2 (or note it in the remark).\n';
     // a 1-layer board has no bottom copper: its bottom files would only be empty (and confusing on the order)
@@ -4310,7 +4330,7 @@ const Pcb = (() => {
     if (cur.length) c.pcb.noPaste = cur; else delete c.pcb.noPaste;
     return { ref: c.ref, no_paste: c.pcb.noPaste || [] };
   }
-  return { couponBoard, fanoutPart, signalLayers, viaLayers, viaKind, assemblyReport, setPadPaste, keepoutLayerName, keepoutLayers, stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
+  return { holeGapMin, couponBoard, fanoutPart, signalLayers, viaLayers, viaKind, assemblyReport, setPadPaste, keepoutLayerName, keepoutLayers, stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
 })();
 
 // Minimal ZIP (store, no compression) writer.

@@ -216,7 +216,7 @@ const PcbView = (() => {
       const need = o.kind === 'track' ? Math.max(Pcb.viaCl(R0), (+R0.minHoleToTrack || 0) - ring) : o.kind === 'edge' ? R0.edgeClearance : Math.max(Pcb.viaCl(R0), o.kind === 'pad' ? Pcb.padCl(R0) : 0);
       const gap = G.shapeDist(vs, o.s);
       if (gap < need - 1e-3 && (!worst || gap - need < worst.d - worst.need)) worst = { d: gap, need, what: o.what };
-      if (o.drill && !worst) { const hh = Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) - drill / 2 - o.drill / 2; if (hh < R0.minHoleToHole - 1e-3) worst = { d: hh, need: R0.minHoleToHole, what: o.what + ' (hole to hole)' }; }
+      if (o.drill && !worst) { const hh = Math.hypot(p[0] - o.c[0], p[1] - o.c[1]) - drill / 2 - o.drill / 2; const nh = Pcb.holeGapMin(R0, true, String(o.what).startsWith('via')); if (hh < nh - 1e-3) worst = { d: hh, need: nh, what: o.what + ' (hole to hole)' }; }
     }
     return worst;
   }

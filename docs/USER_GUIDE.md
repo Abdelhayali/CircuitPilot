@@ -274,6 +274,18 @@ to the battery. The **What if** row tries another air temperature or case withou
 It is an estimate in 2D, good to about 20 %: the board hangs alone in the air, the walls of an enclosure and neighbouring
 boards are not in it, and the inside temperature of a part uses a typical figure for its package.
 
+**Rules for a flex board.** A flex board has its own rule sets, taken from JLCPCB's flex capabilities: *JLCPCB flex, 1 or 2
+layers* and *JLCPCB flex, 4 layers*, each as regular and as fine. They differ from the rigid ones: copper stays 0.3 mm from
+the outline, the regular via is 0.55 / 0.3 mm (smaller ones, down to 0.3 / 0.1 mm on two layers and 0.35 / 0.15 mm on four,
+cost extra), the via pad is at least 0.2 mm larger than its hole, and tracks and gaps go down to 0.076 mm. FlexPilot offers
+**Use the JLCPCB flex rules** when the board still has rigid rules, and the rule check says so too. The thickness list follows
+the layer count: 0.07 to 0.12 mm with one layer, 0.11 to 0.2 mm with two, 0.2 to 0.45 mm with four. JLCPCB removes coverlay
+bridges narrower than 0.5 mm between pads by itself; that is not checked here.
+
+**Hole spacing.** The rule check uses the two figures JLCPCB publishes: 0.2 mm between two via holes and 0.45 mm when a pad
+hole is involved, edge to edge. Both can be changed in the design rules. JLCPCB's flex page gives no figure of its own and
+says holes follow the rigid rules.
+
 ### IP manager
 
 Your finished chip blocks, kept on your PC with every version. **Save** adds the layout of an analog block, or a finished core

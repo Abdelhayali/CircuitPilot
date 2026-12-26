@@ -8,6 +8,10 @@ const Welcome = (() => {
 
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
+    { v: '2026.12.26', date: '2026-12-26', items: [
+      '〰 Flex boards get their own design rules, taken from JLCPCB\'s flex capabilities: four rule sets (1 or 2 layers and 4 layers, regular and fine) with 0.3 mm from copper to the outline, the regular flex via of 0.55 / 0.3 mm, smaller vias marked as extra cost, and tracks down to 0.076 mm. FlexPilot offers "Use the JLCPCB flex rules", and its thickness list now follows the layer count (up to 0.45 mm with four layers).',
+      '▦ Rule check, hole spacing as JLCPCB publishes it: 0.2 mm between two via holes and 0.45 mm when a pad hole is involved. Before, every pair of holes needed 0.5 mm, so boards with fine vias close together were flagged although the fab makes them. Both figures can be changed in the design rules.',
+    ] },
     { v: '2026.12.25.1', date: '2026-12-25', items: [
       '≋ SignalPilot (new): checks the tracks of the routed board. The impedance of every track against what its net needs (USB pairs 90 Ω, antenna 50 Ω, CAN, Ethernet, LVDS, or your own targets) with the width that would fit, pairs and buses of equal length, fast tracks without ground copper under them or changing layer without a ground via nearby, tracks too close side by side, the voltage lost in supply tracks, and a capacitor at every supply pin. Click a finding to see it on the board. Estimates from formulas, not a field solver. How to use: Tools → SignalPilot.',
       '🌡 ThermalPilot (new): a temperature map of the board. It takes the power of every part (from PowerPilot, or type it), spreads the heat through the copper that is really there and cools it by the air. You see the hottest spot, each part with its board and inside temperature against its limit, and what to do: more copper, thermal vias, move a part away from the battery. Change the air temperature or put it in a closed case and see the map change. An estimate in 2D. How to use: Tools → ThermalPilot.',

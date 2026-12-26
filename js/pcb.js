@@ -3483,12 +3483,25 @@ const Pcb = (() => {
   // JLCPCB Open API pcbParam for this board (codes from JLCPCB's Online Quotation doc): o = {qty, color, finish,
   // thickness, remark}; colour 0 green 1 red 2 yellow 3 blue 4 white 5 black 6 purple; finish 0 HASL 1 lead-free HASL
   // 2 ENIG 3 OSP; plateType 7 = flex
+  // JLCPCB's electrical test option: 1 is the free random flying-probe test of rigid boards. A flex board must have the full
+  // flying-probe test, and JLCPCB answers 2121 ("FPC only supports Flying Probe Test") to any other value. Its number is not
+  // published, so the quote tries these in turn and keeps the one JLCPCB accepts.
+  const JLC_TEST_TRIES = [2, 0, 3, 1];
+  async function jlcQuoteWithTest(body, send) {
+    let q = await send(body); const tried = [body.pcbParam.flyingProbeTest];
+    for (const v of JLC_TEST_TRIES) {
+      if (!(q && (+q.code === 2121 || /Flying Probe/i.test(String(q.message || ''))))) break;
+      if (tried.includes(v)) continue;
+      tried.push(v); body.pcbParam = Object.assign({}, body.pcbParam, { flyingProbeTest: v }); q = await send(body);
+    }
+    return { q, test: body.pcbParam.flyingProbeTest, tried };
+  }
   function jlcPcbParam(o = {}) {
     const S = Model.S, R = rules(), flex = S.pcb.flex && S.pcb.flex.on, finish = o.finish != null ? +o.finish : 1;
     return {
       layer: R.layers === 1 ? 1 : R.layers === 4 ? 4 : 2, width: +(+S.board.w).toFixed(2), length: +(+S.board.h).toFixed(2), qty: +(o.qty || 5),
       thickness: flex ? +(S.pcb.flex.thickness || 0.12) : +(o.thickness || 1.6), pcbColor: o.color != null ? +o.color : 0, surfaceFinish: finish, copperWeight: 1,
-      goldFinger: 0, materialDetails: 0, panelFlag: 0, panelByJLCPCB_X: 0, panelByJLCPCB_Y: 0, differentDesign: 1, flyingProbeTest: 1,
+      goldFinger: 0, materialDetails: 0, panelFlag: 0, panelByJLCPCB_X: 0, panelByJLCPCB_Y: 0, differentDesign: 1, flyingProbeTest: o.flyingProbeTest != null ? +o.flyingProbeTest : flex ? 2 : 1,
       castellatedHoles: 0, orderDetailsRemark: String(o.remark || '').slice(0, 200), cascadeStructure: 0, impedanceFlag: 'no', isAddCustomerCode: 'yes',
       plateType: flex ? 7 : 1, autoConfirmProductionFile: true, markOnPcb: 1, viaCovering: 1, needTechnics: 0, edgeRounding: false, serviceConfigVos: [],
       ...(finish === 2 ? { goldThickness: 1 } : {}),
@@ -4330,7 +4343,7 @@ const Pcb = (() => {
     if (cur.length) c.pcb.noPaste = cur; else delete c.pcb.noPaste;
     return { ref: c.ref, no_paste: c.pcb.noPaste || [] };
   }
-  return { holeGapMin, couponBoard, fanoutPart, signalLayers, viaLayers, viaKind, assemblyReport, setPadPaste, keepoutLayerName, keepoutLayers, stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
+  return { jlcQuoteWithTest, holeGapMin, couponBoard, fanoutPart, signalLayers, viaLayers, viaKind, assemblyReport, setPadPaste, keepoutLayerName, keepoutLayers, stockCheck, unionPoly, pourFillPieces, boardForMerge, mergeBoard, setRulesAll, rulesOfPcb, trackIds, touchesPad, danglingVias, removeDanglingVias, pourPieces, pourSplitWarnings, ensureFabId, fabCode, fabLabelText, fabRelease, fabRevisions, parseFabCode, designHash, planeMap, planeFanout, easyedaRuleCheck, easyedaRuleNote, addLine, updateLine, removeLine, LINE_LAYERS, pcbList, activePcb, selectPcb, addPcb, renamePcb, deletePcb, setSheetPcb, onActivePcb, boardRegions, setPanel, placeByBoards, boardRegionIssues, pourKeepouts, pourFill, jlcPcbParam, setFlex, boardThickness, addThermalVias, epKeepouts, viaRoomWarnings, textWidth, rotPt, pourFillRings, viaGap, padCl, viaCl, pourCl, savePourTemplate, applyPourTemplate, describePour, markOverlapOk, boardBrief, partMargin, edgeMargins, autoFit, transformParts, clipPoly, arrangeSilk, viaSummary, costsExtra, checkPlacement, legalCheck, addTrack, addVia, trackList, removeTracks, connectPadsToPour, viaSpotProblem, addKeepout, removeKeepout, keepouts, pourInfo, pourIslands, stitchPour, placeFree, silkLabels, silkInfo, setSilkLabel, addText, updateText, removeText, labelCentre, strokeText, addMountingHoles, autoPlace, placeFootprint, syncFromSchematic, pendingFootprints, anneal, legalisePlacement, setBoardShape, boardPoly, isRectBoard, addPour, pourPoly, pourRaster, isBottom, padCu, inPoly, edgeInfo, route, status, gerbers, padsOf, fpBox, pin1Dot, placed, rules, setRules, ruleWarnings, drc, RULE_PRESETS, connectivity, ratsnest, netWidth: n => netWidth(rules(), n), geom: { shapeDist, padShape, ptSeg, padDist, segSegDist } };
 })();
 
 // Minimal ZIP (store, no compression) writer.

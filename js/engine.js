@@ -888,12 +888,13 @@ const Engine = (() => {
         if (up.code !== 200 || !up.data) throw new Error(`JLCPCB did not accept the Gerbers (${up.code}: ${up.message || 'no file key'})`);
         let country = input.country; if (!country) { try { country = (await api('/api/jlc/address')).country; } catch (e) { } }
         const body = { orderType: 1, pcbParam: ext ? ext.param : Pcb.jlcPcbParam(input), achieveDate: 96, fileKey: up.data, country: String(country || 'EG').toUpperCase() };
-        const q = await api('/api/jlc/pcb/quote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-        if (q.code !== 200) throw new Error(`JLCPCB could not price it (${q.code}: ${q.message})`);
+        const qt = await Pcb.jlcQuoteWithTest(body, b => api('/api/jlc/pcb/quote', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })), q = qt.q;
+        if (q.code !== 200) throw new Error(`JLCPCB could not price it (${q.code}: ${q.message})${qt.tried.length > 1 ? ' — electrical test options tried: ' + qt.tried.join(', ') : ''}`);
         const d = q.data || {};
         return { board: ext ? `${body.pcbParam.width} × ${body.pcbParam.length} mm, ${body.pcbParam.layer} layers (${name})` : `${S.board.w} × ${S.board.h} mm, ${body.pcbParam.layer} layers${body.pcbParam.plateType === 7 ? ', flex' : ''}`, qty: body.pcbParam.qty, pcb_price_usd: d.priceWithoutFreight, special_offer: !!(d.pcbCostInfo && d.pcbCostInfo.specialFlag),
           build_time: (d.achieveDateList || []).map(x => `${x.achieveName} (${x.achieveDate} h)${+x.achievePrice ? ' +$' + x.achievePrice : ''}`),
           shipping_to: body.country, shipping: (d.shipList || []).filter(x => x.day).map(x => `${x.showOptions}: $${(+x.cost).toFixed(2)}, ${x.day}`),
+          ...(body.pcbParam.plateType === 7 ? { electrical_test: 'full flying-probe test (required for flex; option ' + qt.test + ')' } : {}),
           note: 'To order: the user presses "Order at JLCPCB" in CircuitPilot (prices live, places the order, pays at JLCPCB).' };
       }
       case 'set_flex': { const r = Model.mutate(() => Pcb.setFlex(input)); env.ui('show-pcb'); return r; }

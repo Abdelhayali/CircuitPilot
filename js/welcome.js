@@ -9,7 +9,7 @@ const Welcome = (() => {
   // ---------- what changed, newest first ----------
   const CHANGELOG = [
     { v: '2026.12.26', date: '2026-12-26', items: [
-      '〰 Flex boards get their own design rules, taken from JLCPCB\'s flex capabilities: four rule sets (1 or 2 layers and 4 layers, regular and fine) with 0.3 mm from copper to the outline, the regular flex via of 0.55 / 0.3 mm, smaller vias marked as extra cost, and tracks down to 0.076 mm. FlexPilot offers "Use the JLCPCB flex rules", and its thickness list now follows the layer count (up to 0.45 mm with four layers).',
+      '〰 Flex boards get their own design rules, taken from JLCPCB\'s flex capabilities: four rule sets (1 or 2 layers and 4 layers, regular and fine) with 0.3 mm from copper to the outline, the regular flex via of 0.55 / 0.3 mm, smaller vias marked as extra cost, and tracks down to 0.076 mm. FlexPilot offers "Use the JLCPCB flex rules", and its thickness list now follows the layer count (up to 0.45 mm with four layers). Set the copper weight (0.33, 0.5 or 1 oz): the smallest track follows it. The JLCPCB quote now works for flex boards, with the copper weight and coverlay JLCPCB asks for.',
       '▦ Rule check, hole spacing as JLCPCB publishes it: 0.2 mm between two via holes and 0.45 mm when a pad hole is involved. Before, every pair of holes needed 0.5 mm, so boards with fine vias close together were flagged although the fab makes them. Both figures can be changed in the design rules.',
     ] },
     { v: '2026.12.25.1', date: '2026-12-25', items: [

@@ -276,11 +276,16 @@ boards are not in it, and the inside temperature of a part uses a typical figure
 
 **Rules for a flex board.** A flex board has its own rule sets, taken from JLCPCB's flex capabilities: *JLCPCB flex, 1 or 2
 layers* and *JLCPCB flex, 4 layers*, each as regular and as fine. They differ from the rigid ones: copper stays 0.3 mm from
-the outline, the regular via is 0.55 / 0.3 mm (smaller ones, down to 0.3 / 0.1 mm on two layers and 0.35 / 0.15 mm on four,
-cost extra), the via pad is at least 0.2 mm larger than its hole, and tracks and gaps go down to 0.076 mm. FlexPilot offers
+the outline, the regular via is 0.55 / 0.3 mm, the via pad is at least 0.2 mm larger than its hole, tracks stay 0.15 mm from
+pads and 0.1 mm from vias. A via hole under 0.15 mm on two layers, or under 0.2 mm on four, costs $16.29 extra per prototype
+order; the rule check says so. Set the copper weight (0.33, 0.5 or 1 oz) in the design rules: the smallest track and gap
+follow it (0.076, 0.089 and 0.102 mm), and so do the JLCPCB quote and the coverlay it asks for. Tracks or gaps between 2 and
+3 mil cost 20 % more. FlexPilot offers
 **Use the JLCPCB flex rules** when the board still has rigid rules, and the rule check says so too. The thickness list follows
 the layer count: 0.07 to 0.12 mm with one layer, 0.11 to 0.2 mm with two, 0.2 to 0.45 mm with four. JLCPCB removes coverlay
-bridges narrower than 0.5 mm between pads by itself; that is not checked here.
+strips narrower than 0.5 mm between pads by itself, so those pads share one opening; the rule check counts these places as a
+note, not as warnings. Not checked: JLCPCB's rules for BGA pads on flex (0.25 mm pads, 0.2 mm to tracks), the fee for boards
+under 30 × 30 mm, more than 4,000 holes, and four or more stiffeners.
 
 **Hole spacing.** The rule check uses the two figures JLCPCB publishes: 0.2 mm between two via holes and 0.45 mm when a pad
 hole is involved, edge to edge. Both can be changed in the design rules. JLCPCB's flex page gives no figure of its own and

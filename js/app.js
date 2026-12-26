@@ -462,7 +462,7 @@ const App = (() => {
     const snapshot = Model.snapshot();
     return new Promise((resolve, reject) => {
       let best = null;
-      worker = new Worker('js/route-worker.js?v=202612261700');
+      worker = new Worker('js/route-worker.js?v=202612270900');
       if (apply && !search) { $('#routeBusy').classList.remove('hidden'); $('#routeMsg').textContent = place ? 'Placing…' : 'Routing…'; }
       const end = () => {
         worker.terminate(); worker = null; stopRouter = null;

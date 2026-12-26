@@ -3494,7 +3494,15 @@ const Pcb = (() => {
       if (tried.includes(v)) continue;
       tried.push(v); body.pcbParam = Object.assign({}, body.pcbParam, { flyingProbeTest: v }); q = await send(body);
     }
-    return { q, test: body.pcbParam.flyingProbeTest, tried };
+    // a flex board may need a service option that JLCPCB names in its answer, for example the coverlay of a 4-layer flex:
+    // "only support [serviceConfigCode=CTC,configOptionShow=PI:25um/AD:25um]". Add what it names and ask again.
+    const added = [];
+    for (let k = 0; k < 4 && q && +q.code !== 200; k++) {
+      const m = /only support \[serviceConfigCode=([\w-]+),configOptionShow=([^\]]+)\]/.exec(String(q.message || '')); if (!m || added.some(a => a.serviceConfigCode === m[1])) break;
+      const opt = { serviceConfigCode: m[1], configOptionShow: m[2].trim() }; added.push(opt);
+      body.pcbParam = Object.assign({}, body.pcbParam, { serviceConfigVos: (body.pcbParam.serviceConfigVos || []).filter(x => x.serviceConfigCode !== m[1]).concat([opt]) }); q = await send(body);
+    }
+    return { q, test: body.pcbParam.flyingProbeTest, tried, options: body.pcbParam.serviceConfigVos || [], added };
   }
   function jlcPcbParam(o = {}) {
     const S = Model.S, R = rules(), flex = S.pcb.flex && S.pcb.flex.on, finish = o.finish != null ? +o.finish : 1;
@@ -3503,7 +3511,7 @@ const Pcb = (() => {
       thickness: flex ? +(S.pcb.flex.thickness || 0.12) : +(o.thickness || 1.6), pcbColor: o.color != null ? +o.color : 0, surfaceFinish: finish, copperWeight: 1,
       goldFinger: 0, materialDetails: 0, panelFlag: 0, panelByJLCPCB_X: 0, panelByJLCPCB_Y: 0, differentDesign: 1, flyingProbeTest: o.flyingProbeTest != null ? +o.flyingProbeTest : flex ? 2 : 1,
       castellatedHoles: 0, orderDetailsRemark: String(o.remark || '').slice(0, 200), cascadeStructure: 0, impedanceFlag: 'no', isAddCustomerCode: 'yes',
-      plateType: flex ? 7 : 1, autoConfirmProductionFile: true, markOnPcb: 1, viaCovering: 1, needTechnics: 0, edgeRounding: false, serviceConfigVos: [],
+      plateType: flex ? 7 : 1, autoConfirmProductionFile: true, markOnPcb: 1, viaCovering: 1, needTechnics: 0, edgeRounding: false, serviceConfigVos: Array.isArray(o.serviceConfigVos) ? o.serviceConfigVos : flex && R.layers === 4 ? [{ serviceConfigCode: 'CTC', configOptionShow: 'PI:25um/AD:25um' }] : [],
       ...(finish === 2 ? { goldThickness: 1 } : {}),
     };
   }

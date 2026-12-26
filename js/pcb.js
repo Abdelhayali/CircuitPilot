@@ -3518,7 +3518,17 @@ const Pcb = (() => {
       const opt = { serviceConfigCode: m[1], configOptionShow: m[2].trim() }; added.push(opt);
       body.pcbParam = Object.assign({}, body.pcbParam, { serviceConfigVos: (body.pcbParam.serviceConfigVos || []).filter(x => x.serviceConfigCode !== m[1]).concat([opt]) }); q = await send(body);
     }
-    return { q, test: body.pcbParam.flyingProbeTest, tried, options: body.pcbParam.serviceConfigVos || [], added };
+    // ... or a plain setting it accepts one value of, for example "param [thickness] = 0.2,copperWeight only support 1":
+    // JLCPCB's quote service takes only that copper setting at this thickness. Send it, and say so in the answer.
+    const forced = {};
+    for (let k = 0; k < 3 && q && +q.code !== 200; k++) {
+      const m = /(?:^|[,\s])(copperWeight|thickness|surfaceFinish|pcbColor) only support ([\w.]+)\s*(?:$|[,;])/.exec(String(q.message || '')); if (!m || m[1] in forced || !isFinite(+m[2])) break;
+      forced[m[1]] = +m[2]; body.pcbParam = Object.assign({}, body.pcbParam, { [m[1]]: +m[2] });
+      if (m[1] === 'copperWeight' && (body.pcbParam.serviceConfigVos || []).some(x => x.serviceConfigCode === 'CTC')) body.pcbParam.serviceConfigVos = body.pcbParam.serviceConfigVos.map(x => x.serviceConfigCode === 'CTC' ? Object.assign({}, x, { configOptionShow: flexCoverlay(+m[2]) }) : x);
+      q = await send(body);
+      for (let j = 0; j < 2 && q && +q.code !== 200; j++) { const s = /only support \[serviceConfigCode=([\w-]+),configOptionShow=([^\]]+)\]/.exec(String(q.message || '')); if (!s) break; body.pcbParam = Object.assign({}, body.pcbParam, { serviceConfigVos: (body.pcbParam.serviceConfigVos || []).filter(x => x.serviceConfigCode !== s[1]).concat([{ serviceConfigCode: s[1], configOptionShow: s[2].trim() }]) }); q = await send(body); }
+    }
+    return { q, test: body.pcbParam.flyingProbeTest, tried, options: body.pcbParam.serviceConfigVos || [], added, forced };
   }
   function jlcPcbParam(o = {}) {
     const S = Model.S, R = rules(), flex = S.pcb.flex && S.pcb.flex.on, finish = o.finish != null ? +o.finish : 1;

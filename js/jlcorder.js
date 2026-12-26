@@ -66,7 +66,7 @@ const JlcOrder = (() => {
     try {
       const qt = await Pcb.jlcQuoteWithTest(body, b => call('pcb/quote', b)), q = qt.q;
       if (q.code !== 200) throw new Error(`${q.code}: ${q.message || 'JLCPCB could not price this board'}`);
-      o.flyingProbeTest = qt.test; if (qt.options.length) o.serviceConfigVos = qt.options;      // the order is created with the test option JLCPCB accepted for the price
+      o.flyingProbeTest = qt.test; if (qt.options.length) o.serviceConfigVos = qt.options; if (qt.forced.copperWeight != null) o.copper = qt.forced.copperWeight;      // the order is created with the test option JLCPCB accepted for the price
       st.quote = q.data || {};
       const lead = (st.quote.achieveDateList || []), ship = st.quote.shipList || [];
       if (!o.achieveDate) { const c = lead.find(x => x.achieveChecked) || lead[0]; if (c) o.achieveDate = +c.achieveDate; }

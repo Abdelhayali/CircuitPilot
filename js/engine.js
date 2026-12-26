@@ -895,6 +895,7 @@ const Engine = (() => {
           build_time: (d.achieveDateList || []).map(x => `${x.achieveName} (${x.achieveDate} h)${+x.achievePrice ? ' +$' + x.achievePrice : ''}`),
           shipping_to: body.country, shipping: (d.shipList || []).filter(x => x.day).map(x => `${x.showOptions}: $${(+x.cost).toFixed(2)}, ${x.day}`),
           ...(body.pcbParam.plateType === 7 ? { electrical_test: 'full flying-probe test (required for flex; option ' + qt.test + ')', ...(qt.options.length ? { flex_options: qt.options.map(x => x.serviceConfigCode + ': ' + x.configOptionShow) } : {}) } : {}),
+          ...(Object.keys(qt.forced).length ? { changed_by_jlcpcb: Object.entries(qt.forced).map(([k, v]) => `${k} was sent as ${v}: JLCPCB's quote service accepts only that value for this board`), priced_as: `copper weight setting ${body.pcbParam.copperWeight}, thickness ${body.pcbParam.thickness} mm` } : {}),
           note: 'To order: the user presses "Order at JLCPCB" in CircuitPilot (prices live, places the order, pays at JLCPCB).' };
       }
       case 'set_flex': { const r = Model.mutate(() => Pcb.setFlex(input)); env.ui('show-pcb'); return r; }
